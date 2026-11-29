@@ -1,0 +1,19 @@
+{
+  "test_abi": 1.0,
+  "test_blake3": 1.0,
+  "test_call_surface": 1.0,
+  "test_cbor": 1.0,
+  "test_cddl": 1.0,
+  "test_codegen": 3.0,
+  "test_commitment": 2.0,
+  "test_describe": 3.0,
+  "test_hash": 1.0,
+  "test_iface": 2.0,
+  "test_lockcheck": 1.0,
+  "test_logos_names": 1.0,
+  "test_nfc": 1.0,
+  "test_ptrset": 1.0,
+  "test_rc_schema": 1.0,
+  "test_rmap": 4.0,
+  "test_values": 1.0
+}

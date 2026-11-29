@@ -1,0 +1,487 @@
+; lcn.description: a binding description, format version 1 (DECISIONS G601,
+; I180). `lcn-gen describe` writes one for a module binding or a contract set:
+; one Logos deterministic-CBOR lcn.description.description, the file
+; <stem>.lcnbd, beside the C headers it names. It holds the results of every
+; derivation an SDK renderer needs (INTERFACE §1, §2; COMMITMENT §3, §9), so a
+; renderer formats and never derives. A renderer reads `format` and `version`
+; first and refuses a version outside the range it accepts, naming both.
+;
+; This document is a supporting schema. Its own description,
+; lcn_NS_description.lcnbd beside it, is what `lcn-gen describe` writes for
+; it; a renderer generates its description reader from that file (DECISIONS
+; G602).
+;
+; A description is a function of what it describes, the pins in `context` and
+; the format version: it does not name the program that wrote it, whose
+; version a module repository's lock records (DECISIONS G433).
+;
+; Version 1 freezes when the Rust and C++ renderers have both merged, each
+; having rendered every packaged description with its goldens and layout legs
+; (DECISIONS G601; stepSDK R2, C2). Until then a change is made here, in
+; version 1. The freeze certifies what those renderers read: the type graph,
+; the plans, the encoding order, the C declarations and the symbols.
+;
+; Versions are kept only from logos-sdk-nim's first push. Before it, a later
+; version replaces this one: this document becomes the later version's, each
+; renderer accepts exactly the current version, and the descriptions are
+; written again. From that push on, a later version is a new document beside
+; this one, and a renderer may accept a range.
+lcn.description.description = {
+  format: "logos-binding-description",
+  version: 1,
+  context: lcn.description.context,
+  ; a Logos system contract set, with the reserved `logos` names (INTERFACE §1.3)
+  system: bool,
+  ; the module binding (INTERFACE §2); absent for a contract set alone, such
+  ; as a provider's interface that a consumer calls
+  ? binding: lcn.description.binding,
+  ; [primary,] interfaces, supporting schemas, then the binding's earlier
+  ; contracts (`extends`, INTERFACE §2.6). A reference's `document` and a C
+  ; def's `doc` index this list.
+  documents: [* lcn.description.document],
+  ? configuration: lcn.description.configuration,
+  ; what the set exposes (INTERFACE §1.2, §1.4, §1.5), methods by bare name
+  surface: lcn.description.surface,
+  c: lcn.description.c_layout,
+}
+
+; The commitment context and C mapping the description was derived under.
+lcn.description.context = {
+  spec_revision: tstr,
+  commitment_model: tstr,
+  hash_profile: tstr,
+  hash_suite: tstr,
+  ; the pinned common schema's root; references with document "common" name
+  ; its declarations
+  common_root: bstr .size 32,
+  c_mapping_revision: uint32,
+  ; the LOGOS_C_CONTEXT_* markers every contract header checks
+  c_context_markers: [* tstr],
+}
+
+lcn.description.binding = {
+  ; the runtime module name and its C component (INTERFACE §2.1)
+  module: tstr .size (1..64),
+  module_c: tstr,
+  ; exposes a method or an event (INTERFACE §2.6)
+  provider: bool,
+  ; the symbols the module library exports, in this order (INTERFACE §2.4,
+  ; §2.6; DECISIONS G341): `name`, `init` and `destroy`,
+  ; `apply_configuration` with live reconfiguration, then for a provider
+  ; `call_surface`, `free` and `dispatch`, and one `call` per `_CALL_`
+  ; function. `_MODULE_async_api` is the SDK's choice and not listed.
+  exports: [* lcn.description.symbol],
+  ; for a provider, the name of `_MODULE_async_api`, to export if the SDK
+  ; builds the deferred surface (INTERFACE §2.9.2; DECISIONS G338)
+  ? async_api: tstr,
+  ; the call-surface descriptor `_MODULE_call_surface` returns (INTERFACE
+  ; §2.6), for a provider
+  ? call_surface: bstr,
+}
+
+; A C symbol of the module binding with what it is, so a renderer never reads
+; a symbol's kind from its name (INTERFACE §2.4, §2.6).
+lcn.description.symbol = {
+  kind: "name" / "init" / "destroy" / "apply_configuration" / "call_surface" /
+    "free" / "dispatch" / "call",
+  name: tstr,
+}
+
+; One schema document: its canonical model (COMMITMENT §9.1) with references
+; resolved, its source, and its C names.
+lcn.description.document = {
+  place: "primary" / "interface" / "supporting" / "extends",
+  role: "module" / "interface" / "supporting" / "common",
+  namespace: tstr,
+  ; the C namespace component (INTERFACE §2.1)
+  c_namespace: tstr,
+  ; a concrete module document's `_module`
+  ? module_name: tstr,
+  model_id: tstr,
+  ; the schema root: COMMITMENT §9.1 over exactly this model
+  root: bstr .size 32,
+  ; the document's text, for the call-surface descriptor and `get_schema`;
+  ; never re-parsed from a description
+  source: tstr,
+  ; `_implements`, sorted
+  implements: [* bstr .size 32],
+  ; by qualified name
+  declarations: [* lcn.description.declaration],
+  ; the role and sensitivity constants of the document's header group
+  ; (INTERFACE §2.1), as C macro text
+  c_constants: [* lcn.description.c_macro],
+}
+
+lcn.description.declaration =
+  lcn.description.method_declaration / lcn.description.body_declaration
+
+lcn.description.method_declaration = {
+  kind: "method",
+  name: tstr,
+  ; the declaration's schema subtree root (COMMITMENT §9.1), as a route's
+  ; `methods` list names it (RUNTIME l.2926-2927)
+  subtree: bstr .size 32,
+  request: tstr,
+  response: tstr,
+  ; `_sensitive` (INTERFACE §1.2.1; COMMITMENT §9.1 fields 3 and 4)
+  sensitive_request: bool,
+  sensitive_response: bool,
+}
+
+lcn.description.body_declaration = {
+  kind: "type" / "method-request" / "method-response" / "event",
+  name: tstr,
+  ; the declaration's schema subtree root (COMMITMENT §9.1): an event's is
+  ; what a route's event lists name (RUNTIME l.2926), and a configuration
+  ; root's is its configuration-schema commitment's (CONFIG l.70)
+  subtree: bstr .size 32,
+  body: lcn.description.node,
+}
+
+; A schema node (COMMITMENT §9.1 `schema-node`).
+lcn.description.node =
+  {
+    node: "primitive",
+    scalar: lcn.description.scalar,
+    ; tstr and bstr: the `.size` bounds, minimum and maximum
+    ? size: lcn.description.size,
+  } /
+  { node: "literal", literal: lcn.description.literal } /
+  {
+    node: "map",
+    ; in canonical field-name order (COMMITMENT l.207): the model's order, and
+    ; the order of the C members and parameters (INTERFACE l.1236)
+    fields: [* lcn.description.field],
+    ; the indices of `fields` in deterministic-CBOR order, keys sorted by
+    ; their complete encoded bytes (INTERFACE l.3060): the order an encoder
+    ; writes them in
+    order: [* uint32],
+  } /
+  { node: "list", element: lcn.description.node } /
+  { node: "tuple", items: [* lcn.description.node] } /
+  {
+    node: "choice",
+    ; canonical arm order
+    arms: [* lcn.description.node],
+    ; the structural selection plan (COMMITMENT §3.1; DECISIONS G9)
+    plan: lcn.description.plan,
+  } /
+  ; a declaration of the same document
+  { node: "local-reference", target: tstr } /
+  {
+    node: "imported-reference",
+    ; the index of the declaring document, or "common"
+    document: uint32 / "common",
+    target: tstr,
+    ; the reference's identity (COMMITMENT §9.1 `schema-import`)
+    root: bstr .size 32,
+    subtree: bstr .size 32,
+  }
+
+lcn.description.scalar =
+  "bool" / "uint8" / "uint16" / "uint32" / "uint64" / "int8" / "int16" / "int32" /
+  "int64" / "tstr" / "bstr"
+
+lcn.description.size = { min: uint64, max: uint64 }
+
+; A literal node's value, typed as its scalar kind: a bool, uint64, int64 or
+; tstr (COMMITMENT l.1095).
+lcn.description.literal =
+  lcn.description.bool_literal / lcn.description.unsigned_literal /
+  lcn.description.signed_literal / lcn.description.text_literal
+
+lcn.description.bool_literal = { scalar: "bool", value_bool: bool }
+
+lcn.description.unsigned_literal = { scalar: "uint64", value_unsigned: uint64 }
+
+lcn.description.signed_literal = { scalar: "int64", value_signed: int64 }
+
+lcn.description.text_literal = { scalar: "tstr", value_text: tstr }
+
+lcn.description.field = {
+  name: tstr,
+  optional: bool,
+  node: lcn.description.node,
+}
+
+; A selection plan (COMMITMENT §3.1): a leaf holds one canonical arm index; a
+; test lists every outcome of its test, and an outcome that keeps no candidate
+; has no `next`. `major type` observes the value's CBOR major type, `scalar
+; literal` the value, `tuple length` an array's length and `map-field literal`
+; the value of the map's field `field`. `not-applicable` is a value the test
+; observes nothing of (not a scalar, an array, a map); `absent` a map without
+; the field; `other` an observed value that no listed literal or length is.
+lcn.description.plan =
+  { plan: "leaf", arm: uint32 } /
+  {
+    plan: "test",
+    test: "major type" / "scalar literal" / "tuple length" / "map-field literal",
+    ; the map field a map-field-literal test observes
+    ? field: tstr,
+    branches: [* lcn.description.branch],
+  }
+
+lcn.description.branch = {
+  outcome: lcn.description.outcome,
+  ? next: lcn.description.plan,
+}
+
+lcn.description.outcome =
+  { outcome: "major", major: uint8 } /
+  { outcome: "literal", literal: lcn.description.plan_literal } /
+  { outcome: "length", length: uint64 } /
+  { outcome: "absent" } /
+  { outcome: "other" } /
+  { outcome: "not-applicable" }
+
+; A scalar a plan compares with, as its CBOR value.
+lcn.description.plan_literal =
+  { cbor: "bool", value_bool: bool } /
+  { cbor: "uint", value_unsigned: uint64 } /
+  ; the value is -1 - value_negative
+  { cbor: "nint", value_negative: uint64 } /
+  { cbor: "tstr", value_text: tstr }
+
+; The binding's configuration (CONFIG §2, §6, §8): a supporting schema resolved
+; against the common schema only, its root type and the live flag.
+lcn.description.configuration = {
+  document: lcn.description.document,
+  root: tstr,
+  live: bool,
+}
+
+lcn.description.surface = {
+  methods: [* lcn.description.surface_call],
+  events: [* lcn.description.surface_emit],
+}
+
+lcn.description.surface_call = {
+  ; the method-name string on the wire (INTERFACE §2.1)
+  bare: tstr,
+  name: tstr,
+  namespace: tstr,
+  request: tstr,
+  response: tstr,
+  ; the defining contract's schema root and document index
+  contract: bstr .size 32,
+  doc: uint32,
+  sensitive_request: bool,
+  sensitive_response: bool,
+}
+
+lcn.description.surface_emit = {
+  ; the complete schema event identifier (INTERFACE §1.5), which is also the
+  ; name of the event declaration that is its payload (INTERFACE l.400)
+  id: tstr,
+  namespace: tstr,
+  contract: bstr .size 32,
+  doc: uint32,
+}
+
+; The C mapping (INTERFACE §2, revision `context.c_mapping_revision`): every
+; declaration `<stem>_types.h` makes, which `lcn-gen describe` also writes.
+; Declarations only: no sizes or offsets, which depend on the target.
+lcn.description.c_layout = {
+  ; the header's name and the files written beside the description
+  stem: tstr,
+  headers: [* tstr],
+  ; the constraint typedefs the header declares, by name (INTERFACE §2.2)
+  constraints: [* lcn.description.c_constraint],
+  ; every aggregate and typedef, in the header's order: by dependency depth,
+  ; then by key
+  defs: [* lcn.description.c_def],
+  ; literal macros by name (INTERFACE §2.3), for C only: a renderer for
+  ; another language takes a literal from its schema node, never from a
+  ; macro, so a macro carries no `local_stem`
+  macros: [* lcn.description.c_doc_macro],
+  ; map-valued method halves, flattened into parameters (INTERFACE §2.4),
+  ; by name
+  halves: [* lcn.description.c_half],
+  ; every method of the exposed contracts, in document and declaration order
+  methods: [* lcn.description.c_method],
+  ; the module binding's constants, outside every document group
+  module_constants: [* lcn.description.c_macro],
+  ; the module binding's identity, lifecycle and provider symbols the header
+  ; declares (INTERFACE §2.6), after its `_CALL_` functions: `name`, `init`,
+  ; `destroy`, and for a provider `call_surface`, `free` and `dispatch`
+  module_symbols: [* lcn.description.symbol],
+}
+
+lcn.description.c_macro = { name: tstr, value: tstr }
+
+lcn.description.c_doc_macro = { name: tstr, doc: uint32, value: tstr }
+
+lcn.description.c_constraint = { name: tstr, aliased: tstr }
+
+; Every def and half carries its `local_stem`: the INTERFACE §2.1 stem after
+; its document's C namespace component. The spec's stem is
+; `<c_namespace>_<local_stem>`, so `type_name` is
+; `logos_<c_namespace>_<local_stem>_t`, the family suffix removed once
+; (INTERFACE §2.1). A half has no typedef, and its stem is named here only.
+; A document of role `common` is the exception (INTERFACE §2.1): its types
+; keep their fixed names, the field is that name without `logos_` and `_t`,
+; `type_name` is `logos_<local_stem>_t`, and it is not a stem under §2.1. A
+; reader switches on the document's role.
+; Every body declaration (`type`, `method-request`, `method-response`,
+; `event`) of a document the header declares has exactly one named def or
+; one half, except the common document's `logos.schema_request` and
+; `logos.schema_response`, which have no C declaration (INTERFACE §2.1). A
+; method has none, and the metadata rules (`_module`, `_interface`,
+; `_implements`, `_sensitive`) are not declarations of a description.
+lcn.description.c_def =
+  {
+    def: "alias",
+    key: tstr,
+    doc: uint32,
+    type_name: tstr,
+    local_stem: tstr,
+    aliased: tstr,
+    ; defs whose typedef names this alias spells
+    needs: [* tstr],
+  } /
+  {
+    def: "struct",
+    ; the qualified name, or <owner>#<C path> for an inline type
+    key: tstr,
+    doc: uint32,
+    ; the schema node it stands for, from the owner declaration's body
+    ; (COMMITMENT §9.2)
+    path: [* lcn.description.segment],
+    type_name: tstr,
+    local_stem: tstr,
+    tag: tstr,
+    ; declared before its definition, with a forward typedef
+    forward: bool,
+    members: [* lcn.description.c_member],
+  } /
+  {
+    def: "choice",
+    key: tstr,
+    doc: uint32,
+    path: [* lcn.description.segment],
+    type_name: tstr,
+    local_stem: tstr,
+    tag: tstr,
+    forward: bool,
+    ; the union's arms; a literal arm has none
+    members: [* lcn.description.c_member],
+    ; the discriminant typedef and one constant per arm, by value
+    kind_name: tstr,
+    cases: [* lcn.description.c_case],
+  } /
+  ; `logos.error_code`, which maps to the fixed status enum of INTERFACE §5.2
+  ; instead of a choice declaration (INTERFACE §2.1): in the common
+  ; description only, its enumerators read from the listing. At the C
+  ; boundary the enum has the target's default enumeration representation and
+  ; the size of `int` (INTERFACE §2), and a provider's integer outside its
+  ; cases is a module failure (INTERFACE §5.1): a renderer takes an `int` and
+  ; converts it with a check, never into a type that cannot hold an
+  ; out-of-range value.
+  {
+    def: "enum",
+    key: tstr,
+    doc: uint32,
+    path: [* lcn.description.segment],
+    type_name: tstr,
+    local_stem: tstr,
+    ; one per enumerator, in the listing's order
+    cases: [* lcn.description.c_case],
+  }
+
+lcn.description.c_case = {
+  ; the constant, or an enum's enumerator
+  name: tstr,
+  ; a word for the arm, or its canonical index in decimal. A label of decimal
+  ; digits means the choice is indexed; any other label is a word, which
+  ; starts with a letter: a capitalized atom or token, or a reference arm's
+  ; `<namespace component>_<Type>` (INTERFACE §2.1, §2.3). Every case of a
+  ; choice has a word, or every case an index. A derived choice's label is the `<label>` of its constant, the
+  ; arm's INTERFACE §2.3 label. In the common document a choice whose arms all
+  ; have distinct §2.3 candidate labels has those words [IMPL] (DECISIONS
+  ; G601): its C names stay the listing's, by index (INTERFACE §2.1, §5.2), so
+  ; there `name` and the member names do not hold the label. An enumerator's
+  ; label is its bare error name (INTERFACE §5.2), and `OK` for `LOGOS_OK`,
+  ; which has none. A label is not a part of `name` (`LOGOS_ERR_MODULE` is
+  ; `MODULE_ERROR`): a reader takes `name` as it is and never builds a name
+  ; from a label. The re-pin hazard: a later common literal with no token
+  ; sends its whole choice back to index labels, and every SDK's public names
+  ; for it change.
+  label: tstr,
+  ; the constant's value. A derived symbolic choice numbers its cases by
+  ; sorted label (INTERFACE §2.3); a common choice keeps the listing's
+  ; canonical index, words or not. A reader takes `value` and `arm` as given.
+  value: uint32,
+  ; the canonical arm index it selects (DECISIONS I72)
+  arm: uint32,
+}
+
+lcn.description.c_member = {
+  ; the complete, escaped C identifier, and the identifier before the escape
+  ; (`name` itself where no escape applies)
+  name: tstr,
+  raw: tstr,
+  ; what it holds (INTERFACE §2.2, §2.3): one value; an optional field's
+  ; `has_`; a byte string's pointer and length, or its exact-size array,
+  ; wherever the byte string is; a list's pointer and count; an empty value's
+  ; `_empty`
+  role: "value" / "presence" / "bytes" / "len" / "list" / "count" / "array" /
+    "empty",
+  ; spelled before the name; an array member is `ctype name[array_size]`
+  ctype: tstr,
+  ? array_size: uint64,
+  ; a value with a struct representation, passed by pointer (INTERFACE §2.4
+  ; rule 10)
+  by_pointer: bool,
+  ; a list's element type
+  ? element: tstr,
+  ; the def it embeds by value, or a list's element def
+  ? target: tstr,
+  ? list_target: tstr,
+  ; a recursive by-value edge: `const ctype* name`
+  recursive: bool,
+  ; the schema node it stands for, from its def's node (COMMITMENT §9.2)
+  path: [* lcn.description.segment],
+}
+
+lcn.description.segment =
+  { segment: "field", field: tstr } /
+  { segment: "list-element" } /
+  { segment: "tuple-position", index: uint32 } /
+  { segment: "choice-arm", index: uint32 }
+
+; a map-valued method half: its qualified name, and its capitalized local
+; declaration name as `local_stem` (INTERFACE §2.1), which an inline def it
+; owns extends
+lcn.description.c_half = {
+  name: tstr,
+  doc: uint32,
+  local_stem: tstr,
+  members: [* lcn.description.c_member],
+}
+
+lcn.description.c_method = {
+  ; `<namespace>_<Method>` (INTERFACE §2.1)
+  component: tstr,
+  name: tstr,
+  bare: tstr,
+  request: tstr,
+  response: tstr,
+  doc: uint32,
+  ; the `_FN_t` typedef and, for a module binding, the `_CALL_` function
+  fn_typedef: tstr,
+  ? call: tstr,
+  ; the parameters of both, in order (INTERFACE §2.4)
+  params: [* lcn.description.c_param],
+}
+
+lcn.description.c_param = {
+  name: tstr,
+  ; spelled before the name; with `array_size`, `ctype (*name)[array_size]`
+  ctype: tstr,
+  ? array_size: uint64,
+  ; the ABI state parameters; a choice-valued half's one wrapper; or a member
+  ; of a map-valued half, `member` indexing its `c_half`
+  role: "module" / "response-owner" / "request" / "response" / "request-member" /
+    "response-member",
+  ? member: uint32,
+}

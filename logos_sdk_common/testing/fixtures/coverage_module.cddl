@@ -1,0 +1,35 @@
+; -- metadata --
+_module = "coverage_module"
+_sensitive = ["coverage.mark_request"]
+
+; Input for testing/generated/coverage_module.lcnbd (DECISIONS G601; I180):
+; the parts of the binding description format the other descriptions leave
+; unused, in a contract of its own so that no other fixture's root changes,
+; and packaged with them so that every renderer renders it. Scalars of width
+; 8, 16 and 32; a text string of exact size; selection plans that compare with
+; a bool and with a negative integer, as a map field's literal and as the
+; value's own; and a sensitive request.
+
+coverage.widths = {
+  small: uint8,
+  short: int16,
+  word: int32,
+  code: tstr .size 8,
+}
+
+coverage.flag = { on: true, n: uint8 } / { on: false, n: uint8 }
+
+coverage.sign = { sign: -1, v: int16 } / { sign: 1, v: int16 }
+
+coverage.level = -2 / -1 / 0
+
+coverage.mark_request = {
+  widths: coverage.widths,
+  flag: coverage.flag,
+  sign: coverage.sign,
+  level: coverage.level,
+}
+
+coverage.mark_response = {
+  accepted: bool,
+}
