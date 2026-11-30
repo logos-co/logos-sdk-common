@@ -341,7 +341,8 @@ default = "claimed"
 # §2.9.3 l.2136: the provider holding execution ownership stops new uses of it before the release;
 # the kit's deferred job does (G338; test_kit_confined "after its release the invocation is not used").
 "IFC-0779" = "out-of-scope:sdk"
-# §5.2: connect_remote and acquired remote bindings (Tier 5).
+# §5.2: connect_remote and acquired remote bindings (Tier 5, step 5-7a-4).
+# Core units remain deferred until Batch 2; SDK caller-wrapper units are owned by sdk.
 "IFC-0493" = "deferred:tier-5"
 "IFC-0494" = "deferred:tier-5"
 "IFC-0495" = "deferred:tier-5"
@@ -350,13 +351,13 @@ default = "claimed"
 "IFC-0498" = "deferred:tier-5"
 "IFC-0499" = "deferred:tier-5"
 "IFC-0500" = "deferred:tier-5"
-"IFC-0501" = "deferred:tier-5"
+"IFC-0501" = "out-of-scope:sdk"
 "IFC-0502" = "deferred:tier-5"
-"IFC-0503" = "deferred:tier-5"
-"IFC-0504" = "deferred:tier-5"
-"IFC-0505" = "deferred:tier-5"
-"IFC-0506" = "deferred:tier-5"
-"IFC-0507" = "deferred:tier-5"
+"IFC-0503" = "out-of-scope:sdk"
+"IFC-0504" = "out-of-scope:sdk"
+"IFC-0505" = "out-of-scope:sdk"
+"IFC-0506" = "out-of-scope:sdk"
+"IFC-0507" = "out-of-scope:sdk"
 "IFC-0508" = "deferred:tier-5"
 # IFC-0939 and IFC-0940 (the endpoint's identity, address and schema checks) need no connection and are
 # claimed with the re-pin's P3b (DECISIONS I107). IFC-0941 (authentication and transport failures keep
