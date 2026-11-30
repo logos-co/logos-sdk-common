@@ -21,6 +21,7 @@ const
   ledgerDocument* = fixtureDir & "/ledger_module.cddl"
   watchDocument* = fixtureDir & "/watch_module.cddl"
   coverageDocument* = fixtureDir & "/coverage_module.cddl"
+  conformProbeDocument* = fixtureDir & "/conform_probe.cddl"
   formatDocument* = "logos_sdk_common/codegen/description.cddl"
 
 const
@@ -61,6 +62,8 @@ const headerFixtures* = [
     home: contractGeneratedDir,
     primary: storageFetchDocument,
   ),
+  HeaderFixture(header: "coverage_module_types.h", primary: coverageDocument),
+  HeaderFixture(header: "conform_probe_types.h", primary: conformProbeDocument),
 ]
 
 const descriptionFixtures* = [
@@ -141,6 +144,12 @@ const descriptionFixtures* = [
   ),
   DescriptionFixture(file: "idle_module.lcnbd", binding: "idle_module"),
   DescriptionFixture(file: "coverage_module.lcnbd", primary: coverageDocument),
+  DescriptionFixture(file: "conform_probe.lcnbd", primary: conformProbeDocument),
+  DescriptionFixture(
+    file: "conform_probe_module.lcnbd",
+    binding: "conform_probe_module",
+    interfaces: @[conformProbeDocument],
+  ),
 ]
 
 const commonExportFixtures* = [
@@ -172,6 +181,8 @@ const commonExportFixtures* = [
   CommonExportFixture(description: "idle_module.lcnbd", kind: elGnu),
   CommonExportFixture(description: "coverage_module.lcnbd", kind: elDarwin),
   CommonExportFixture(description: "coverage_module.lcnbd", kind: elGnu),
+  CommonExportFixture(description: "conform_probe_module.lcnbd", kind: elDarwin),
+  CommonExportFixture(description: "conform_probe_module.lcnbd", kind: elGnu),
 ]
 
 proc generatedStorageFetchRoot*(): Result[string, string] =

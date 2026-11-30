@@ -368,6 +368,22 @@ let
         meta.mainProgram = "lcn-common";
       };
 
+      # Language-neutral Logos Core ABI artifact conformance harness (SDK-2b, G130).
+      lcnConform = nimDerivation {
+        pname = "lcn-conform";
+        version = commonVersion;
+        src = tree.nimSources;
+        buildPhase = ''
+          runHook preBuild
+          nim c -d:release --outdir:build/bin ${tree.src}/lcn_conform.nim
+          runHook postBuild
+        '';
+        installPhase = ''
+          install -Dm755 build/bin/lcn_conform $out/bin/lcn-conform
+        '';
+        meta.mainProgram = "lcn-conform";
+      };
+
       updateNimbleDeps = pkgs.writeShellApplication {
         name = "update-nimble-deps";
         runtimeInputs = [
@@ -592,6 +608,7 @@ let
       packages = {
         inherit nim nph spectrace;
         lcn-common = lcnCommon;
+        lcn-conform = lcnConform;
       };
       apps = {
         update-nimble-deps = {
@@ -605,6 +622,10 @@ let
         lcn-common = {
           type = "app";
           program = lib.getExe lcnCommon;
+        };
+        lcn-conform = {
+          type = "app";
+          program = lib.getExe lcnConform;
         };
         bump = {
           type = "app";

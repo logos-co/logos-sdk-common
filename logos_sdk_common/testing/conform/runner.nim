@@ -1,0 +1,1355 @@
+## By-path conformance runner for `lcn-conform` (SDK-2b; stepSDK-plan §6.2) [IMPL].
+##
+## Drives any compiled Logos module library (`.so`/`.dylib`) purely through its
+## exported C ABI symbols using `bypath`, `fakeprovider`, `freshthread`,
+## `kitruntime`, `standin`, `vectors`, and `conform_typed.c`.
+
+{.push raises: [], gcsafe.}
+
+when defined(posix):
+  import
+    std/[atomics, dynlib, locks, monotimes, os, osproc, posix, sets, strutils, times]
+  import results
+  import ../../abi/[checks, cstatus, types]
+  import ../../base/hex
+  import ../../cbor
+  import ../../codegen/[describe, exports]
+  import ../../iface/[accept, outcome, payload, provider, surface]
+  import ../[bypath, fakeprovider, freshthread, kitruntime, standin]
+  import ./[typed, vectors]
+
+  const
+    EnvLib* = "LCN_CONFORM_LIB"
+    EnvModule* = "LCN_CONFORM_MODULE"
+    EnvDesc* = "LCN_CONFORM_DESC"
+    EnvConfig* = "LCN_CONFORM_CONFIG"
+    EnvStateDir* = "LCN_CONFORM_STATE_DIR"
+    EnvProvLib* = "LCN_CONFORM_PROV_LIB"
+    EnvProvMod* = "LCN_CONFORM_PROV_MOD"
+    EnvLib2* = "LCN_CONFORM_LIB2"
+    EnvMod2* = "LCN_CONFORM_MOD2"
+    EnvPreload* = "LCN_CONFORM_PRELOAD"
+    EnvDeliveryBound* = "LCN_CONFORM_DELIVERY_BOUND"
+    EnvHasAsync* = "LCN_CONFORM_HAS_ASYNC"
+    EnvHasEvents* = "LCN_CONFORM_HAS_EVENTS"
+    EnvMode* = "LCN_CONFORM_MODE"
+    EnvProbes* = "LCN_CONFORM_PROBES"
+
+  type
+    RowStatus* = enum
+      rsPass = "PASS"
+      rsFail = "FAIL"
+      rsSkip = "SKIP"
+
+    RowResult* = object
+      row*: string
+      status*: RowStatus
+      detail*: string
+
+    CheckConfig* = object
+      libPath*: string
+      moduleName*: string
+      descPath*: string
+      configHex*: string
+      stateDir*: string
+      onlyRows*: seq[string]
+      skipRows*: seq[string]
+      deadlineMs*: int
+
+    ProbeCaps* = object
+      hasProbe*: bool
+      mode*: string
+      probes*: seq[string]
+      asyncApi*: bool
+
+  # Helpers -----------------------------------------------------------------------------
+
+  proc decodeHexBytes(s: string): Result[seq[byte], string] =
+    if s.len == 0:
+      return ok(newSeq[byte]())
+    try:
+      let raw = parseHexStr(s.strip)
+      var res = newSeq[byte](raw.len)
+      for i, c in raw:
+        res[i] = byte(c)
+      ok(res)
+    except ValueError as e:
+      err(e.msg)
+
+  proc readFileBytes(path: string): Result[seq[byte], string] =
+    try:
+      let s = readFile(path)
+      var res = newSeq[byte](s.len)
+      for i, c in s:
+        res[i] = byte(c)
+      ok(res)
+    except CatchableError as e:
+      err(e.msg)
+
+  proc loadBindingFromDesc(
+      descPath: string
+  ): Result[(Described, ModuleBinding), string] =
+    let bytes = ?readFileBytes(descPath)
+    let (d, _) = ?readDescription(bytes)
+    let b = ?d.binding
+    ok((d, b))
+
+  proc makeInitInput(
+      cfg: seq[byte],
+      stateDir: cstring = nil,
+      publishFn: LogosPublishFn = nil,
+      publishUser: pointer = nil,
+      includePublish = true,
+  ): LogosModuleInitInput =
+    result = kitruntime.input(
+      publish = includePublish, stateDir = stateDir, configuration = cfg
+    )
+    if not publishFn.isNil:
+      result.publish = publishFn
+      result.publishUserData = publishUser
+
+  proc loadLifecycleLib(
+      path, module: string
+  ): tuple[
+    handle: LibHandle,
+    name: NameFn,
+    init: InitFn,
+    destroy: DestroyFn,
+    callSurface: CallSurfaceFn,
+    free: FreeFn,
+    dispatch: DispatchFn,
+    asyncApi: AsyncApiFn,
+  ] =
+    let handle = cast[LibHandle](dlopen(cstring(path), LoadFlags))
+    need(handle != nil, "dlopen failed for " & path)
+    template sym(T: typedesc, suffix: string, req: bool): untyped =
+      let p = handle.symAddr(cstring("logos_" & module & "_MODULE_" & suffix))
+      if req:
+        need(p != nil, "missing required symbol logos_" & module & "_MODULE_" & suffix)
+      cast[T](p)
+
+    result.handle = handle
+    result.name = sym(NameFn, "name", true)
+    result.init = sym(InitFn, "init", true)
+    result.destroy = sym(DestroyFn, "destroy", true)
+    result.callSurface = sym(CallSurfaceFn, "call_surface", false)
+    result.free = sym(FreeFn, "free", false)
+    result.dispatch = sym(DispatchFn, "dispatch", false)
+    result.asyncApi = sym(AsyncApiFn, "async_api", false)
+
+  proc hasContractSurface(lib: Library): bool =
+    not lib.callSurface.isNil and not lib.dispatch.isNil and not lib.free.isNil
+
+  # Publish capture harness for probe rows (shared C-safe state) ------------------------
+
+  var
+    pubLock: Lock
+    pubHold: Atomic[bool]
+    pubHolding: Atomic[bool]
+    pubDelayMs: Atomic[int]
+    pubReturnCode: Atomic[int32]
+    pubCount: Atomic[int]
+    pubScopedCount: Atomic[int]
+    pubAfterDestroy: Atomic[int]
+    pubDestroyed: Atomic[bool]
+    pubBytesTotal: Atomic[int64]
+  initLock(pubLock)
+
+  proc resetPubHarness() =
+    pubHold.store(false)
+    pubHolding.store(false)
+    pubDelayMs.store(0)
+    pubReturnCode.store(0)
+    pubCount.store(0)
+    pubScopedCount.store(0)
+    pubAfterDestroy.store(0)
+    pubDestroyed.store(false)
+    pubBytesTotal.store(0)
+
+  proc conformPublishOp(
+      userData: pointer,
+      eventName: cstring,
+      cborData: ptr UncheckedArray[uint8],
+      cborDataLen: csize_t,
+  ): CErrorCode {.cdecl, gcsafe, raises: [], lcnNoNimHeap: "touches atomics only".} =
+    if pubDestroyed.load:
+      pubAfterDestroy += 1
+    while pubHold.load:
+      pubHolding.store(true)
+      sleep(1)
+    pubHolding.store(false)
+    let d = pubDelayMs.load
+    if d > 0:
+      sleep(d)
+    pubCount += 1
+    pubBytesTotal += int64(cborDataLen)
+    CErrorCode(pubReturnCode.load)
+
+  proc conformScopedPublishOp(
+      invocation: ptr LogosInvocationContext,
+      eventName: cstring,
+      cborData: ptr UncheckedArray[uint8],
+      cborDataLen: csize_t,
+  ): LogosResult {.cdecl, gcsafe, raises: [], lcnNoNimHeap: "touches atomics only".} =
+    if pubDestroyed.load:
+      pubAfterDestroy += 1
+    let d = pubDelayMs.load
+    if d > 0:
+      sleep(d)
+    pubScopedCount += 1
+    LogosResult()
+
+  # Exported dynamic symbol check (POSIX nm / readelf) ----------------------------------
+
+  proc checkExportedSymbols(
+      libPath: string, expected: HashSet[string]
+  ): Result[void, string] =
+    ## Uses `readelf --dyn-syms` on Linux or `nm -gU` on macOS to verify no
+    ## non-ABI symbols (and on Linux no `UNIQUE` symbols) are exported.
+    const boilerplate = [
+      "_init", "_fini", "__bss_start", "_edata", "_end", "__end__", "_bss_end__",
+      "__bss_start__", "__bss_end__", "__gmon_start__",
+    ]
+    when defined(linux):
+      try:
+        let (output, exitCode) =
+          execCmdEx("readelf -W --dyn-syms " & quoteShell(libPath))
+        if exitCode != 0:
+          return ok() # tool not present in minimal env; dlsym check still enforced
+        for line in output.splitLines():
+          let cols = line.splitWhitespace()
+          # readelf --dyn-syms: Num: Value Size Type Bind Vis Ndx Name
+          if cols.len < 8 or not cols[0].endsWith(":"):
+            continue
+          let bindKind = cols[4]
+          let ndx = cols[6]
+          let rawName = cols[7]
+          if ndx == "UND":
+            continue
+          if bindKind == "UNIQUE":
+            return err("exported UNIQUE dynamic symbol: " & rawName)
+          if bindKind notin ["GLOBAL", "WEAK"]:
+            continue
+          let sym = rawName.split('@')[0]
+          if sym.len == 0 or sym in boilerplate or
+              sym.startsWith("_Z") == false and sym.startsWith("__"):
+            if sym in boilerplate:
+              continue
+          if sym notin expected:
+            return err("unexpected exported dynamic symbol: " & sym)
+        return ok()
+      except CatchableError:
+        return ok()
+    elif defined(macosx):
+      try:
+        let (output, exitCode) = execCmdEx("nm -gU " & quoteShell(libPath))
+        if exitCode != 0:
+          return ok()
+        for line in output.splitLines():
+          let cols = line.splitWhitespace()
+          if cols.len < 3:
+            continue
+          var sym = cols[^1]
+          if sym.startsWith("_"):
+            sym = sym[1 .. ^1]
+          if sym in boilerplate:
+            continue
+          if sym notin expected:
+            return err("unexpected exported dynamic symbol: " & sym)
+        return ok()
+      except CatchableError:
+        return ok()
+    else:
+      ok()
+
+  # Child cases for `lcn-conform check` -------------------------------------------------
+
+  proc envCfg(): (string, string, string, seq[byte], string) =
+    let libPath = getEnv(EnvLib)
+    let modName = getEnv(EnvModule)
+    let descPath = getEnv(EnvDesc)
+    let cfgHex = getEnv(EnvConfig)
+    let stateDir = getEnv(EnvStateDir)
+    let cfg = decodeHexBytes(cfgHex).valueOr:
+      failCase("invalid --config hex: " & error)
+    (libPath, modName, descPath, cfg, stateDir)
+
+  proc childProbeCaps() =
+    let (libPath, modName, _, cfg, stateDir) = envCfg()
+    let lc = loadLifecycleLib(libPath, modName)
+    let hasAsync = not lc.asyncApi.isNil and not lc.asyncApi().isNil
+    echo "ASYNC=" & (if hasAsync: "1" else: "0")
+    if lc.callSurface.isNil or lc.dispatch.isNil or lc.free.isNil:
+      echo "HAS_CONTRACT=0"
+      echo "HAS_PROBE=0"
+      return
+    echo "HAS_CONTRACT=1"
+    var n: csize_t = 0
+    let p = lc.callSurface(addr n)
+    var hasProbe = false
+    var hasEvents = false
+    if not p.isNil and n > 0:
+      let bytes = @(cast[ptr UncheckedArray[uint8]](p).toOpenArray(0, int(n) - 1))
+      let b = acceptCallSurfaceDescriptor(bytes, modName)
+      if b.isOk:
+        hasEvents = b.get.callSurface.events.len > 0
+        hasProbe = b.get.callSurface.findMethod("capabilities").isSome
+    echo "HAS_EVENTS=" & (if hasEvents: "1" else: "0")
+    if not hasProbe:
+      echo "HAS_PROBE=0"
+      return
+    let lib = load(libPath, modName)
+    let sd = (if stateDir.len > 0: cstring(stateDir) else: nil)
+    let inp = makeInitInput(cfg, sd, includePublish = true)
+    var inst = bypath.start(lib, inp).valueOr:
+      failCase("probe caps init failed: " & $error.code & " " & error.message.get(""))
+    let res = inst.call("capabilities", encodeCbor(cborMap()))
+    inst.stop()
+    need(res.status.isOk, "capabilities call failed: " & $res.code & " " & res.message)
+    let v = decodeCbor(res.response).valueOr:
+      failCase("capabilities response invalid CBOR")
+    let mode = v.lookup("mode").get(cbor("")).text
+    var probes: seq[string]
+    let pArr = v.lookup("probes")
+    if pArr.isSome and pArr.get.kind == ckArray:
+      for item in pArr.get.items:
+        if item.kind == ckText:
+          probes.add(item.text)
+    let asyncField = v.lookup("async_api")
+    let asyncFlag =
+      asyncField.isSome and asyncField.get.kind == ckSimple and
+      asyncField.get.simple == SimpleTrue
+    echo "HAS_PROBE=1"
+    echo "MODE=" & mode
+    echo "PROBES=" & probes.join(",")
+    echo "PROBE_ASYNC=" & (if asyncFlag: "1" else: "0")
+
+  proc childRowExports() =
+    let (libPath, modName, descPath, _, _) = envCfg()
+    let lc = loadLifecycleLib(libPath, modName)
+    need($lc.name() == modName, "name mismatch: " & $lc.name() & " != " & modName)
+    let hasAsync = not lc.asyncApi.isNil and not lc.asyncApi().isNil
+    var expected = initHashSet[string]()
+    if descPath.len > 0:
+      let (d, b) = loadBindingFromDesc(descPath).valueOr:
+        failCase("cannot read description: " & error)
+      let live = d.configuration.isSome and d.configuration.get.live
+      let syms = bindingSymbols(b, live = live, asyncApi = hasAsync).valueOr:
+        failCase("bindingSymbols failed: " & error)
+      for s in syms:
+        expected.incl(s)
+        need(lc.handle.symAddr(cstring(s)) != nil, "missing exported symbol: " & s)
+      # Verify leaked internal symbols are hidden
+      for forbidden in ["blake3_hasher_init", "blake3_version", "NimMain"]:
+        need(
+          lc.handle.symAddr(cstring(forbidden)) == nil,
+          "forbidden internal symbol exported: " & forbidden,
+        )
+      let symCheck = checkExportedSymbols(libPath, expected)
+      if symCheck.isErr:
+        failCase(symCheck.error)
+
+  proc childRowCallSurface() =
+    let (libPath, modName, descPath, _, _) = envCfg()
+    let lc = loadLifecycleLib(libPath, modName)
+    need($lc.name() == modName, "name mismatch: " & $lc.name())
+    if lc.callSurface.isNil:
+      # Lifecycle-only module (e.g. idle_module): verify desc has no contract
+      if descPath.len > 0:
+        let (_, b) = loadBindingFromDesc(descPath).valueOr:
+          failCase("cannot read description: " & error)
+        need(b.primary.isNone and b.interfaces.len == 0, "missing _MODULE_call_surface")
+      return
+    var n1, n2: csize_t = 0
+    let p1 = lc.callSurface(addr n1)
+    let p2 = lc.callSurface(addr n2)
+    need(not p1.isNil and n1 > 0, "call_surface returned null or empty")
+    need(n1 == n2, "call_surface length changed between calls")
+    let b1 = @(cast[ptr UncheckedArray[uint8]](p1).toOpenArray(0, int(n1) - 1))
+    let b2 = @(cast[ptr UncheckedArray[uint8]](p2).toOpenArray(0, int(n2) - 1))
+    need(b1 == b2, "call_surface bytes changed between calls")
+    let parsed = acceptCallSurfaceDescriptor(b1, modName)
+    need(parsed.isOk, "call_surface rejected by acceptCallSurfaceDescriptor")
+    if descPath.len > 0:
+      let (_, b) = loadBindingFromDesc(descPath).valueOr:
+        failCase("cannot read description: " & error)
+      let want = callSurfaceDescriptor(b).valueOr:
+        failCase("callSurfaceDescriptor failed: " & error)
+      need(
+        b1 == want, "call_surface bytes differ from description's canonical descriptor"
+      )
+
+  type ConcurrentInitArg = object
+    initFn: InitFn
+    input: ptr LogosModuleInitInput
+    ctx: ptr LogosModuleContext
+    code: CErrorCode
+
+  proc concurrentInitWorker(arg: pointer) {.cdecl, lcnNoNimHeap: "init worker".} =
+    let a = cast[ptr ConcurrentInitArg](arg)
+    var ctx: ptr LogosModuleContext = nil
+    let r = a.initFn(a.input, addr ctx)
+    a.ctx = ctx
+    a.code = r.code
+
+  proc childRowInit() =
+    let (libPath, modName, _, cfg, stateDir) = envCfg()
+    let hasEvents = getEnv(EnvHasEvents) == "1"
+    let lc = loadLifecycleLib(libPath, modName)
+    let sd = (if stateDir.len > 0: cstring(stateDir) else: nil)
+    # 1. Null input
+    var ctx: ptr LogosModuleContext = cast[ptr LogosModuleContext](0x1)
+    var r = lc.init(nil, addr ctx)
+    need(r.code != CErrorCode(0), "init(NULL, &ctx) succeeded")
+    need(ctx == nil, "init(NULL, &ctx) did not clear out_context")
+    # 2. Null outContext
+    var valid = makeInitInput(cfg, sd, includePublish = true)
+    r = lc.init(addr valid, nil)
+    need(r.code != CErrorCode(0), "init(&input, NULL) succeeded")
+    # 3. Wrong ABI version
+    var badVer = valid
+    badVer.abiVersion = 99
+    ctx = cast[ptr LogosModuleContext](0x1)
+    r = lc.init(addr badVer, addr ctx)
+    need(
+      r.code == CErrorCode(ord(ecVersionMismatch)) or
+        r.code == CErrorCode(ord(ecInvalidParams)),
+      "init(bad abiVersion) unexpected code: " & $r.code,
+    )
+    need(ctx == nil, "init(bad abiVersion) did not leave ctx nil")
+    # 4. Struct size too small
+    var badSize = valid
+    badSize.structSize = 4
+    ctx = cast[ptr LogosModuleContext](0x1)
+    r = lc.init(addr badSize, addr ctx)
+    need(r.code != CErrorCode(0) and ctx == nil, "init(small structSize) succeeded")
+    # 5. Missing publish when module declares events
+    if hasEvents:
+      var noPub = valid
+      noPub.publish = nil
+      ctx = cast[ptr LogosModuleContext](0x1)
+      r = lc.init(addr noPub, addr ctx)
+      need(
+        r.code != CErrorCode(0) and ctx == nil,
+        "init(no publish on event module) succeeded",
+      )
+    # 6. Borrowed input (wiped immediately after init returns)
+    block:
+      let heapInp =
+        cast[ptr LogosModuleInitInput](allocShared0(sizeof(LogosModuleInitInput)))
+      var cfgCopy: ptr UncheckedArray[uint8] = nil
+      if cfg.len > 0:
+        cfgCopy = cast[ptr UncheckedArray[uint8]](allocShared0(cfg.len))
+        copyMem(cfgCopy, unsafeAddr cfg[0], cfg.len)
+      heapInp[] = valid
+      heapInp.configurationCbor = cfgCopy
+      heapInp.configurationCborLen = csize_t(cfg.len)
+      ctx = nil
+      r = lc.init(heapInp, addr ctx)
+      need(
+        r.code == CErrorCode(0) and ctx != nil, "borrowed-input init failed: " & $r.code
+      )
+      zeroMem(heapInp, sizeof(LogosModuleInitInput))
+      deallocShared(heapInp)
+      if not cfgCopy.isNil:
+        zeroMem(cfgCopy, cfg.len)
+        deallocShared(cfgCopy)
+      lc.destroy(ctx)
+    # 7. Concurrent inits produce distinct contexts
+    var args: array[4, ConcurrentInitArg]
+    var threads: array[4, Thread[pointer]]
+    for i in 0 ..< 4:
+      args[i] = ConcurrentInitArg(initFn: lc.init, input: addr valid)
+    for i in 0 ..< 4:
+      discard onFreshThread(concurrentInitWorker, addr args[i])
+    for i in 0 ..< 4:
+      need(
+        args[i].code == CErrorCode(0) and args[i].ctx != nil, "concurrent init failed"
+      )
+      for j in 0 ..< i:
+        need(args[i].ctx != args[j].ctx, "concurrent init returned duplicate context")
+    for i in 0 ..< 4:
+      lc.destroy(args[i].ctx)
+
+  proc childRowDispatch() =
+    let (libPath, modName, _, cfg, stateDir) = envCfg()
+    let lib = load(libPath, modName)
+    let sd = (if stateDir.len > 0: cstring(stateDir) else: nil)
+    let inp = makeInitInput(cfg, sd, includePublish = true)
+    var inst = bypath.start(lib, inp).valueOr:
+      failCase("dispatch init failed: " & $error.code)
+    defer:
+      inst.stop()
+    # 1. METHOD_NOT_FOUND for `schema` and unknown method
+    for m in ["schema", "__lcn_conform_nosuch__"]:
+      let o = inst.call(m, encodeCbor(cborMap()))
+      need(
+        o.code == ecMethodNotFound,
+        "dispatch(" & m & ") got " & $o.code & ", want METHOD_NOT_FOUND",
+      )
+    # 2. Shared validation vectors for this contract (if known)
+    let vecs = buildContractVectors(modName).valueOr:
+      failCase("buildContractVectors failed: " & error)
+    var ran = 0
+    for vec in vecs:
+      if vec.side != vsRequest:
+        continue
+      inc ran
+      let o = inst.call(vec.meth, vec.cbor)
+      if vec.expectedCode != ecOk:
+        need(
+          o.code == vec.expectedCode,
+          "vector " & vec.name & " (" & vec.meth & "): got " & $o.code & ", want " &
+            $vec.expectedCode,
+        )
+        need(
+          o.detail == vec.expectedDetail,
+          "vector " & vec.name & " (" & vec.meth & "): detail mismatch: got " &
+            toHex(o.detail) & ", want " & toHex(vec.expectedDetail),
+        )
+      else:
+        need(
+          o.code != ecInvalidParams and o.code != ecMethodNotFound,
+          "valid vector " & vec.name & " (" & vec.meth & ") rejected with " & $o.code &
+            ": " & o.message,
+        )
+    # 3. Universal malformed/non-deterministic checks on first declared method
+    var n: csize_t = 0
+    let p = lib.callSurface(addr n)
+    if not p.isNil and n > 0:
+      let bytes = @(cast[ptr UncheckedArray[uint8]](p).toOpenArray(0, int(n) - 1))
+      let b = acceptCallSurfaceDescriptor(bytes, modName)
+      if b.isOk and b.get.callSurface.methods.len > 0:
+        let firstMethod = b.get.callSurface.methods[0].bare
+        # Truncated CBOR map -> malformed-cbor on both dispatch and deferred surfaces
+        let oTrunc = inst.call(firstMethod, @[0xA1'u8])
+        need(
+          oTrunc.code == ecInvalidParams, "truncated CBOR did not fail INVALID_PARAMS"
+        )
+        need(
+          oTrunc.detail ==
+            invalidParamsDetail(iprMalformedCbor, Opt.none(seq[CborValue])),
+          "truncated CBOR detail mismatch",
+        )
+        # Indefinite map -> non-deterministic-cbor
+        let oIndef = inst.call(firstMethod, @[0xBF'u8, 0xFF'u8])
+        need(
+          oIndef.code == ecInvalidParams, "indefinite map did not fail INVALID_PARAMS"
+        )
+        need(
+          oIndef.detail ==
+            invalidParamsDetail(iprNonDeterministicCbor, Opt.none(seq[CborValue])),
+          "indefinite map detail mismatch",
+        )
+    echo "VECTORS_CHECKED=" & $ran
+
+  type DiagWorkerArg = object
+    lib: ptr Library
+    ctx: ptr LogosModuleContext
+    failures: ptr Atomic[int]
+
+  proc diagWorker(arg: pointer) {.cdecl, lcnNoNimHeap: "diag worker".} =
+    let a = cast[ptr DiagWorkerArg](arg)
+    for _ in 0 ..< 16:
+      var outBuf: ptr UncheckedArray[uint8] = nil
+      var outLen: csize_t = 0
+      var emptyMap: array[1, uint8] = [0xA0'u8]
+      let r = a.lib.dispatch(
+        a.ctx,
+        cstring("__lcn_conform_diag__"),
+        cast[ptr UncheckedArray[uint8]](addr emptyMap[0]),
+        1,
+        addr outBuf,
+        addr outLen,
+      )
+      if r.code != CErrorCode(ord(ecMethodNotFound)) or not outBuf.isNil or outLen != 0:
+        a.failures[] += 1
+      # `_free(ctx, NULL)` must be a harmless no-op
+      a.lib.free(a.ctx, nil)
+
+  proc childRowDiagnostics() =
+    let (libPath, modName, _, cfg, stateDir) = envCfg()
+    var lib = load(libPath, modName)
+    let sd = (if stateDir.len > 0: cstring(stateDir) else: nil)
+    let inp = makeInitInput(cfg, sd, includePublish = true)
+    var inst = bypath.start(lib, inp).valueOr:
+      failCase("diagnostics init failed: " & $error.code)
+    defer:
+      inst.stop()
+    # `_free(ctx, NULL)` harmless no-op
+    lib.free(inst.context, nil)
+    # Concurrent calls on one context from fresh threads
+    var failures: Atomic[int]
+    var arg = DiagWorkerArg(lib: addr lib, ctx: inst.context, failures: addr failures)
+    for _ in 0 ..< 4:
+      discard onFreshThread(diagWorker, addr arg)
+    need(failures.load == 0, "concurrent diagnostic/free checks had failures")
+
+  proc childRowTyped() =
+    let (libPath, modName, _, cfg, stateDir) = envCfg()
+    let lib = load(libPath, modName)
+    let sd = (if stateDir.len > 0: cstring(stateDir) else: nil)
+    let inp = makeInitInput(cfg, sd, includePublish = true)
+    var inst = bypath.start(lib, inp).valueOr:
+      failCase("typed init failed: " & $error.code)
+    let (ok, msg) = runTypedSuite(lib.handle, modName, inst.context)
+    inst.stop()
+    need(ok, msg)
+
+  proc childRowAsyncProvider() =
+    let (libPath, modName, _, cfg, stateDir) = envCfg()
+    let lib = load(libPath, modName)
+    let apiRes = lib.pick()
+    need(apiRes.isOk, "async_api invalid: " & apiRes.error)
+    let api = apiRes.get
+    need(not api.isNil, "no _MODULE_async_api exported")
+    need(lib.asyncApi() == api, "async_api pointer changed across calls")
+    let sd = (if stateDir.len > 0: cstring(stateDir) else: nil)
+    let inp = makeInitInput(cfg, sd, includePublish = true)
+    var inst = bypath.start(lib, inp).valueOr:
+      failCase("async_provider init failed: " & $error.code)
+    defer:
+      inst.stop()
+    # 1. Unknown method via submit -> METHOD_NOT_FOUND, exactlyOnce, unchanged
+    let fi1 = inst.submit("__lcn_conform_nosuch__", encodeCbor(cborMap()))
+    let o1 = inst.settle(fi1)
+    need(o1.code == ecMethodNotFound, "submit unknown got " & $o1.code)
+    need(fi1.exactlyOnce, "submit unknown did not complete/release exactly once")
+    need(fi1.lateUses.load == 0, "context used after release")
+    # 2. Pre-cancelled invocation -> CANCELLED
+    let fi2 = inst.submit("__lcn_conform_nosuch__", encodeCbor(cborMap()))
+    let o2 = inst.settle(fi2)
+    need(fi2.exactlyOnce, "second submit did not complete/release exactly once")
+    # Pre-cancelled using capabilities if probe exists, else first method
+    var targetMethod = "__lcn_conform_nosuch__"
+    var targetParams = encodeCbor(cborMap())
+    var n: csize_t = 0
+    let p = lib.callSurface(addr n)
+    if not p.isNil and n > 0:
+      let bytes = @(cast[ptr UncheckedArray[uint8]](p).toOpenArray(0, int(n) - 1))
+      let b = acceptCallSurfaceDescriptor(bytes, modName)
+      if b.isOk and b.get.callSurface.findMethod("capabilities").isSome:
+        targetMethod = "capabilities"
+    let fi3 = prepareFake(40, targetMethod, targetParams)
+    fi3.cancelled.store(true)
+    api.submit(inst.context, addr fi3.inv)
+    need(fi3.settledIn(10_000), "pre-cancelled invocation did not settle")
+    need(fi3.exactlyOnce, "pre-cancelled invocation not completed/released once")
+    if targetMethod == "capabilities":
+      need(
+        fi3.status.isErr and fi3.status.error.code == ecCancelled,
+        "pre-cancelled capabilities did not answer CANCELLED",
+      )
+    clearFake(fi3)
+
+  proc childRowPublish() =
+    let (libPath, modName, _, cfg, stateDir) = envCfg()
+    let mode = getEnv(EnvMode)
+    let lib = load(libPath, modName)
+    resetPubHarness()
+    fakePublish = conformScopedPublishOp
+    let sd = (if stateDir.len > 0: cstring(stateDir) else: nil)
+    let inp =
+      makeInitInput(cfg, sd, publishFn = conformPublishOp, includePublish = true)
+    var inst = bypath.start(lib, inp).valueOr:
+      failCase("publish init failed: " & $error.code)
+    defer:
+      inst.stop()
+
+    proc burst(count, size: uint32, scoped: bool): CborValue =
+      let req = encodeCbor(
+        cborMap(
+          (cbor("count"), cbor(uint64(count))),
+          (cbor("payload_size"), cbor(uint64(size))),
+          (cbor("scoped"), cbor(scoped)),
+        )
+      )
+      let o = inst.call("publish_burst", req)
+      need(o.status.isOk, "publish_burst failed: " & $o.code & " " & o.message)
+      decodeCbor(o.response).valueOr:
+        failCase("publish_burst invalid response CBOR")
+
+    # 1. Scoped publish delivered before completion
+    let scopedBefore = pubScopedCount.load
+    let sResp = burst(2, 16, true)
+    need(sResp.lookup("accepted").get(cbor(0'u64)).uint == 2, "scoped accepted != 2")
+    need(
+      pubScopedCount.load == scopedBefore + 2,
+      "scoped publish not delivered before completion",
+    )
+
+    if mode == "confined":
+      # 2. G337 64-event bound: hold publish callback on first event, then burst 100
+      pubCount.store(0)
+      pubHold.store(true)
+      discard burst(1, 16, false)
+      let began = getMonoTime()
+      while not pubHolding.load:
+        if (getMonoTime() - began).inMilliseconds > 5_000:
+          failCase("publish callback was not reached for first event")
+        sleep(1)
+      let flood = burst(100, 16, false)
+      let accepted64 = flood.lookup("accepted").get(cbor(0'u64)).uint
+      let refused36 = flood.lookup("refused").get(cbor(0'u64)).uint
+      need(
+        accepted64 == 64, "G337 event bound: expected 64 accepted, got " & $accepted64
+      )
+      need(refused36 == 36, "G337 event bound: expected 36 refused, got " & $refused36)
+      pubHold.store(false)
+      # Wait until all 65 events are delivered
+      let w1 = getMonoTime()
+      while pubCount.load < 65:
+        if (getMonoTime() - w1).inMilliseconds > 10_000:
+          failCase("G337 event bound: only " & $pubCount.load & "/65 events delivered")
+        sleep(1)
+
+      # 3. G337 1 MiB byte bound: hold publish callback, burst 20 x 131072 bytes (~128 KiB each)
+      pubCount.store(0)
+      pubBytesTotal.store(0)
+      pubHold.store(true)
+      discard burst(1, 16, false)
+      let b2 = getMonoTime()
+      while not pubHolding.load:
+        if (getMonoTime() - b2).inMilliseconds > 5_000:
+          failCase("publish callback not reached for 1 MiB test")
+        sleep(1)
+      let bigFlood = burst(20, 131_072, false)
+      let bigAcc = bigFlood.lookup("accepted").get(cbor(0'u64)).uint
+      let bigRef = bigFlood.lookup("refused").get(cbor(0'u64)).uint
+      need(
+        bigAcc > 0 and bigAcc <= 8 and bigRef >= 12 and bigAcc + bigRef == 20,
+        "G337 1 MiB bound: unexpected accepted=" & $bigAcc & " refused=" & $bigRef,
+      )
+      let resArr = bigFlood.lookup("results").get(cborArray()).items
+      var seenNotReady = 0
+      for rItem in resArr:
+        if rItem.uint == uint64(ord(ecNotReady)):
+          inc seenNotReady
+      need(seenNotReady == int(bigRef), "G337 1 MiB bound: refusals were not NOT_READY")
+      pubHold.store(false)
+      let w2 = getMonoTime()
+      while pubCount.load < int(bigAcc) + 1:
+        if (getMonoTime() - w2).inMilliseconds > 10_000:
+          failCase("G337 1 MiB bound: queued big events did not drain")
+        sleep(1)
+
+      # 4. Callback refusal tracking (A.4 departure: publish returns OK on queue)
+      pubReturnCode.store(int32(ord(ecNotAuthorised)))
+      let refResp = burst(2, 16, false)
+      need(
+        refResp.lookup("accepted").get(cbor(0'u64)).uint == 2,
+        "confined queue should accept",
+      )
+      pubReturnCode.store(0)
+      # Wait for publisher thread to see refusals
+      let w3 = getMonoTime()
+      var refSeen = 0'u64
+      while (getMonoTime() - w3).inMilliseconds < 5_000:
+        let co = inst.call("counts", encodeCbor(cborMap()))
+        if co.status.isOk:
+          let cv = decodeCbor(co.response).get
+          refSeen = cv.lookup("publish_refusals").get(cbor(0'u64)).uint
+          if refSeen >= 2:
+            need(
+              cv.lookup("last_publish_refusal_code").get(cbor(0'u64)).uint ==
+                uint64(ord(ecNotAuthorised)),
+              "last_publish_refusal_code mismatch",
+            )
+            break
+        sleep(5)
+      need(
+        refSeen >= 2, "publish_refusals did not record callback refusals: " & $refSeen
+      )
+
+  proc childRowDestroyOrder() =
+    let (libPath, modName, _, cfg, stateDir) = envCfg()
+    let probes = getEnv(EnvProbes).split(',')
+    let lib = load(libPath, modName)
+    resetPubHarness()
+    pubDelayMs.store(2)
+    let sd = (if stateDir.len > 0: cstring(stateDir) else: nil)
+    let inp =
+      makeInitInput(cfg, sd, publishFn = conformPublishOp, includePublish = true)
+    var inst = bypath.start(lib, inp).valueOr:
+      failCase("destroy_order init failed: " & $error.code)
+    var expectedDelivered = 0
+    if "publish" in probes:
+      let req = encodeCbor(
+        cborMap(
+          (cbor("count"), cbor(16'u64)),
+          (cbor("payload_size"), cbor(16'u64)),
+          (cbor("scoped"), cbor(false)),
+        )
+      )
+      let o = inst.call("publish_burst", req)
+      need(o.status.isOk, "publish_burst failed: " & $o.code)
+      let v = decodeCbor(o.response).get
+      expectedDelivered = int(v.lookup("accepted").get(cbor(0'u64)).uint)
+    if "counts" in probes:
+      let co = inst.call("counts", encodeCbor(cborMap()))
+      need(co.status.isOk, "counts before destroy failed")
+    inst.stop()
+    pubDestroyed.store(true)
+    need(
+      pubCount.load == expectedDelivered,
+      "destroy returned before queued events drained: " & $pubCount.load & "/" &
+        $expectedDelivered,
+    )
+    sleep(50)
+    need(pubAfterDestroy.load == 0, "callback arrived after destroy returned")
+
+  proc childRowOutstanding() =
+    let (libPath, modName, _, cfg, stateDir) = envCfg()
+    let lib = load(libPath, modName)
+    let api = lib.pick().valueOr:
+      failCase("outstanding pick failed: " & error)
+    need(not api.isNil, "outstanding row needs async_api")
+    let sd = (if stateDir.len > 0: cstring(stateDir) else: nil)
+    let inp =
+      makeInitInput(cfg, sd, publishFn = conformPublishOp, includePublish = true)
+    var inst = bypath.start(lib, inp).valueOr:
+      failCase("outstanding init failed: " & $error.code)
+    let holdReq = encodeCbor(
+      cborMap((cbor("gate"), cbor(1'u64)), (cbor("timeout_ms"), cbor(20_000'u64)))
+    )
+    let fi = prepareFake(0, "hold_gate", holdReq)
+    api.submit(inst.context, addr fi.inv)
+    # Give handler a moment to enter gate
+    sleep(30)
+    # Call `_MODULE_destroy` directly while invocation is outstanding (G338)
+    lib.destroy(inst.context)
+    inst.context = nil
+    need(fi.settledIn(5_000), "outstanding invocation did not settle at destroy")
+    need(fi.exactlyOnce, "outstanding invocation not completed/released once")
+    need(
+      fi.status.isErr and fi.status.error.code == ecNotReady,
+      "outstanding invocation at destroy got " &
+        (if fi.status.isOk: "OK" else: $fi.status.error.code) & ", want NOT_READY",
+    )
+    clearFake(fi)
+
+  proc childRowLanes() =
+    let (libPath, modName, _, cfg, stateDir) = envCfg()
+    let lib = load(libPath, modName)
+    let sd = (if stateDir.len > 0: cstring(stateDir) else: nil)
+    let inp =
+      makeInitInput(cfg, sd, publishFn = conformPublishOp, includePublish = true)
+    var inst = bypath.start(lib, inp).valueOr:
+      failCase("lanes init failed: " & $error.code)
+
+    proc laneReq(
+        lane: string, gate: uint32, obsCancel: bool, holdMs: uint32
+    ): seq[byte] =
+      encodeCbor(
+        cborMap(
+          (cbor("gate"), cbor(uint64(gate))),
+          (cbor("hold_ms"), cbor(uint64(holdMs))),
+          (cbor("lane"), cbor(lane)),
+          (cbor("observe_cancel"), cbor(obsCancel)),
+        )
+      )
+
+    # 1. Basic wait-lane completion
+    let o1 = inst.call("lane_job", laneReq("wait", 0, true, 10))
+    need(o1.status.isOk, "basic lane_job failed: " & $o1.code)
+    let v1 = decodeCbor(o1.response).get
+    need(
+      v1.lookup("completed").get(cbor(false)).simple == SimpleTrue,
+      "lane_job did not complete",
+    )
+
+    # 2. If async API present: submit gated lane job, queue a second, cancel queued -> CANCELLED
+    if not inst.api.isNil:
+      let fiHold = inst.submit("lane_job", laneReq("wait", 50, true, 0))
+      sleep(30)
+      let fiQueued = inst.submit("lane_job", laneReq("wait", 51, true, 0))
+      sleep(20)
+      discard inst.cancel(fiQueued)
+      let relReq = encodeCbor(cborMap((cbor("gate"), cbor(50'u64))))
+      discard inst.call("release_gate", relReq)
+      let oHold = inst.settle(fiHold)
+      need(oHold.status.isOk, "held lane job did not complete after gate release")
+      let oQueued = inst.settle(fiQueued)
+      need(
+        oQueued.code == ecCancelled,
+        "cancelled queued lane job got " & $oQueued.code & ", want CANCELLED",
+      )
+
+    # 3. Join running lane job at destroy (G437/§3.3)
+    if not inst.api.isNil:
+      let fiJoin = inst.submit("lane_job", laneReq("wait", 0, true, 100))
+      sleep(20)
+      inst.lib.destroy(inst.context)
+      inst.context = nil
+      need(fiJoin.settledIn(5_000), "lane job not settled by destroy")
+      clearFake(fiJoin)
+    else:
+      inst.stop()
+
+  proc childRowPanics() =
+    let (libPath, modName, _, cfg, stateDir) = envCfg()
+    let probes = getEnv(EnvProbes).split(',')
+    let panicReq = encodeCbor(cborMap((cbor("where"), cbor("handler"))))
+    if "panic" in probes:
+      # Rust/C++ SDK panic policy (§3.4, Q4a): host under standin so Runtime Control
+      # `report_failure` is live and observed by the stage!
+      let st = newStage(order = Order.runtime, caseMs = 30_000)
+      let lib = load(libPath, modName)
+      let c = st.consumer(lib, stateDir = stateDir, configuration = cfg)
+      st.start()
+      let o1 = st.call(c, "trigger_panic", panicReq)
+      need(o1.code == ecModule, "panic call got " & $o1.code & ", want MODULE_ERROR")
+      let o2 = st.call(c, "counts", encodeCbor(cborMap()))
+      need(
+        o2.code == ecModule,
+        "call after panic got " & $o2.code & ", want MODULE_ERROR (failed state)",
+      )
+      # Wait briefly for async `report_failure` to reach standin
+      let began = getMonoTime()
+      var gotReports = 0
+      var reason = ""
+      while (getMonoTime() - began).inMilliseconds < 5_000:
+        let n = st.notes()
+        if n.reports.len > 0 and n.reports[0] > 0:
+          gotReports = n.reports[0]
+          reason = n.lastReports[0]
+          break
+        sleep(5)
+      st.stop()
+      need(
+        gotReports == 1,
+        "expected exactly 1 report_failure after panic, got " & $gotReports,
+      )
+      need(
+        "trigger_panic" in reason and "SECRET" notin reason,
+        "report_failure reason should be fixed text naming trigger_panic without leaking payload, got: " &
+          reason,
+      )
+    elif "fatal" in probes:
+      # Nim kit: defect aborts this child process! Parent asserts abnormal exit.
+      let lib = load(libPath, modName)
+      let sd = (if stateDir.len > 0: cstring(stateDir) else: nil)
+      let inp = makeInitInput(cfg, sd, includePublish = true)
+      var inst = bypath.start(lib, inp).valueOr:
+        failCase("fatal init failed: " & $error.code)
+      discard inst.call("trigger_panic", panicReq)
+      inst.stop()
+      # If we reach here, the kit did NOT abort!
+      echo "DID_NOT_ABORT"
+
+  # Consumer child cases (SDK-2a standin across all 5 orders + G339 delivery bound) -----
+
+  proc watchProbe(
+      st: ptr Stage,
+      c: ConsumerId,
+      op: uint32,
+      route = 0'u32,
+      slot = 0'u32,
+      channel = 0'u32,
+      value = 0'u64,
+  ): tuple[code: uint32, value: uint64, note: string] =
+    let req = encodeCbor(
+      cborMap(
+        (cbor("channel"), cbor(uint64(channel))),
+        (cbor("op"), cbor(uint64(op))),
+        (cbor("route"), cbor(uint64(route))),
+        (cbor("slot"), cbor(uint64(slot))),
+        (cbor("value"), cbor(value)),
+      )
+    )
+    let o = st.call(c, "probe", req)
+    need(
+      o.status.isOk, "watch probe op=" & $op & " failed: " & $o.code & " " & o.message
+    )
+    let v = decodeCbor(o.response).valueOr:
+      failCase("watch probe invalid CBOR")
+    (
+      uint32(v.lookup("code").get(cbor(0'u64)).uint),
+      v.lookup("value").get(cbor(0'u64)).uint,
+      v.lookup("note").get(cbor("")).text,
+    )
+
+  proc childConsumerStandard() =
+    let consLibPath = getEnv(EnvLib)
+    let consMod = getEnv(EnvModule)
+    let provLibPath = getEnv(EnvProvLib)
+    let provMod = getEnv(EnvProvMod)
+    let ord = orderFromEnv()
+    let dir = getTempDir() / ("lcn_conform_cons_" & $getCurrentProcessId() & "_" & $ord)
+    try:
+      createDir(dir)
+    except CatchableError as e:
+      failCase("createDir: " & e.msg)
+    defer:
+      try:
+        removeDir(dir)
+      except CatchableError:
+        discard
+    let st = newStage(order = ord, caseMs = 60_000)
+    let p = st.provider(load(provLibPath, provMod))
+    let (root, schema) = st.contract(p)
+    try:
+      writeFile(dir / "watch.cmd", toHex(root) & "\n" & toHex(schema) & "\n")
+    except IOError as e:
+      failCase("write watch.cmd: " & e.msg)
+    let c = st.consumer(load(consLibPath, consMod), stateDir = dir)
+    st.start()
+    # 1. Sync call
+    let syncRes = watchProbe(st, c, 2, channel = 4)
+    need(
+      syncRes.code == 0 and syncRes.value == 40 and syncRes.note == "ch4",
+      "sync call mismatch",
+    )
+    # 2. Async prepared call -> wait -> release
+    let prep = watchProbe(st, c, 3, channel = 5)
+    need(prep.code == 0, "prepare call failed")
+    let slot = uint32(prep.value)
+    var doneCode = 255'u32
+    var doneLabel = ""
+    let b1 = getMonoTime()
+    while (getMonoTime() - b1).inMilliseconds < 10_000:
+      let s14 = watchProbe(st, c, 14, slot = slot)
+      if s14.code != 255:
+        doneCode = s14.code
+        doneLabel = s14.note
+        break
+      sleep(2)
+    need(
+      doneCode == 0 and doneLabel == "ch5", "async prepared call mismatch: " & $doneCode
+    )
+    need(watchProbe(st, c, 5, slot = slot).code == 0, "release call failed")
+    # 3. Cancel before submit
+    let preCan = watchProbe(st, c, 16, channel = 6)
+    need(preCan.code == 0, "cancel-before-submit failed")
+    let slot2 = uint32(preCan.value)
+    let b2 = getMonoTime()
+    var done2 = 255'u32
+    while (getMonoTime() - b2).inMilliseconds < 10_000:
+      let s14 = watchProbe(st, c, 14, slot = slot2)
+      if s14.code != 255:
+        done2 = s14.code
+        break
+      sleep(2)
+    need(done2 == uint32(ord(ecCancelled)), "cancel-before-submit got " & $done2)
+    need(watchProbe(st, c, 5, slot = slot2).code == 0, "release cancelled call failed")
+    # 4. Subscribe & publish event
+    let sub = watchProbe(st, c, 6)
+    need(sub.code == 0, "subscribe failed")
+    let evBytes = encodeCbor(cborMap((cbor("value"), cbor(777'u64))))
+    need(st.publish(p, "meter.changed_event", evBytes) == ecOk, "publish failed")
+    let b3 = getMonoTime()
+    var heard = false
+    while (getMonoTime() - b3).inMilliseconds < 5_000:
+      let s13 = watchProbe(st, c, 13)
+      if s13.value == 777:
+        heard = true
+        break
+      sleep(2)
+    need(heard, "subscribed event 777 not heard")
+    # 5. Renew route & report_failure
+    need(watchProbe(st, c, 11).code == 0, "renew route failed")
+    need(watchProbe(st, c, 12, value = 42).code == 0, "report_failure failed")
+    let notes = st.notes()
+    need(
+      notes.reports.len > 0 and notes.reports[0] == 1,
+      "standin did not record report_failure",
+    )
+    st.stop()
+
+  proc childConsumerDeliveryBound() =
+    ## G339: default 1024 delivery bound (not a lowered bound).
+    let consLibPath = getEnv(EnvLib)
+    let consMod = getEnv(EnvModule)
+    let provLibPath = getEnv(EnvProvLib)
+    let provMod = getEnv(EnvProvMod)
+    let dir = getTempDir() / ("lcn_conform_g339_" & $getCurrentProcessId())
+    try:
+      createDir(dir)
+    except CatchableError as e:
+      failCase("createDir: " & e.msg)
+    defer:
+      try:
+        removeDir(dir)
+      except CatchableError:
+        discard
+    # Raise standin's own Runtime queue limit slightly above 1025 so we specifically
+    # exercise the consumer module's 1024 delivery bound (or Runtime's 1024 bound).
+    var lim = runtimeLimits()
+    lim.eventQueue = 2048
+    let st = newStage(order = Order.runtime, limits = lim, caseMs = 60_000)
+    let p = st.provider(load(provLibPath, provMod))
+    let (root, schema) = st.contract(p)
+    try:
+      writeFile(dir / "watch.cmd", toHex(root) & "\n" & toHex(schema) & "\n")
+    except IOError as e:
+      failCase("write watch.cmd: " & e.msg)
+    let c = st.consumer(load(consLibPath, consMod), stateDir = dir)
+    st.start()
+    need(watchProbe(st, c, 6).code == 0, "subscribe failed")
+    need(watchProbe(st, c, 8).code == 0, "hold gate failed")
+    # Deliver 1st event to enter gate, then 1025 more events
+    for i in 1'u64 .. 1026'u64:
+      let evBytes = encodeCbor(cborMap((cbor("value"), cbor(i))))
+      discard st.publish(p, "meter.changed_event", evBytes)
+    need(watchProbe(st, c, 9).code == 0, "release gate failed")
+    let began = getMonoTime()
+    var sawEnd = false
+    var lastNote = ""
+    while (getMonoTime() - began).inMilliseconds < 15_000:
+      let s13 = watchProbe(st, c, 13)
+      lastNote = s13.note
+      if ("subends " & $ord(ecModule) & ":") in lastNote:
+        sawEnd = true
+        break
+      sleep(5)
+    st.stop()
+    need(
+      sawEnd,
+      "G339 delivery bound did not end subscription MODULE_ERROR; note=" & lastNote,
+    )
+
+  proc childCoload(reverseOrder: bool) =
+    let preload = getEnv(EnvPreload)
+    if preload.len > 0:
+      let hPre = cast[LibHandle](dlopen(cstring(preload), LoadFlags))
+      need(hPre != nil, "dlopen preload failed: " & preload)
+    let (p1, m1, p2, m2) =
+      if reverseOrder:
+        (getEnv(EnvLib2), getEnv(EnvMod2), getEnv(EnvLib), getEnv(EnvModule))
+      else:
+        (getEnv(EnvLib), getEnv(EnvModule), getEnv(EnvLib2), getEnv(EnvMod2))
+    let lc1 = loadLifecycleLib(p1, m1)
+    let lc2 = loadLifecycleLib(p2, m2)
+    need($lc1.name() == m1, "coload first name mismatch")
+    need($lc2.name() == m2, "coload second name mismatch")
+    var inp = kitruntime.input(publish = true)
+    var ctx1, ctx2: ptr LogosModuleContext = nil
+    need(lc1.init(addr inp, addr ctx1).code == CErrorCode(0), "coload init 1 failed")
+    need(lc2.init(addr inp, addr ctx2).code == CErrorCode(0), "coload init 2 failed")
+    lc2.destroy(ctx2)
+    lc1.destroy(ctx1)
+
+  proc dispatchChildIfSet*() =
+    ## Call at startup of `lcn-conform` before CLI parsing to run child cases.
+    let c = caseName()
+    if c.len == 0:
+      return
+    childCase("probe_caps"):
+      childProbeCaps()
+    childCase("row_exports"):
+      childRowExports()
+    childCase("row_call_surface"):
+      childRowCallSurface()
+    childCase("row_init"):
+      childRowInit()
+    childCase("row_dispatch"):
+      childRowDispatch()
+    childCase("row_diagnostics"):
+      childRowDiagnostics()
+    childCase("row_typed"):
+      childRowTyped()
+    childCase("row_async_provider"):
+      childRowAsyncProvider()
+    childCase("row_publish"):
+      childRowPublish()
+    childCase("row_destroy_order"):
+      childRowDestroyOrder()
+    childCase("row_outstanding"):
+      childRowOutstanding()
+    childCase("row_lanes"):
+      childRowLanes()
+    childCase("row_panics"):
+      childRowPanics()
+    standinCase("consumer_standard"):
+      childConsumerStandard()
+    standinCase("consumer_delivery_bound"):
+      childConsumerDeliveryBound()
+    childCase("coload_ab"):
+      childCoload(false)
+    childCase("coload_ba"):
+      childCoload(true)
+    failCase("unknown lcn-conform child case: " & c)
+
+  # Parent orchestration ----------------------------------------------------------------
+
+  proc wantRow(cfg: CheckConfig, row: string): bool =
+    if cfg.onlyRows.len > 0 and row notin cfg.onlyRows:
+      return false
+    if row in cfg.skipRows:
+      return false
+    true
+
+  proc runCheckSuite*(cfg: CheckConfig): seq[RowResult] =
+    let deadline = (if cfg.deadlineMs > 0: cfg.deadlineMs else: 120_000)
+    var baseEnv = @[
+      (EnvLib, cfg.libPath),
+      (EnvModule, cfg.moduleName),
+      (EnvDesc, cfg.descPath),
+      (EnvConfig, cfg.configHex),
+      (EnvStateDir, cfg.stateDir),
+    ]
+    # 1. Probe capabilities & surface metadata in a child
+    let capRun = runChild("probe_caps", baseEnv, deadline)
+    if not capRun.passed:
+      return @[RowResult(row: "probe_caps", status: rsFail, detail: capRun.describe)]
+    var
+      hasContract = false
+      hasAsync = false
+      hasEvents = false
+      caps = ProbeCaps()
+    for line in capRun.output.splitLines():
+      if line.startsWith("HAS_CONTRACT="):
+        hasContract = line.endsWith("=1")
+      elif line.startsWith("ASYNC="):
+        hasAsync = line.endsWith("=1")
+      elif line.startsWith("HAS_EVENTS="):
+        hasEvents = line.endsWith("=1")
+      elif line.startsWith("HAS_PROBE="):
+        caps.hasProbe = line.endsWith("=1")
+      elif line.startsWith("MODE="):
+        caps.mode = line[5 .. ^1]
+      elif line.startsWith("PROBES="):
+        let p = line[7 .. ^1]
+        if p.len > 0:
+          caps.probes = p.split(',')
+      elif line.startsWith("PROBE_ASYNC="):
+        caps.asyncApi = line.endsWith("=1")
+    baseEnv.add((EnvHasAsync, if hasAsync: "1" else: "0"))
+    baseEnv.add((EnvHasEvents, if hasEvents: "1" else: "0"))
+    baseEnv.add((EnvMode, caps.mode))
+    baseEnv.add((EnvProbes, caps.probes.join(",")))
+
+    template runRow(name, childId: string, applicable: bool, skipWhy: string) =
+      if not wantRow(cfg, name):
+        result.add(RowResult(row: name, status: rsSkip, detail: "filtered"))
+      elif not applicable:
+        result.add(RowResult(row: name, status: rsSkip, detail: skipWhy))
+      else:
+        let r = runChild(childId, baseEnv, deadline)
+        if r.passed:
+          result.add(RowResult(row: name, status: rsPass, detail: r.output.strip))
+        else:
+          result.add(RowResult(row: name, status: rsFail, detail: r.describe))
+
+    runRow("exports", "row_exports", true, "")
+    runRow("call_surface", "row_call_surface", true, "")
+    runRow("init", "row_init", true, "")
+    runRow("dispatch", "row_dispatch", hasContract, "lifecycle-only module")
+    runRow("diagnostics", "row_diagnostics", hasContract, "lifecycle-only module")
+    runRow(
+      "typed",
+      "row_typed",
+      hasContract and hasTypedSuite(cfg.moduleName),
+      "no typed C harness for " & cfg.moduleName,
+    )
+    runRow("async_provider", "row_async_provider", hasAsync, "no _MODULE_async_api")
+    runRow(
+      "publish",
+      "row_publish",
+      caps.hasProbe and ("publish" in caps.probes),
+      "no publish probe",
+    )
+    runRow(
+      "destroy_order",
+      "row_destroy_order",
+      caps.hasProbe and (("publish" in caps.probes) or ("counts" in caps.probes)),
+      "no publish/counts probe",
+    )
+    runRow(
+      "outstanding_invocations",
+      "row_outstanding",
+      caps.hasProbe and ("gate" in caps.probes) and hasAsync,
+      "needs gate probe + async_api",
+    )
+    runRow(
+      "lanes",
+      "row_lanes",
+      caps.hasProbe and ("lane" in caps.probes),
+      "no lane probe (SDK-only)",
+    )
+    # Panics row: SDK expects clean child PASS; Nim kit ("fatal" only) expects abnormal exit!
+    if not wantRow(cfg, "panics"):
+      result.add(RowResult(row: "panics", status: rsSkip, detail: "filtered"))
+    elif not caps.hasProbe or
+        (("panic" notin caps.probes) and ("fatal" notin caps.probes)):
+      result.add(
+        RowResult(row: "panics", status: rsSkip, detail: "no panic/fatal probe")
+      )
+    else:
+      let r = runChild("row_panics", baseEnv, deadline)
+      if "panic" in caps.probes:
+        if r.passed:
+          result.add(
+            RowResult(
+              row: "panics", status: rsPass, detail: "SDK panic policy + report_failure"
+            )
+          )
+        else:
+          result.add(RowResult(row: "panics", status: rsFail, detail: r.describe))
+      else:
+        # Nim kit fatal abort: child MUST die abnormally and not print DID_NOT_ABORT
+        if (not r.passed) and (not r.timedOut) and ("DID_NOT_ABORT" notin r.output):
+          result.add(
+            RowResult(
+              row: "panics",
+              status: rsPass,
+              detail:
+                "Nim kit child aborted as expected (signal=" & $r.signal & " status=" &
+                $r.status & ")",
+            )
+          )
+        else:
+          result.add(
+            RowResult(
+              row: "panics",
+              status: rsFail,
+              detail: "expected child abort, got: " & r.describe,
+            )
+          )
+
+  proc runConsumerSuite*(
+      consLib, consMod, provLib, provMod: string,
+      orders: set[Order],
+      checkDeliveryBound: bool,
+      deadlineMs = 180_000,
+  ): seq[RowResult] =
+    let env = @[
+      (EnvLib, consLib),
+      (EnvModule, consMod),
+      (EnvProvLib, provLib),
+      (EnvProvMod, provMod),
+    ]
+    for (ord, r) in runOrders("consumer_standard", orders, env, deadlineMs):
+      if r.passed:
+        result.add(RowResult(row: "consumer[" & $ord & "]", status: rsPass, detail: ""))
+      else:
+        result.add(
+          RowResult(row: "consumer[" & $ord & "]", status: rsFail, detail: r.describe)
+        )
+    if checkDeliveryBound:
+      let r = runChild("consumer_delivery_bound", env, deadlineMs)
+      if r.passed:
+        result.add(RowResult(row: "delivery_bound[1024]", status: rsPass, detail: ""))
+      else:
+        result.add(
+          RowResult(row: "delivery_bound[1024]", status: rsFail, detail: r.describe)
+        )
+
+  proc runColoadSuite*(
+      libA, modA, libB, modB: string, preload = "", deadlineMs = 60_000
+  ): seq[RowResult] =
+    let env = @[
+      (EnvLib, libA),
+      (EnvModule, modA),
+      (EnvLib2, libB),
+      (EnvMod2, modB),
+      (EnvPreload, preload),
+    ]
+    for (row, id) in [("coload[A->B]", "coload_ab"), ("coload[B->A]", "coload_ba")]:
+      let r = runChild(id, env, deadlineMs)
+      if r.passed:
+        result.add(RowResult(row: row, status: rsPass, detail: ""))
+      else:
+        result.add(RowResult(row: row, status: rsFail, detail: r.describe))
+
+{.pop.}

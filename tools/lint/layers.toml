@@ -1,7 +1,7 @@
 # The layer map of tools/lint/layers.py for logos-sdk-common (option (c) root layout).
 
 strict = true
-scanned = ["logos_sdk_common", "logos_sdk_common.nim", "lcn_common.nim", "tests", "tools"]
+scanned = ["logos_sdk_common", "logos_sdk_common.nim", "lcn_common.nim", "lcn_conform.nim", "tests", "tools"]
 search_paths = [""]
 required_layers = ["sdk_base", "sdk_binding", "sdk_testing", "sdk_tests"]
 
@@ -18,5 +18,5 @@ sdk_binding = [
   "logos_sdk_common/contracts/",
   "lcn_common.nim",
 ]
-sdk_testing = ["logos_sdk_common/testing/"]
+sdk_testing = ["logos_sdk_common/testing/", "lcn_conform.nim"]
 sdk_tests = ["tests/"]

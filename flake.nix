@@ -47,6 +47,7 @@
             "logos_sdk_common"
             "logos_sdk_common.nim"
             "lcn_common.nim"
+            "lcn_conform.nim"
           ];
           tests = "tests";
           nimble = "logos_sdk_common.nimble";

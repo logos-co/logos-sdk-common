@@ -1,0 +1,93 @@
+; -- metadata --
+_interface = "conform_probe"
+
+; Fixture contract for `lcn-conform` (SDK-2b; stepSDK-plan §6.2):
+; conformance test modules implement this interface to expose test probes
+; across the C ABI (gates, burst publishing, blocking lanes, panics, and
+; internal counts). Real modules do not implement this interface.
+
+conform_probe.mode = "shared" / "confined"
+
+conform_probe.probe_kind =
+  "gate" / "publish" / "lane" / "panic" / "counts" / "fatal" / "consumer"
+
+conform_probe.lane_kind = "wait" / "refuse"
+
+conform_probe.panic_where = "handler" / "async" / "lane" / "end_callback"
+
+conform_probe.capabilities_request = {}
+
+conform_probe.capabilities_response = {
+  mode: conform_probe.mode,
+  probes: [* conform_probe.probe_kind],
+  async_api: bool,
+}
+
+conform_probe.hold_gate_request = {
+  gate: uint32,
+  ? timeout_ms: uint32,
+}
+
+conform_probe.hold_gate_response = {
+  released: bool,
+  cancelled: bool,
+  thread: uint64,
+}
+
+conform_probe.release_gate_request = {
+  gate: uint32,
+}
+
+conform_probe.release_gate_response = {
+  released_waiters: uint32,
+}
+
+conform_probe.publish_burst_request = {
+  count: uint32,
+  payload_size: uint32,
+  scoped: bool,
+}
+
+conform_probe.publish_burst_response = {
+  accepted: uint32,
+  refused: uint32,
+  results: [* uint32],
+}
+
+conform_probe.lane_job_request = {
+  lane: conform_probe.lane_kind,
+  gate: uint32,
+  observe_cancel: bool,
+  hold_ms: uint32,
+}
+
+conform_probe.lane_job_response = {
+  completed: bool,
+  cancelled: bool,
+  refused: bool,
+  thread: uint64,
+}
+
+conform_probe.trigger_panic_request = {
+  where: conform_probe.panic_where,
+}
+
+conform_probe.trigger_panic_response = {
+  survived: bool,
+}
+
+conform_probe.counts_request = {}
+
+conform_probe.counts_response = {
+  live_tasks: uint64,
+  running_lane_jobs: uint64,
+  posts_refused: uint64,
+  invocations_outstanding: uint64,
+  publish_refusals: uint64,
+  last_publish_refusal_code: uint32,
+}
+
+conform_probe.burst_event = {
+  seq: uint64,
+  data: bstr .size (0..262144),
+}

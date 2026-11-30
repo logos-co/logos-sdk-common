@@ -1,15 +1,16 @@
 # Package
 
-version = "0.1.0"
+version = "0.1.1"
 author = "Dario Gabriel Lipicar"
 description =
   "Logos Core language-neutral SDK base: CBOR, CDDL, hashing, commitments, INTERFACE, binding descriptions, and conformance helpers"
 license = "MIT OR Apache-2.0"
 # [stepW2-X-plan §3.1, option (c)] No srcDir: the sources sit at the root.
 installDirs = @["logos_sdk_common", "spec"]
-installFiles = @["logos_sdk_common.nim", "lcn_common.nim"]
-bin = @["lcn_common"]
+installFiles = @["logos_sdk_common.nim", "lcn_common.nim", "lcn_conform.nim"]
+bin = @["lcn_common", "lcn_conform"]
 namedBin["lcn_common"] = "lcn-common"
+namedBin["lcn_conform"] = "lcn-conform"
 
 when (NimbleMajor, NimbleMinor) < (0, 26):
   {.error: "logos_sdk_common needs Nimble >= 0.26".}
