@@ -1,7 +1,7 @@
 # Package
 
-version = "0.1.5"
-author = "Dario Gabriel Lipicar"
+version = "0.1.6"
+author = "Logos Core Team"
 description =
   "Logos Core language-neutral SDK base: CBOR, CDDL, hashing, commitments, INTERFACE, binding descriptions, and conformance helpers"
 license = "MIT OR Apache-2.0"
