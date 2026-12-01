@@ -141,6 +141,7 @@ let
     "3"
     "4"
     "4b"
+    "5"
   ];
   # The SDK's: its conformance tree (ledgers, the extract of core's, claims, inspection), its suites
   # and its sources (its two generated modules, and the code sites the re-pin's list names, G675);
