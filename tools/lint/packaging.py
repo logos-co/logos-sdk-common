@@ -86,8 +86,9 @@ GUARD = re.compile(
 )
 SKIPPED_DIRS = {".git", "build", "nimbledeps", "nimcache", "node_modules", "result"}
 TOOL_WRITTEN = {LOCK, "flake.lock", os.path.join("nix", "nimble-deps.json")}
-# The decision record keeps the addresses G434 chose as they were written.
-RECORDS = {os.path.join("docs", "DECISIONS.md")}
+# The decision record keeps the addresses G434 chose as they were written; RUN-A-NODE.md links the
+# module forks until their branches land upstream.
+RECORDS = {os.path.join("docs", "DECISIONS.md"), os.path.join("docs", "RUN-A-NODE.md")}
 WINDOWS_CI = os.path.join("tools", "ci", "windows.ps1")
 VERSION_NIM = os.path.join("daemon", "src", "logos_daemon", "version.nim")
 # Where Nimble commands are written for CI and for people.
