@@ -3,7 +3,19 @@
 
   python3 -I tools/lint/xpkg.py [--root .] [--map tools/restructure/liftmap.toml]
                                 [--config tools/lint/xpkg.toml] [--tsv FILE]
+  python3 -I tools/lint/xpkg.py --package core --source-root src --source src [--root .]
   python3 -I tools/lint/xpkg.py --self-test
+
+**After the lift** (`--package`, the flake check `lint-xpkg`; DECISIONS G765) a repository holds one
+package, so every file is that package's, there is no path map, and a read of another package's
+file names nothing and fails where it is built or run. What stays unseen there is installed code
+that works only in its own repository: `cwd`, since every suite runs from the root, and `self`,
+since the files above the source root are there too. These two are what the lint finds then. Each
+`--source` is a directory or a file that Nimble installs, and `--source-root` the directory they
+are in: `src`, or `.` for a package whose sources are at the root. The lists are the repository's
+tools/lint/xpkg.toml, `allow` alone, if it has one.
+
+**Before the lift**, over the monorepo:
 
 Every file of the tree but build outputs gets its package, `sdk`, `core`, `daemon` or `shared`,
 from the path map (`liftmap.toml`): a planned `[[move]]` first, if one names it (X0.5's, until it
@@ -138,6 +150,15 @@ def mirror_packages(root):
     return {m["out"]: m.get("package", "none") for m in data.get("mirror", [])}
 
 
+def climbed(directory, levels):
+    """`directory` without its last `levels` parts, or None above the root."""
+    for _ in range(levels):
+        if directory in ("", None):
+            return None
+        directory = posixpath.dirname(directory)
+    return directory
+
+
 def packages_of(files, pmap, mirrors):
     moves = pmap.get("move", [])
     shared = set(pmap.get("shared", {}).get("files", []))
@@ -161,11 +182,15 @@ def packages_of(files, pmap, mirrors):
 
 
 class Lint:
-    def __init__(self, root, files, pmap):
+    def __init__(self, root, files, pmap, single=None):
         self.root = root
         self.files = files
+        self.single = single  # (package, source root, sources) of a lifted repository
         self.moves = pmap.get("move", [])
-        self.owner = packages_of(files, pmap, mirror_packages(root))
+        if single:
+            self.owner = {f: single[0] for f in files}
+        else:
+            self.owner = packages_of(files, pmap, mirror_packages(root))
         self.dirs = defaultdict(set)
         for path, pkg in self.owner.items():
             parts = path.split("/")
@@ -197,6 +222,8 @@ class Lint:
         return None
 
     def installed(self, f):
+        if self.single:
+            return any(covers(s, f) or covers(s + "/", f) for s in self.single[2])
         after = moved(self.moves, f)
         return self.owner[f] != "shared" and any(after.startswith(r + "/") for r in INSTALLED_ROOTS)
 
@@ -319,10 +346,9 @@ class Lint:
                 compact = "".join(x for k, x, *_ in toks if k in ("id", "op"))
                 m = SELF.search(compact)
                 if m:
-                    reached = after_dir
-                    for _ in range(m.group(1).count("parentDir") - 1):
-                        reached = posixpath.dirname(reached)
-                    if not any(reached == r or reached.startswith(r + "/") for r in INSTALLED_ROOTS):
+                    reached = climbed(after_dir, m.group(1).count("parentDir") - 1)
+                    roots = (self.single[1],) if self.single else INSTALLED_ROOTS
+                    if reached is None or not any(r in ("", reached) or reached.startswith(r + "/") for r in roots):
                         self.add(f, n, "self", pkg, m.group(0), reached or ".", "own location")
         chains_by_line = []
         for n in sorted(by_line):
@@ -509,9 +535,9 @@ def check_lists(findings, config, root):
     return problems, counts
 
 
-def lint(root, pmap, config):
+def lint(root, pmap, config, single=None):
     files = tree_files(root)
-    findings = Lint(root, files, pmap).run()
+    findings = Lint(root, files, pmap, single).run()
     problems, counts = check_lists(findings, config, root)
     return findings, problems, counts
 
@@ -581,6 +607,36 @@ PLANTS = [
 ]
 
 
+# A lifted repository: (case, (package, source root, sources), file, text, the class found or None).
+SINGLE_TREE = {
+    "src/logos_core/runtime.nim": "import logos_sdk/base\n",
+    "logos_daemon/run.nim": "import logos_core/runtime\n",
+    "logosd.nim": "import logos_daemon/run\n",
+    "tests/data/a.txt": "\n",
+    "tests/test_core.nim": 'let a = readFile("tests/data/a.txt")\n',
+}
+IN_SRC = ("core", "src", ("src",))
+AT_ROOT = ("daemon", "", ("logos_daemon", "logosd.nim"))
+SINGLE_PLANTS = [
+    ("the clean tree, sources in src", IN_SRC, "tests/b.txt", "\n", None),
+    ("the clean tree, sources at the root", AT_ROOT, "tests/b.txt", "\n", None),
+    ("a suite reads from the root", IN_SRC, "tests/test_b.nim", 'let s = readFile("tests/data/a.txt")\n', None),
+    ("installed code reads from the working directory", IN_SRC, "src/logos_core/bad.nim",
+     'let s = readFile("tests/data/a.txt")\n', "cwd"),
+    ("a source directory at the root does", AT_ROOT, "logos_daemon/bad.nim",
+     'let s = readFile("tests/data/a.txt")\n', "cwd"),
+    ("a source file at the root does", AT_ROOT, "logosd.nim", 'let s = readFile("tests/data/a.txt")\n', "cwd"),
+    ("installed code climbs to src", IN_SRC, "src/logos_core/ok.nim",
+     "const r = currentSourcePath().parentDir.parentDir\n", None),
+    ("installed code climbs out of src", IN_SRC, "src/logos_core/bad.nim",
+     "const r = currentSourcePath().parentDir.parentDir.parentDir\n", "self"),
+    ("installed code climbs to a root that is the source root", AT_ROOT, "logos_daemon/ok.nim",
+     "const r = currentSourcePath().parentDir.parentDir\n", None),
+    ("installed code climbs above the repository", AT_ROOT, "logos_daemon/bad.nim",
+     "const r = currentSourcePath().parentDir.parentDir.parentDir\n", "self"),
+]
+
+
 def plant_tree(root, tree):
     for path, text in tree.items():
         full = os.path.join(root, path)
@@ -632,11 +688,20 @@ def self_test():
         _, problems, _ = run(tree, config)
         if bool(problems) != should_fail:
             failures.append(f"{name}: {'passed' if not problems else problems}")
+    for name, single, path, text, cls in SINGLE_PLANTS:
+        with tempfile.TemporaryDirectory() as root:
+            plant_tree(root, dict(SINGLE_TREE, **{path: text}))
+            findings, _, _ = lint(root, {}, {}, single)
+        if [(fd[0], fd[2]) for fd in findings] != ([(path, cls)] if cls else []):
+            failures.append(f"one package, {name}: {findings}")
     for f in failures:
         print(f"self-test: {f}")
     if failures:
         return 1
-    print(f"self-test: {len(PLANTS)} planted findings, {len(CLASSES)} classes, {len(cases)} list cases")
+    print(
+        f"self-test: {len(PLANTS)} planted findings, {len(CLASSES)} classes, {len(cases)} list cases, "
+        f"{len(SINGLE_PLANTS)} cases of one package"
+    )
     return 0
 
 
@@ -645,6 +710,9 @@ def main():
     ap.add_argument("--root", default=".")
     ap.add_argument("--map", default=None, help="default: <root>/tools/restructure/liftmap.toml")
     ap.add_argument("--config", default=None, help="default: <root>/tools/lint/xpkg.toml")
+    ap.add_argument("--package", help="the one package of a lifted repository, whose --source files Nimble installs")
+    ap.add_argument("--source-root", default=".", help="with --package: the directory its sources are in")
+    ap.add_argument("--source", action="append", default=[], help="with --package: a source directory or file")
     ap.add_argument("--tsv", help="write every finding, listed or not, here")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()
@@ -653,15 +721,25 @@ def main():
     root = a.root
     mpath = a.map or os.path.join(root, "tools", "restructure", "liftmap.toml")
     cpath = a.config or os.path.join(root, "tools", "lint", "xpkg.toml")
-    for p in (mpath, cpath):
+    single = None
+    if a.package:
+        absent = [s for s in a.source if not os.path.exists(os.path.join(root, s))]
+        if absent or not a.source or a.map:
+            print(f"xpkg: --package takes no --map and needs each --source to exist: {absent}", file=sys.stderr)
+            return 2
+        single = (a.package, norm(a.source_root), tuple(norm(s) for s in a.source))
+    for p in () if single else (mpath, cpath):
         if not os.path.isfile(p):
             print(f"xpkg: no {p}: run from the repository root or give --root", file=sys.stderr)
             return 2
-    with open(mpath, "rb") as fh:
-        pmap = tomllib.load(fh)
-    with open(cpath, "rb") as fh:
-        config = tomllib.load(fh)
-    findings, problems, counts = lint(root, pmap, config)
+    pmap, config = {}, {}
+    if not single:
+        with open(mpath, "rb") as fh:
+            pmap = tomllib.load(fh)
+    if os.path.isfile(cpath):
+        with open(cpath, "rb") as fh:
+            config = tomllib.load(fh)
+    findings, problems, counts = lint(root, pmap, config, single)
     scanned = sum(1 for f in tree_files(root) if f.endswith(SCANNED))
     if not scanned:
         print(f"xpkg: no {', '.join(SCANNED)} file under {root}", file=sys.stderr)

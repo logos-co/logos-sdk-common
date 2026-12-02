@@ -170,6 +170,7 @@ let
       ../tools/affected_suites.py
       ../tools/lint/layers.py
       ../tools/lint/packaging.py
+      ../tools/lint/xpkg.py
       ../tools/sanitizer/dlopen_suites.py
       ../tools/extract/bump.py
       ../tools/extract/bump_selftest.py
@@ -419,7 +420,7 @@ let
       };
 
       # Repository-level checks for each lifted repository (`lint-packaging`, `lint-layers`,
-      # `affected-suites`), built with the shared bundled tools (stepW2-X-plan §4 X0.9; O2 guard).
+      # `lint-xpkg`, `affected-suites`), built with the shared bundled tools (stepW2-X-plan §4 X0.9; O2 guard).
       repoChecks =
         {
           package,
@@ -455,6 +456,22 @@ let
             cd ${tree.nimSources}
             python3 -I ${commonTools}/lint/layers.py --self-test
             python3 -I ${commonTools}/lint/layers.py --config ${tree.root + "/tools/lint/layers.toml"}
+            touch $out
+          '';
+          # [DECISIONS G506, G765] No installed code reads from the working directory or climbs out of
+          # its source root: each works in its repository, where every suite runs, and in no dependent.
+          lint-xpkg = pkgs.runCommand "lint-xpkg" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+            cd ${wholeTree}
+            python3 -I ${commonTools}/lint/xpkg.py --self-test
+            python3 -I ${commonTools}/lint/xpkg.py --package ${lib.escapeShellArg package} \
+              --source-root ${srcDirOf tree} ${
+                lib.escapeShellArgs (
+                  lib.concatMap (p: [
+                    "--source"
+                    p
+                  ]) (tree.srcPaths or [ tree.src ])
+                )
+              }
             touch $out
           '';
           affected-suites = pkgs.runCommand "affected-suites" { nativeBuildInputs = [ pkgs.python3 ]; } ''

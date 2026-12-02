@@ -1,0 +1,32 @@
+# The installed-code lint's list for this repository (tools/lint/xpkg.py --package; DECISIONS G765): each
+# finding is here with its reason, or the lint fails; an entry that matches nothing fails too.
+
+[[allow]]
+file = "logos_sdk_common/codegen/*.nim"
+class = "cwd"
+target = "logos_sdk_common*"
+reason = """No read: the import root generated code names this package under (sdkroot.nim's \
+`CommonImportRoot`, which cmirror.nim writes), and the module lint-callbacks tells apart by its \
+path's end (cblint.nim's `EntryModule`)."""
+
+[[allow]]
+file = "logos_sdk_common/testing/specdata.nim"
+class = "cwd"
+target = "spec"
+reason = """[DECISIONS G459] specdata looks in the suite's repository first (the working directory), \
+then beside the installed package. `spectrace mirror` and `pins` keep the two sets disjoint, so the \
+first place cannot shadow the second."""
+
+[[allow]]
+file = "logos_sdk_common/testing/testdirs.nim"
+class = "cwd"
+target = "tests/*"
+reason = """`sdkKitDir`, `sdkGeneratedDir` and `vectorDir`: files of this repository that only its \
+own suites use, and they run from the root."""
+
+[[allow]]
+file = "logos_sdk_common/testing/fixturegen_common.nim"
+class = "cwd"
+target = "tests/generated"
+reason = """`generatedHome`: where this repository's own generated files are. A dependent's fixture \
+names its `home`."""
