@@ -1382,16 +1382,21 @@ def owner_of(pclaims: list[tuple[str, dict]], unit) -> str | None:
     return next((package for package, claims in pclaims if unit_status(claims, unit) == "claimed"), None)
 
 
+def package_tags(lay: Layout) -> dict[str, set[str]]:
+    """Per package, the units its own tests cite."""
+    return {
+        package: {i for test in tests for i in TEST_ID_RE.findall(test.read_text(encoding="utf-8"))}
+        for package, tests in package_tests(lay).items()
+    }
+
+
 def package_evidence(lay: Layout) -> tuple[dict[str, set[str]], dict[str, dict[str, str]]]:
     """Per package, the units its own tests cite or its own inspection files cover (restructure-in-place
     §3.8: evidence must be the owner's, from R9); and per unit, the package and file of each inspection.
     Each package's evidence is read from its own root alone."""
-    evidence: dict[str, set[str]] = {package: set() for package in lay.packages}
+    evidence = package_tags(lay)
     inspected: dict[str, dict[str, str]] = {}
-    tests_of = package_tests(lay)
     for package in lay.packages:
-        for test in tests_of[package]:
-            evidence[package].update(TEST_ID_RE.findall(test.read_text(encoding="utf-8")))
         for extra in sorted(visible((lay.conformance(package) / "inspection").glob("*.toml"))):
             for item in load_toml(extra).get("item", []):
                 evidence[package].update(item.get("ids", []))
@@ -1502,6 +1507,7 @@ def gate_failures(lay: Layout, checked: list[str], closed_tiers, show: int) -> i
     owner's, from R9); an inspected unit is claimed by the package whose file inspects it; no status
     defers to a closed tier. Prints what it finds; returns the count."""
     evidence, inspected = package_evidence(lay)
+    tags = package_tags(lay)
     # [G461] A unit on the pending list is counted apart, not as untested; `owners` checks the list.
     pending, _ = owner_pending(lay, evidence)
     failures = 0
@@ -1596,7 +1602,10 @@ def gate_failures(lay: Layout, checked: list[str], closed_tiers, show: int) -> i
         missing = [m for m in missing if m not in waiting]
         summary = ", ".join(f"{v} {k}" for k, v in sorted(by_status.items()))
         later = f", {len(waiting)} pending in {OWNER_PENDING}" if waiting else ""
-        print(f"{prefix}: {len(claimed) - len(missing) - len(waiting)}/{len(claimed)} claimed units tested{later} ({summary})")
+        # [G766] An inspection item is evidence, not a test: the line says how many units rest on one alone.
+        unrun = sum(u.id in evidence[owner] and u.id not in tags[owner] for u, owner in claimed)
+        by_inspection = f", {unrun} by inspection alone" if unrun else ""
+        print(f"{prefix}: {len(claimed) - len(missing) - len(waiting)}/{len(claimed)} claimed units with evidence{by_inspection}{later} ({summary})")
         if len(mine) > 1:
             print("  " + ", ".join(f"{package} {sum(o == package for _, o in claimed)}" for package, _ in mine))
         if by_label:
@@ -1818,6 +1827,12 @@ def gate_self_test() -> int:
             roots = plant(Path(d), monorepo, change)
             return bool(run(at(roots, own), Path(d) / "specs"))
 
+    def prints(text: str, run, own: str | None, change=None) -> bool:
+        """Whether `run` says `text` in `own`'s run over the planted tree."""
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as out:
+            run(at(plant(Path(d), False, change), own), Path(d) / "specs")
+        return text in out.getvalue()
+
     gate = lambda lay, specs: package_gate(lay)  # noqa: E731
     owners = lambda lay, specs: owner_findings(lay)  # noqa: E731
     lift = lambda lay, specs: owner_findings(lay, lift=True)  # noqa: E731
@@ -1887,6 +1902,11 @@ def gate_self_test() -> int:
             (roots[package] / "conformance" / "inspection").mkdir(exist_ok=True)
             (roots[package] / "conformance" / "inspection" / f"{uid[:3]}.toml").write_text(f'[[item]]\nids = ["{uid}"]\nreason = "{reason}"\n', encoding="utf-8")
         return change
+
+    def inspected_alone(roots) -> None:
+        """RUN-0001 without its test's tag, under an inspection item."""
+        edit(roots["core"] / "tests" / "test_core.nim", "[RUN-0001] ", "")
+        inspected("read")(roots)
 
     def document(text: str, package: str = "daemon", checkout: bool = False):
         """Another document of `package`, beside one of core's that links may name."""
@@ -1999,6 +2019,10 @@ def gate_self_test() -> int:
         ("the list empty at the lift: core's owners", fails(lift, "core"), False),
         # deploydoc in the daemon (G673).
         ("deploydoc: the daemon's unit with no daemon evidence", fails(deploy, "daemon", lambda r: edit(r["daemon"] / "tests" / "test_daemon.nim", "[BCP-0001] ", "")), True),
+        # An inspection item is evidence, and is counted apart from a test (G766).
+        ("a unit an inspection item alone covers passes", fails(gate, "core", inspected_alone), False),
+        ("a unit an inspection item alone covers is counted apart", prints("with evidence, 1 by inspection alone", gate, "core", inspected_alone), True),
+        ("a unit with a test as well is not", prints("by inspection alone", gate, "core", inspected("read")), False),
         # What an inspection item names (G766).
         ("an item names its own test, an upstream's source by its end, and a planning record", fails(gate, "core", inspected("tests/test_core.nim, test_sdk.nim, tier5-plans/x.md, a <module>_calls.nim, see foo.bar")), False),
         *everywhere("an item names a test that is gone", "core", inspected("test [RUN-0001] in tests/test_gone.nim")),
