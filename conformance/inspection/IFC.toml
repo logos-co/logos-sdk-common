@@ -32,7 +32,7 @@ reason = "A negative on where an include may resolve. Test T1.4 shows a file on 
 
 [[item]]
 ids = ["IFC-0819"]
-reason = "Test T1.8 shows the first negative as far as a mapper can: reusable headers under any logical prefix reconstruct identically, so no shared installed-header location is imposed. The other two negatives concern deployments: the reverse mapper is an authoring tool that runs on headers named explicitly, produces CDDL and headers as files, and adds no runtime header dependency and no restriction on which contract versions are installed: lcn_gen.nim is the only program that imports it."
+reason = "Test T1.8 shows the first negative as far as a mapper can: reusable headers under any logical prefix reconstruct identically, so no shared installed-header location is imposed. The other two negatives concern deployments: the reverse mapper is an authoring tool that runs on headers named explicitly, produces CDDL and headers as files, and adds no runtime header dependency and no restriction on which contract versions are installed: lcn_common.nim and logos-sdk-nim/lcn_gen.nim are the only programs that import it."
 
 [[item]]
 ids = ["IFC-0852"]
