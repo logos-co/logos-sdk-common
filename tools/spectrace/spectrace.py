@@ -1631,10 +1631,12 @@ def implementation_failures(lay: Layout, closed_tiers, show: int) -> int:
     """[DECISIONS G672] The implementation gate, in the daemon, the top package (stepW2-X-plan §4 X0.7):
     over all three packages' trees, each read from its own root, every claimed unit has its owner's
     evidence (each package's gate rules for its claims), the owners and pending rules hold in full, every
-    tree's tags name live units, the SDK's extract matches core's ledgers, and each of the three trees has
-    a runnable [BCP-0104] case: the SDK's claim speaks only for the SDK's names."""
+    tree's tags name live units, the SDK's extract matches core's ledgers, every inspection item names
+    files that exist (G766), and each of the three trees has a runnable [BCP-0104] case: the SDK's claim
+    speaks only for the SDK's names."""
     failures = gate_failures(lay, lay.packages, closed_tiers, show)
     rest = owner_findings(lay) + extract_findings(lay) + every_package_findings(lay, lay.packages)
+    rest += inspection_path_findings(lay, lay.packages, anywhere=True)
     for f in rest:
         print(f)
     total = failures + len(rest)
@@ -1651,14 +1653,17 @@ def cmd_implementation(args) -> int:
 
 def package_gate(lay: Layout, closed_tiers=(), show: int = 20) -> int:
     """`gate`'s failures. With a package, its own gate over what it sees (G670): its claims and evidence,
-    its own `[BCP-0104]` case, and for core the SDK's extract. In the monorepo's mode, the implementation
-    gate, which covers every package's claims."""
+    its own `[BCP-0104]` case, the files its inspection items name and its documents' links (G766), and
+    for core the SDK's extract. In the monorepo's mode, the implementation gate, which covers every
+    package's claims."""
     if lay.own is None:
         return implementation_failures(lay, closed_tiers, show)
     failures = gate_failures(lay, lay.checked, closed_tiers, show)
-    extra = every_package_findings(lay, [lay.own])
+    extra = every_package_findings(lay, [lay.own]) + inspection_path_findings(lay, [lay.own])
     if lay.own == "core":
         extra += extract_findings(lay)
+    if lay.own != "daemon":  # the daemon's documents are `deploydoc`'s
+        extra += doc_link_findings(lay, lay.own)
     for f in extra:
         print(f)
     return failures + len(extra)
@@ -1876,6 +1881,25 @@ def gate_self_test() -> int:
     sdk_names = lambda line: lambda r: edit(r["sdk"] / "conformance" / "claims" / "RUN.toml", '"RUN-0002" = "claimed"\n', '"RUN-0002" = "claimed"\n' + line + "\n")  # noqa: E731
     listed = lambda body: lambda r: (r["common"] / "conformance" / EVERY_PACKAGE).write_text(body, encoding="utf-8")  # noqa: E731
 
+    def inspected(reason: str, package: str = "core", uid: str = "RUN-0001"):
+        """An inspection item of `package` whose reason is `reason`."""
+        def change(roots) -> None:
+            (roots[package] / "conformance" / "inspection").mkdir(exist_ok=True)
+            (roots[package] / "conformance" / "inspection" / f"{uid[:3]}.toml").write_text(f'[[item]]\nids = ["{uid}"]\nreason = "{reason}"\n', encoding="utf-8")
+        return change
+
+    def document(text: str, package: str = "daemon", checkout: bool = False):
+        """Another document of `package`, beside one of core's that links may name."""
+        def change(roots) -> None:
+            for p in {package, "core"}:
+                (roots[p] / "docs").mkdir(exist_ok=True)
+            (roots["core"] / "docs" / "A.md").write_text("# A\n\n## One (two)\n\n## One (two)\n\n## The `_A_b` & _c_ d_e\n", encoding="utf-8")
+            (roots[package] / "docs" / "B.md").write_text(f"# B\n\n{text}\n", encoding="utf-8")
+            if checkout:
+                (roots[package] / "flake.nix").write_text("{ }\n", encoding="utf-8")
+        return change
+
+    core_at = "https://github.com/logos-co/logos-core-nim/blob/master/"
     cases = [
         # The command line (G670).
         ("core without --sdk-root is refused", usage(package="core", common_root="cm"), True),
@@ -1975,6 +1999,29 @@ def gate_self_test() -> int:
         ("the list empty at the lift: core's owners", fails(lift, "core"), False),
         # deploydoc in the daemon (G673).
         ("deploydoc: the daemon's unit with no daemon evidence", fails(deploy, "daemon", lambda r: edit(r["daemon"] / "tests" / "test_daemon.nim", "[BCP-0001] ", "")), True),
+        # What an inspection item names (G766).
+        ("an item names its own test, an upstream's source by its end, and a planning record", fails(gate, "core", inspected("tests/test_core.nim, test_sdk.nim, tier5-plans/x.md, a <module>_calls.nim, see foo.bar")), False),
+        *everywhere("an item names a test that is gone", "core", inspected("test [RUN-0001] in tests/test_gone.nim")),
+        *everywhere("an item names a source by its end, and none ends so", "core", inspected("runtime/gone.nim")),
+        ("an item names another repository's file with its prefix", fails(gate, "core", inspected("logos-sdk-nim/tests/test_sdk.nim")), False),
+        *everywhere("an item names a prefixed file that is gone", "core", inspected("logos-sdk-nim/tests/test_gone.nim")),
+        ("an item names an upstream's test without its prefix: the item's own run", fails(gate, "core", inspected("tests/test_sdk.nim")), True),
+        ("an item names an upstream's test without its prefix: the implementation gate", fails(impl, "daemon", inspected("tests/test_sdk.nim")), False),
+        ("an item names a daemon file that is gone: core's gate cannot see it", fails(gate, "core", inspected("logosd-nim/docs/GONE.md")), False),
+        ("an item names a daemon file that is gone: the implementation gate", fails(impl, "daemon", inspected("logosd-nim/docs/GONE.md")), True),
+        ("an item names a directory the spec tree leaves out", fails(gate, "core", inspected("tools/gone.py")), False),
+        ("an item names a file that is gone from a checkout", fails(gate, "core", lambda r: (inspected("tools/gone.py")(r), (r["core"] / "flake.nix").write_text("{ }\n", encoding="utf-8"))), True),
+        # A document's links (G766).
+        ("links that reach something", fails(deploy, "daemon", document(f"[a](DEPLOYMENT.md#items) [b](#b) [c]({core_at}docs/A.md#one-two-1) [f]({core_at}docs/A.md#the-_a_b--c-d_e) [d](https://example.org/x)\n\n```\n[e](GONE.md)\n```")), False),
+        ("a link out of the repository", fails(deploy, "daemon", document("[a](../../docs/A.md)")), True),
+        ("a link to a file that is gone", fails(deploy, "daemon", document("[a](GONE.md)")), True),
+        ("a link to a heading that is gone", fails(deploy, "daemon", document("[a](DEPLOYMENT.md#gone)")), True),
+        ("a link to a file gone from another repository", fails(deploy, "daemon", document(f"[a]({core_at}docs/GONE.md)")), True),
+        ("a link to a heading gone from another repository's document", fails(deploy, "daemon", document(f"[a]({core_at}docs/A.md#three)")), True),
+        ("a link to a directory the spec tree leaves out", fails(deploy, "daemon", document("[a](../tools/gone.py)")), False),
+        ("a link to a file gone from a checkout", fails(deploy, "daemon", document("[a](../tools/gone.py)", checkout=True)), True),
+        ("core's documents: core's gate", fails(gate, "core", document("[a](GONE.md)", "core")), True),
+        ("the daemon's documents are deploydoc's", fails(gate, "daemon", document("[a](GONE.md)")), False),
     ]
     failed = [name for name, got, want in cases if got != want]
     for name in failed:
@@ -2302,6 +2349,134 @@ def owners_status(lay: Layout, lift: bool = False) -> int:
     return 1 if findings else 0
 
 
+# What inspection items and documents name (DECISIONS G766) ----------------------------------
+
+# Each package's repository, as an inspection item prefixes another repository's path
+# (`logosd-nim/docs/DAEMON.md`) and as a link to it names it. The repository's account is in the one
+# spelling of an address (lint-packaging).
+REPOSITORIES = {"logos-sdk-common": "common", "logos-sdk-nim": "sdk", "logos-core-nim": "core", "logosd-nim": "daemon"}
+CITED_EXTENSIONS = "nim|nims|nimble|c|h|cddl|toml|lock|md|py|json|jsonl|nix|sh|ps1|exports|map|yml"
+CITED_RE = re.compile(rf"(?<![\w/.<>*{{}}$-])((?:\.?[\w-][\w.-]*/)*[\w-][\w.-]*\.(?:{CITED_EXTENSIONS}))(?![\w/-]|\.\w)")
+# The directories a repository has at its root. A path through one of them is the item's own
+# repository's; any other path (`runtime/engine.nim`, `engine.nim`) is the end of one in that
+# repository's tree or an upstream's.
+ROOTED = {"conformance", "contrib", "docs", "nix", "oracle", "spec", "src", "tests", "tools", ".github"}
+# The planning records DECISIONS rows cite are in no repository.
+UNVERSIONED = ("tier4-plans/", "tier4b-plans/", "tier5-plans/")
+UNWALKED = {".git", "build", "nimbledeps", "nimcache", "node_modules", "__pycache__"}
+LINK_RE = re.compile(r"\]\(([^()\s]+)\)")
+REPOSITORY_LINK_RE = re.compile(r"https://github\.com/logos-co/([\w.-]+)/(?:blob|tree)/[^/]+/([^#?]+)(?:#(.+))?")
+
+
+def tree_files(root: Path) -> set[str]:
+    """Every file under `root`, relative to it, without build outputs and installed dependencies."""
+    out: set[str] = set()
+    for d, names, files in os.walk(root):
+        names[:] = [n for n in names if n not in UNWALKED]
+        rel = Path(d).relative_to(root)
+        out.update((rel / f).as_posix() for f in files if not f.startswith("._"))
+    return out
+
+
+def out_of_view(root: Path, path: str) -> bool:
+    """Whether `root`, a package's spec tree in a flake check, leaves out the directory `path` is in, so
+    the path cannot be judged here: a spec tree has no flake.nix, and of the repository only what
+    nix/*.nix's specTreeOf names. A checkout is judged whole."""
+    top = path.split("/")[0]
+    return not (root / "flake.nix").exists() and top in ROOTED and (top == "spec" or not (root / top).exists())
+
+
+def inspection_path_findings(lay: Layout, packages: list[str], anywhere: bool = False) -> list[str]:
+    """Each file an inspection item of `packages` names exists: in the repository its path is prefixed
+    with, where this run sees that repository; else in the item's own, or for a path that starts below
+    the root, in an upstream's. A package's own run judges so. With `anywhere`, for the run that sees
+    every tree, a path without a prefix may be in any of them: what is left to find there is a path
+    prefixed with a package that the item's own run does not see."""
+    files = {p: tree_files(lay.root(p)) for p in lay.packages}
+
+    def found(package: str, path: str) -> bool:
+        repository, _, rest = path.partition("/")
+        if repository in REPOSITORIES and rest:
+            home = REPOSITORIES[repository]
+            return home not in lay.dirs or rest in files[home] or out_of_view(lay.root(home), rest)
+        if path.startswith(UNVERSIONED) or path in files[package]:
+            return True
+        if anywhere and any(f.endswith("/" + path) or f == path for p in lay.packages for f in files[p]):
+            return True
+        if repository in ROOTED and rest:
+            return out_of_view(lay.root(package), path)
+        near = [p for p in (package, *UPSTREAMS[package]) if p in lay.dirs]
+        return any(f.endswith("/" + path) or f == path for p in near for f in files[p])
+
+    out = []
+    for package in packages:
+        for extra in sorted(visible((lay.conformance(package) / "inspection").glob("*.toml"))):
+            for item in load_toml(extra).get("item", []):
+                for path in dict.fromkeys(CITED_RE.findall(str(item.get("reason", "")))):
+                    if not found(package, path):
+                        out.append(f"{lay.shown(package, 'conformance', 'inspection', extra.name)}: {', '.join(item.get('ids', []))}: {path} is no file of {package}'s tree or an upstream's (name another repository's as <repository>/<path>)")
+    return out
+
+
+def doc_anchors(text: str) -> set[str]:
+    """GitHub's anchors for the headings of a document: a repeated heading's takes `-1`, `-2`."""
+    out: set[str] = set()
+    seen: dict[str, int] = {}
+    fenced = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        m = None if fenced else HEADING_RE.match(line)
+        if m:
+            a = gh_anchor(m.group(2))
+            n = seen.get(a, 0)
+            seen[a] = n + 1
+            out.add(f"{a}-{n}" if n else a)
+    return out
+
+
+def doc_link_findings(lay: Layout, package: str) -> list[str]:
+    """Each link of the package's documents (README.md and docs/) reaches something: a relative one a file
+    of the repository, never one outside it; one to another repository of ours a file of it, where
+    this run sees it; and an anchor a heading."""
+    root = lay.root(package)
+    docs = [d for d in [root / "README.md", *sorted((root / "docs").rglob("*.md"))] if d.exists() and not d.name.startswith(".")]
+    out = []
+
+    def reached(target: Path, anchor: str) -> str | None:
+        if not target.exists():
+            return "names no file"
+        if anchor and target.suffix == ".md" and anchor not in doc_anchors(target.read_text(encoding="utf-8")):
+            return "names no heading"
+        return None
+
+    for doc in docs:
+        shown = lay.shown(package, doc.relative_to(root).as_posix())
+        fenced = False
+        for n, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
+            if line.lstrip().startswith("```"):
+                fenced = not fenced
+            if fenced:
+                continue
+            for link in LINK_RE.findall(line):
+                ours = REPOSITORY_LINK_RE.fullmatch(link)
+                fault = None
+                if ours:
+                    home, path, anchor = REPOSITORIES.get(ours.group(1)), ours.group(2).rstrip("/"), ours.group(3) or ""
+                    if home is not None and home in lay.dirs and not out_of_view(lay.root(home), path):
+                        fault = reached(lay.root(home) / path, anchor)
+                elif not re.match(r"[a-z][a-z0-9+.-]*:", link):
+                    path, _, anchor = link.partition("#")
+                    inside = os.path.normpath(doc.parent.relative_to(root) / path) if path else doc.relative_to(root).as_posix()
+                    if inside.startswith("..") or os.path.isabs(inside):
+                        fault = "leaves the repository: link https://github.com/logos-co/<repository>/blob/master/<path>"
+                    elif not out_of_view(root, inside):
+                        fault = reached(root / inside, anchor)
+                if fault:
+                    out.append(f"{shown} l.{n}: the link {link} {fault}")
+    return out
+
+
 # The BCP §5.4 deployment document (DECISIONS G309, I97) ------------------------------
 
 DEPLOY_DOC = Path("docs") / "DEPLOYMENT.md"  # in the daemon's root
@@ -2334,9 +2509,11 @@ def md_table(lines: list[str], header: list[str]) -> list[tuple[int, list[str]]]
 
 
 def gh_anchor(heading: str) -> str:
-    """GitHub's anchor for a heading: lowercase, punctuation dropped, spaces to hyphens."""
-    text = re.sub(r"[`*_\[\]]", "", heading).strip().lower()
-    text = re.sub(r"[^\w\- ]", "", text)
+    """GitHub's anchor for a heading: lowercase, punctuation dropped, spaces to hyphens. An underscore stays
+    unless it marks emphasis, which it does not inside a word or a code span."""
+    parts = re.split(r"(`[^`]*`)", heading)
+    text = "".join(x if i % 2 else re.sub(r"(?<!\w)_|_(?!\w)", "", x) for i, x in enumerate(parts))
+    text = re.sub(r"[^\w\- ]", "", text.strip().lower())
     return text.replace(" ", "-")
 
 
@@ -2351,7 +2528,8 @@ def deploydoc_failures(lay: Layout) -> int:
     """G309 on daemon/docs/DEPLOYMENT.md: every gated BCP §5.4 unit is answered by an item row, each row's
     units are claimed with evidence, a None or Not supported row's units name its tier in their
     inspection reason, the duty table's units are claimed and its rows are named under BCP-0038,
-    every in-page link resolves, and the facts block parses."""
+    every link of it and of the daemon's other documents resolves (G766), and the facts block
+    parses."""
     doc_path, doc = lay.root("daemon") / DEPLOY_DOC, lay.shown("daemon", DEPLOY_DOC.as_posix())
     failures: list[str] = []
     if not doc_path.exists():
@@ -2391,15 +2569,8 @@ def deploydoc_failures(lay: Layout) -> int:
         elif uid not in evidence[owner]:
             failures.append(f"{where}: {uid} is claimed by {owner} with no tagged test and no inspection item in its tree")
 
-    anchors: set[str] = set()
-    for line in lines:
-        m = HEADING_RE.match(line)
-        if m:
-            anchors.add(gh_anchor(m.group(2)))
-    for n, line in enumerate(lines, 1):
-        for a in DEPLOY_ANCHOR_RE.findall(line):
-            if a not in anchors:
-                failures.append(f"l.{n}: the link #{a} names no heading")
+    # Its own links, and those of the documents beside it, which it indexes.
+    failures += doc_link_findings(lay, "daemon")
 
     bcp_units, _ = load_ledger_for(lay, "BCP")
     gated = {
