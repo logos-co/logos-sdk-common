@@ -809,6 +809,7 @@ let
           oracle-selftest = pkgs.runCommand "oracle-selftest" { nativeBuildInputs = [ python ]; } ''
             cd ${tree.nimSources}
             python3 oracle/selftest.py
+            python3 oracle/gen_cbor_vectors.py --check
             python3 oracle/gen_cddl_vectors.py --check
             python3 oracle/gen_hash_vectors.py --check
             python3 oracle/gen_nfc_tables.py --check

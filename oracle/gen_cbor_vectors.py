@@ -5,7 +5,9 @@ or nothing is written; the Nim suite then checks the same file. Sources:
 RFC 8949 Appendix A (examples) and Appendix F (malformed items), and our own
 cases for INTERFACE §4.4 / §4.5 and G38 / G59.
 
-Run from the repository root: python3 oracle/gen_cbor_vectors.py
+Run from the repository root:
+  python3 oracle/gen_cbor_vectors.py           write the file
+  python3 oracle/gen_cbor_vectors.py --check   fail if it is not what this writes
 """
 
 from __future__ import annotations
@@ -199,8 +201,13 @@ def main() -> int:
         print(f"{bad} disagreements; nothing written")
         return 1
     path = Path("tests/vectors/cbor/decode.json")
+    data = (json.dumps({"vectors": out}, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
+    if "--check" in sys.argv[1:]:
+        same = path.exists() and path.read_bytes() == data
+        print(f"{len(out)} CBOR vectors are up to date" if same else f"{path} is stale: run python3 oracle/gen_cbor_vectors.py")
+        return 0 if same else 1
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"vectors": out}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    path.write_bytes(data)
     print(f"wrote {len(out)} vectors to {path}")
     return 0
 
