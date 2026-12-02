@@ -804,8 +804,14 @@ let
           spec-ledger = specCheck specTree "spec-ledger" (commonSpec "check");
           spec-owners = specCheck specTree "spec-owners" "spectrace owners --self-test && ${commonSpec "owners"}";
           spec-gate = specCheck specTree "spec-gate" "spectrace gate --self-test && ${commonSpec "gate ${specClosedTiers}"}";
+          # [DECISIONS I14, G765] The oracle against the normative vectors, and each generated file
+          # (vectors, NFC tables) against what its generator writes.
           oracle-selftest = pkgs.runCommand "oracle-selftest" { nativeBuildInputs = [ python ]; } ''
-            python3 ${tree.nimSources}/oracle/selftest.py ${tree.nimSources}
+            cd ${tree.nimSources}
+            python3 oracle/selftest.py
+            python3 oracle/gen_cddl_vectors.py --check
+            python3 oracle/gen_hash_vectors.py --check
+            python3 oracle/gen_nfc_tables.py --check
             touch $out
           '';
           bump-selftest = pkgs.runCommand "bump-selftest" { nativeBuildInputs = [ python pkgs.git ]; } ''
