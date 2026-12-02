@@ -3,7 +3,7 @@
 
 [[item]]
 ids = ["IFC-0041"]
-reason = "A permission for toolchains. lcn-gen (lcn_gen.nim) reads the files named on its command line and passes their text on; acceptContractSet (iface/accept.nim) takes document text only, so no filename, workspace label or alias reaches acceptance or any identity."
+reason = "A permission for toolchains. lcn-gen (logos-sdk-nim/lcn_gen.nim) reads the files named on its command line and passes their text on; acceptContractSet (iface/accept.nim) takes document text only, so no filename, workspace label or alias reaches acceptance or any identity."
 
 [[item]]
 ids = ["IFC-0077", "IFC-0078", "IFC-0460", "IFC-0473"]
@@ -19,7 +19,7 @@ reason = "No cache in the SDK is keyed by less than its whole input, and no cach
 
 [[item]]
 ids = ["IFC-0624", "IFC-0898", "IFC-0899"]
-reason = "lcn-gen documents its limits in its usage text (lcn_gen.nim, `Limits`) and iface/cmap.nim's module doc: no identifier-length limit (identifiers are never truncated, hashed or aliased), input bounded by the INTERFACE §5.3 limits, and a mapping-limit failure for a discriminant past UINT32_MAX. With no identifier-length limit documented, §3.9.7's longest-supported and over-limit identifier cases do not arise; long identifiers with a common prefix are tested ([IFC-0895]) and the §5.3 limits are tested at and past their bound ([IFC-0625]). `lcn-gen cddl` documents the reverse direction's limits in the same text (DECISIONS G321): 16 MiB and 1,024 headers per input set, include depth 64, parenthesis depth 64 inside a literal, and the §5.3 limits on what it reconstructs. Those byte limits bound an identifier only incidentally and are not identifier-length limits, so the reverse direction has none either; each limit is tested past its bound (test T9.4 [IFC-0625]), as is a generated header past the set limit (T9.6)."
+reason = "lcn-gen documents its limits in its usage text (logos-sdk-nim/lcn_gen.nim, `Limits`) and iface/cmap.nim's module doc: no identifier-length limit (identifiers are never truncated, hashed or aliased), input bounded by the INTERFACE §5.3 limits, and a mapping-limit failure for a discriminant past UINT32_MAX. With no identifier-length limit documented, §3.9.7's longest-supported and over-limit identifier cases do not arise; long identifiers with a common prefix are tested ([IFC-0895]) and the §5.3 limits are tested at and past their bound ([IFC-0625]). `lcn-gen cddl` documents the reverse direction's limits in the same text (DECISIONS G321): 16 MiB and 1,024 headers per input set, include depth 64, parenthesis depth 64 inside a literal, and the §5.3 limits on what it reconstructs. Those byte limits bound an identifier only incidentally and are not identifier-length limits, so the reverse direction has none either; each limit is tested past its bound (test T9.4 [IFC-0625]), as is a generated header past the set limit (T9.6)."
 
 [[item]]
 ids = ["IFC-0637"]
