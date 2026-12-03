@@ -7,13 +7,16 @@
 ## - `cddl`: reverse-map C headers to canonical CDDL (`INTERFACE §3`)
 ## - `describe`: Logos binding description format v1 (`<stem>.lcnbd`, `--check`)
 ## - `exports`: canonical linker export lists (`.exports`, `.map`) for a module binding
+## - `static-table`: a module's linker list as a `direct_static` symbol table
+##   (`<module>_static.h`, `<module>_static.c`; RUNTIME §13.3, LOADER §3)
 ## - `lint-callbacks`: foreign-thread C-callback lint (DECISIONS G464-G467)
 
 import std/[os, parseopt, strutils]
 import results
 import logos_sdk_common/base/hex
 import logos_sdk_common/iface/[accept, cmap, rmap]
-import logos_sdk_common/codegen/[cblint, describe, exports, hostgen, sdkroot]
+import
+  logos_sdk_common/codegen/[cblint, describe, exports, hostgen, sdkroot, statictable]
 
 const usage = """
 Usage:
@@ -32,6 +35,10 @@ Usage:
   lcn-common exports [--out:DIR] [--system] [--module:NAME] [PRIMARY.cddl]
                      [--interface:FILE]... [--supporting:FILE]... [--extends:FILE]...
                      [--live-reconfiguration] [--async-api]
+  lcn-common static-table [--out:DIR] [--system] --module:NAME [--binding:ID] LIST
+      LIST is the module's linker export list: an ld64 list (.exports, or .exp as
+      the C++ SDK names it) or a GNU version script (.map), told by its extension.
+      Writes NAME_static.h and NAME_static.c. ID defaults to NAME.
   lcn-common lint-callbacks [--self-test] [PATH...]
 """
 
@@ -265,6 +272,26 @@ proc exportsCommand*(
     outputs.add((fname, exportList(fname, symbols, kind)))
   writeAll(outDir, outputs)
 
+proc staticTableCommand*(
+    list, module, binding: string, system: bool, outDir: string
+): int =
+  ## [IMPL] (mobile plan M2.1; RUNTIME §13.3; LOADER §3) `lcn-common static-table`:
+  ## `<module>_static.h` and `<module>_static.c` from the module's linker list.
+  if module.len == 0:
+    return fail("static-table needs --module\n" & usage)
+  if list.len == 0:
+    return fail("static-table needs the module's linker list\n" & usage)
+  let kind = linkerListKind(list).valueOr:
+    return fail(error)
+  let text =
+    try:
+      readFile(list)
+    except CatchableError as e:
+      return fail(e.msg)
+  let t = staticTable(module, text, kind, binding, extractFilename(list), system).valueOr:
+    return fail(list & ": " & error)
+  writeAll(outDir, @[(t.headerName, t.header), (t.sourceName, t.source)])
+
 proc lintCallbacksCommand*(lintSelfTest: bool, paths: seq[string]): int =
   if lintSelfTest:
     let failed = selfTest()
@@ -308,6 +335,7 @@ proc main(): int =
     lintSelfTest = false
     common = false
     check = ""
+    binding = ""
   for kind, key, val in getopt():
     case kind
     of cmdArgument:
@@ -351,6 +379,8 @@ proc main(): int =
         common = true
       of "check":
         check = val
+      of "binding":
+        binding = val
       of "help", "h":
         echo usage
         return 0
@@ -385,6 +415,12 @@ proc main(): int =
     return fail("--subject and --header apply to cddl only\n" & usage)
   if lintSelfTest and command != "lint-callbacks":
     return fail("--self-test applies to lint-callbacks only\n" & usage)
+  if binding.len > 0 and command != "static-table":
+    return fail("--binding applies to static-table only\n" & usage)
+  if command == "static-table" and (interfaces.len > 0 or supporting.len > 0):
+    return fail(
+      "static-table takes a linker list, not --interface or --supporting\n" & usage
+    )
   case command
   of "cddl":
     if interfaces.len > 0 or supporting.len > 0:
@@ -412,6 +448,8 @@ proc main(): int =
       check, common, primary, module, interfaces, supporting, extends, configuration,
       configurationRoot, live, opts.system, outDir,
     )
+  of "static-table":
+    staticTableCommand(primary, module, binding, opts.system, outDir)
   of "exports":
     exportsCommand(
       primary, module, interfaces, supporting, extends, live, asyncApi, opts.system,
