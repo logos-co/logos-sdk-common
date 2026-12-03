@@ -125,6 +125,7 @@
           inherit system;
           package = "common";
           inherit (common) tree;
+          mobileList = ./tests/mobile.list;
         }
       );
 

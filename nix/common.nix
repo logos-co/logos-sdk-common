@@ -427,6 +427,8 @@ let
           tree,
           baseNimbles ? [ ],
           baseLocks ? [ ],
+          # The list of a repository with mobile runners, tests/mobile.list (tools/mobile.py).
+          mobileList ? null,
         }:
         let
           wholeTree = lib.cleanSourceWith {
@@ -479,6 +481,19 @@ let
             python3 -I ${commonTools}/affected_suites.py --self-test --root .
             python3 -I ${commonTools}/sanitizer/dlopen_suites.py --self-test --root .
             python3 -I ${commonTools}/sanitizer/dlopen_suites.py --root . --check ${tree.root + "/nix/msan-dlopen-suites.json"}
+            touch $out
+          '';
+        }
+        // lib.optionalAttrs (mobileList != null) {
+          # Every suite says whether it runs on each phone platform, and no test code but the helper
+          # asks the compiler for its own path, which names nothing there.
+          mobile-list = pkgs.runCommand "mobile-list" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+            python3 -I ${../tools/mobile.py} --self-test
+            python3 -I ${../tools/mobile.py} check --list ${mobileList} --tests ${tree.nimSources}/${tree.tests}
+            touch $out
+          '';
+          mobile-paths = pkgs.runCommand "mobile-paths" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+            python3 -I ${../tools/mobile.py} paths --root ${tree.nimSources}
             touch $out
           '';
         };
@@ -914,8 +929,17 @@ in
         tree,
         baseNimbles ? [ ],
         baseLocks ? [ ],
+        mobileList ? null,
       }:
-      bySystem.${system}.toolchain.repoChecks { inherit package tree baseNimbles baseLocks; };
+      bySystem.${system}.toolchain.repoChecks {
+        inherit
+          package
+          tree
+          baseNimbles
+          baseLocks
+          mobileList
+          ;
+      };
     ciLayout = import ./ci-layout.nix { inherit lib; };
   };
   overlays.default = import ./nim-overlay.nix;

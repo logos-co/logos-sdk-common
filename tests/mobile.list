@@ -1,0 +1,19 @@
+# Which suites run on a phone; tools/mobile.py documents the form and checks it.
+android,ios test_abi run
+android,ios test_blake3 run
+android,ios test_call_surface run
+android,ios test_cbor run
+android,ios test_cddl run
+android,ios test_codegen run
+android,ios test_commitment run
+android,ios test_conform_vectors run
+android,ios test_describe run
+android,ios test_hash run
+android,ios test_iface run
+android,ios test_lockcheck run
+android,ios test_logos_names run
+android,ios test_nfc run
+android,ios test_ptrset run
+android,ios test_rc_schema run
+android,ios test_rmap run
+android,ios test_values run
