@@ -17,12 +17,15 @@ const
   contractGeneratedDir* = contractDir & "/generated"
   storageFetchDocument* = contractDir & "/lcn_storage_fetch.cddl"
   storageFetchRootPath* = contractGeneratedDir & "/lcn_storage_fetch_root.nim"
+  formatDocument* = "logos_sdk_common/codegen/description.cddl"
+
+# Under the package's root at run time (`repopaths.rootIn`), so no constants.
+let
   fetchFakeDocument* = fixtureDir & "/fetch_fake_module.cddl"
   ledgerDocument* = fixtureDir & "/ledger_module.cddl"
   watchDocument* = fixtureDir & "/watch_module.cddl"
   coverageDocument* = fixtureDir & "/coverage_module.cddl"
   conformProbeDocument* = fixtureDir & "/conform_probe.cddl"
-  formatDocument* = "logos_sdk_common/codegen/description.cddl"
 
 const
   metricsInterface* = "spec/mirrors/IFC/3.9.2.interface.cddl"
@@ -36,10 +39,12 @@ const
     "spec/mirrors/RNT/9.2.runtime-types.cddl",
     "spec/mirrors/CFG/9.configuration-types.cddl",
   ]
+
+let
   commonDescriptionHome* = sdkTestingDir.parentDir / "codegen"
   rcDescriptionHome* = sdkTestingDir.parentDir / "contracts"
 
-const headerFixtures* = [
+let headerFixtures* = [
   HeaderFixture(header: "logos_types.h"),
   HeaderFixture(header: "logos_runtime.h", runtime: true),
   HeaderFixture(
@@ -66,7 +71,7 @@ const headerFixtures* = [
   HeaderFixture(header: "conform_probe_types.h", primary: conformProbeDocument),
 ]
 
-const descriptionFixtures* = [
+let descriptionFixtures* = [
   DescriptionFixture(
     file: "logos_common.lcnbd", home: commonDescriptionHome, common: true
   ),

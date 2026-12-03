@@ -3,7 +3,7 @@
 
 import std/[json, os, strutils]
 import unittest2
-import logos_sdk_common/testing/lockcheck
+import logos_sdk_common/testing/[lockcheck, repopaths]
 
 const
   shaA = repeat('a', 40)
@@ -251,7 +251,7 @@ suite "testing.lockcheck: installs against nimble.lock (DECISIONS G436) [IMPL]":
     check found.len == 1
 
   test "[IMPL-DECISION G436] from a root: no nimble.paths, or installs that are gone, is one finding; links resolve":
-    let root = getTempDir() / ("lcn-lockcheck-" & $getCurrentProcessId())
+    let root = scratchBase() / ("lcn-lockcheck-" & $getCurrentProcessId())
     removeDir(root)
     createDir(root)
     defer:
@@ -286,7 +286,7 @@ suite "testing.lockcheck: installs against nimble.lock (DECISIONS G436) [IMPL]":
     check "a develop link of chronos, which is not listed" in unlisted[0]
 
   test "[IMPL-DECISION G468] from a root: an install and the srcDir its nimble file declares pass as one":
-    let root = getTempDir() / ("lcn-lockcheck-pair-" & $getCurrentProcessId())
+    let root = scratchBase() / ("lcn-lockcheck-pair-" & $getCurrentProcessId())
     removeDir(root)
     createDir(root)
     defer:

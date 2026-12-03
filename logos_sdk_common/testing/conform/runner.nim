@@ -15,7 +15,7 @@ when defined(posix):
   import ../../cbor
   import ../../codegen/[describe, exports]
   import ../../iface/[accept, outcome, payload, provider, surface]
-  import ../[bypath, fakeprovider, freshthread, kitruntime, standin]
+  import ../[bypath, fakeprovider, freshthread, kitruntime, repopaths, standin]
   import ./[typed, vectors]
 
   const
@@ -976,7 +976,8 @@ when defined(posix):
     let provLibPath = getEnv(EnvProvLib)
     let provMod = getEnv(EnvProvMod)
     let ord = orderFromEnv()
-    let dir = getTempDir() / ("lcn_conform_cons_" & $getCurrentProcessId() & "_" & $ord)
+    let dir =
+      scratchBase() / ("lcn_conform_cons_" & $getCurrentProcessId() & "_" & $ord)
     try:
       createDir(dir)
     except CatchableError as e:
@@ -1063,7 +1064,7 @@ when defined(posix):
     let consMod = getEnv(EnvModule)
     let provLibPath = getEnv(EnvProvLib)
     let provMod = getEnv(EnvProvMod)
-    let dir = getTempDir() / ("lcn_conform_g339_" & $getCurrentProcessId())
+    let dir = scratchBase() / ("lcn_conform_g339_" & $getCurrentProcessId())
     try:
       createDir(dir)
     except CatchableError as e:

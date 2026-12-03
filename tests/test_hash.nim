@@ -571,7 +571,7 @@ suite "hash: verifier rejections":
 suite "testing.specdata: the suite's repository first, then the SDK (DECISIONS G459) [IMPL]":
   # Core's suites and a module repository's read the SDK's mirrors and data pins
   # from the installed SDK; their own repository's spec data is looked up first.
-  let base = getTempDir() / ("specdata-" & $getCurrentProcessId())
+  let base = scratchBase() / ("specdata-" & $getCurrentProcessId())
   let mine = base / "suite" / "spec"
   let theirs = base / "sdk" / "spec"
 

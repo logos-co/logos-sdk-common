@@ -224,7 +224,7 @@ let
 
 # Compiling -------------------------------------------------------------------------
 
-const outDir = "build/codegen/ifc"
+let outDir = scratchBase("build") / "codegen/ifc"
 
 proc compileUnit(name, source: string, extra = ""): string =
   compileUnitIn(outDir, name, source, extra)
@@ -1361,7 +1361,7 @@ storage.report_response =
           "\") != 0) return 2; }\n"
       )
     when deviceTarget:
-      skip()
+      skipWithout "the host's C and C++ compilers"
     else:
       check linkRun(
         "abilink",

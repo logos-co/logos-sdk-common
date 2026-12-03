@@ -13,13 +13,12 @@
 import std/[os, parsecfg, streams, strutils]
 import results
 import logos_sdk_common/base/hex
+import ./testdirs
 
-const
-  sdkSrcRoot = currentSourcePath().parentDir.parentDir.parentDir
-    ## the directory that holds `logos_sdk_common/`
-  sdkSpecDirs* = [sdkSrcRoot / "spec"]
-    ## the SDK's own spec data, beside `logos_sdk_common/` in the SDK's repository
-    ## and in an installed package (option (c); G459, G690)
+template sdkSpecDirs*(): array[1, string] =
+  ## the SDK's own spec data, beside `logos_sdk_common/` in the SDK's repository
+  ## and in an installed package (option (c); G459, G690)
+  [sdkSrcDir / "spec"]
 
 proc repoPath*(rel: string): string =
   rel

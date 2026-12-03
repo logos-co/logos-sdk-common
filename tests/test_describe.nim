@@ -21,6 +21,7 @@ import logos_sdk_common/[cbor, hash, pins]
 import logos_sdk_common/commitment
 import logos_sdk_common/iface/[accept, cmap, outcome, provider]
 import logos_sdk_common/codegen/[describe, describeh, exports]
+import logos_sdk_common/testing/hosttools
 import ./support/[descreaders, genfixtures_common]
 from logos_sdk_common/codegen/common_types import nil
 
@@ -1183,21 +1184,22 @@ suite "describe: what a reader refuses":
 suite "describe: the command line":
   let exe = "build/tools/lcn_common_describe".addFileExt(ExeExt)
   setup:
-    if not fileExists(exe):
-      let (built, code) = execCmdEx(
-        quoteShellCommand(
-          [
-            getCurrentCompilerExe(),
-            "c",
-            "--hints:off",
-            "--nimcache:build/nimcache/lcn_common_describe",
-            "-o:" & exe,
-            "lcn_common.nim",
-          ]
+    when not deviceTarget:
+      if not fileExists(exe):
+        let (built, code) = execCmdEx(
+          quoteShellCommand(
+            [
+              getCurrentCompilerExe(),
+              "c",
+              "--hints:off",
+              "--nimcache:build/nimcache/lcn_common_describe",
+              "-o:" & exe,
+              "lcn_common.nim",
+            ]
+          )
         )
-      )
-      checkpoint built
-      require code == 0
+        checkpoint built
+        require code == 0
 
   proc run(args: openArray[string]): int =
     let (output, code) =
@@ -1206,120 +1208,134 @@ suite "describe: the command line":
     code
 
   test "it writes the committed descriptions and their headers":
-    let dir = "build/lcn_common_describe"
-    for f in descriptionFixtures:
-      checkpoint f.file
-      removeDir(dir)
-      var args = @["describe", "--out:" & dir]
-      if f.common:
-        args.add("--common")
-      if f.system:
-        args.add("--system")
-      if f.binding.len > 0:
-        args.add("--module:" & f.binding)
-      if f.primary.len > 0:
-        args.add(f.primary)
-      for x in f.interfaces:
-        args.add("--interface:" & x)
-      for x in f.supporting:
-        args.add("--supporting:" & x)
-      for x in f.extends:
-        args.add("--extends:" & x)
-      if f.configuration.len > 0:
-        args.add("--configuration:" & f.configuration)
-        args.add("--configuration-root:" & f.configurationRoot)
-      if f.live:
-        args.add("--live-reconfiguration")
-      check run(args) == 0
-      check readFile(dir / f.file) == readFile(f.fixturePath)
-      check readFile(dir / "logos_types.h") == logosTypesHeader()
-      if not f.common:
-        let stem = f.file.changeFileExt("")
-        check readFile(dir / stem & "_types.h") ==
-          contractHeader(f.described.get.cSchemaSet).get
+    when deviceTarget:
+      skipWithout "`nim`, which builds lcn-common"
+    else:
+      let dir = "build/lcn_common_describe"
+      for f in descriptionFixtures:
+        checkpoint f.file
+        removeDir(dir)
+        var args = @["describe", "--out:" & dir]
+        if f.common:
+          args.add("--common")
+        if f.system:
+          args.add("--system")
+        if f.binding.len > 0:
+          args.add("--module:" & f.binding)
+        if f.primary.len > 0:
+          args.add(f.primary)
+        for x in f.interfaces:
+          args.add("--interface:" & x)
+        for x in f.supporting:
+          args.add("--supporting:" & x)
+        for x in f.extends:
+          args.add("--extends:" & x)
+        if f.configuration.len > 0:
+          args.add("--configuration:" & f.configuration)
+          args.add("--configuration-root:" & f.configurationRoot)
+        if f.live:
+          args.add("--live-reconfiguration")
+        check run(args) == 0
+        check readFile(dir / f.file) == readFile(f.fixturePath)
+        check readFile(dir / "logos_types.h") == logosTypesHeader()
+        if not f.common:
+          let stem = f.file.changeFileExt("")
+          check readFile(dir / stem & "_types.h") ==
+            contractHeader(f.described.get.cSchemaSet).get
 
   test "exports writes canonical .exports and .map files":
-    let dir = "build/lcn_common_exports"
-    for f in descriptionFixtures:
-      if f.common:
-        continue
-      let d = f.described.get
-      if d.module.isNone:
-        continue
-      checkpoint f.file
-      removeDir(dir)
-      var args = @["exports", "--out:" & dir]
-      if f.system:
-        args.add("--system")
-      if f.binding.len > 0:
-        args.add("--module:" & f.binding)
-      if f.primary.len > 0:
-        args.add(f.primary)
-      for x in f.interfaces:
-        args.add("--interface:" & x)
-      for x in f.supporting:
-        args.add("--supporting:" & x)
-      for x in f.extends:
-        args.add("--extends:" & x)
-      if f.live:
-        args.add("--live-reconfiguration")
-      check run(args) == 0
-      let stem = f.file.changeFileExt("")
-      for ext in [".exports", ".map"]:
-        let expected = homeOf(f.home, stem & ext) / (stem & ext)
-        check readFile(dir / (stem & ext)) == readFile(expected)
+    when deviceTarget:
+      skipWithout "`nim`, which builds lcn-common"
+    else:
+      let dir = "build/lcn_common_exports"
+      for f in descriptionFixtures:
+        if f.common:
+          continue
+        let d = f.described.get
+        if d.module.isNone:
+          continue
+        checkpoint f.file
+        removeDir(dir)
+        var args = @["exports", "--out:" & dir]
+        if f.system:
+          args.add("--system")
+        if f.binding.len > 0:
+          args.add("--module:" & f.binding)
+        if f.primary.len > 0:
+          args.add(f.primary)
+        for x in f.interfaces:
+          args.add("--interface:" & x)
+        for x in f.supporting:
+          args.add("--supporting:" & x)
+        for x in f.extends:
+          args.add("--extends:" & x)
+        if f.live:
+          args.add("--live-reconfiguration")
+        check run(args) == 0
+        let stem = f.file.changeFileExt("")
+        for ext in [".exports", ".map"]:
+          let expected = homeOf(f.home, stem & ext) / (stem & ext)
+          check readFile(dir / (stem & ext)) == readFile(expected)
 
   test "--check passes every committed description and refuses a tampered one":
-    for f in descriptionFixtures:
-      checkpoint f.file
-      check run(["describe", "--check:" & f.fixturePath]) == 0
-    let dir = "build/lcn_common_describe_check"
-    createDir(dir)
-    let tampered = dir / "tampered.lcnbd"
-    writeFile(
-      tampered,
-      asText(
-        named("demo.lcnbd").withSource("demo.counter = uint32", "demo.counter = uint16")
-      ),
-    )
-    check run(["describe", "--check:" & tampered]) == 1
-    check run(["describe", "--check:" & dir / "missing.lcnbd"]) == 1
+    when deviceTarget:
+      skipWithout "`nim`, which builds lcn-common"
+    else:
+      for f in descriptionFixtures:
+        checkpoint f.file
+        check run(["describe", "--check:" & f.fixturePath]) == 0
+      let dir = "build/lcn_common_describe_check"
+      createDir(dir)
+      let tampered = dir / "tampered.lcnbd"
+      writeFile(
+        tampered,
+        asText(
+          named("demo.lcnbd").withSource(
+            "demo.counter = uint32", "demo.counter = uint16"
+          )
+        ),
+      )
+      check run(["describe", "--check:" & tampered]) == 1
+      check run(["describe", "--check:" & dir / "missing.lcnbd"]) == 1
 
   test "it refuses what it cannot describe, and then writes nothing":
-    let dir = "build/lcn_common_describe_bad"
-    removeDir(dir)
-    let shapes = fixtureDir / "shapes_module.cddl"
-    for bad in [
-      @["describe", "--out:" & dir],
-      @["describe", "--out:" & dir, "--common", shapes],
-      @["describe", "--out:" & dir, "--common", "--module:idle_module"],
-      @["describe", "--out:" & dir, "--async-api", shapes],
-      @[
-        "describe",
-        "--out:" & dir,
-        "--check:" & named("shapes_module.lcnbd").fixturePath,
-        shapes,
-      ],
-      @[
-        "types",
-        "--out:" & dir,
-        "--check:" & named("shapes_module.lcnbd").fixturePath,
-        shapes,
-      ],
-      @[
-        "describe",
-        "--out:" & dir,
-        "spec/mirrors/IFC/3.9.2.interface.cddl",
-        "--configuration:" & fixtureDir / "tuner_config.cddl",
-        "--configuration-root:tuner.config",
-      ],
-      @[
-        "describe",
-        "--out:" & dir,
-        fixtureDir / "tuner_module.cddl",
-        "--configuration:" & fixtureDir / "tuner_config.cddl",
-        "--configuration-root:tuner.nothing",
-      ],
-    ]:
-      check run(bad) == 1
-    check not dirExists(dir)
+    when deviceTarget:
+      skipWithout "`nim`, which builds lcn-common"
+    else:
+      let dir = "build/lcn_common_describe_bad"
+      removeDir(dir)
+      let shapes = fixtureDir / "shapes_module.cddl"
+      for bad in [
+        @["describe", "--out:" & dir],
+        @["describe", "--out:" & dir, "--common", shapes],
+        @["describe", "--out:" & dir, "--common", "--module:idle_module"],
+        @["describe", "--out:" & dir, "--async-api", shapes],
+        @[
+          "describe",
+          "--out:" & dir,
+          "--check:" & named("shapes_module.lcnbd").fixturePath,
+          shapes,
+        ],
+        @[
+          "types",
+          "--out:" & dir,
+          "--check:" & named("shapes_module.lcnbd").fixturePath,
+          shapes,
+        ],
+        @[
+          "describe",
+          "--out:" & dir,
+          "spec/mirrors/IFC/3.9.2.interface.cddl",
+          "--configuration:" & fixtureDir / "tuner_config.cddl",
+          "--configuration-root:tuner.config",
+        ],
+        @[
+          "describe",
+          "--out:" & dir,
+          fixtureDir / "tuner_module.cddl",
+          "--configuration:" & fixtureDir / "tuner_config.cddl",
+          "--configuration-root:tuner.nothing",
+        ],
+      ]:
+        check run(bad) == 1
+      check not dirExists(dir)
