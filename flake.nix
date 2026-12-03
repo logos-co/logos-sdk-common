@@ -74,11 +74,14 @@
           android = t.android {
             inherit nimDerivation nimSources;
             inherit (common) testFiles;
+            mobileList = ./tests/mobile.list;
+            packageRoots.LCN_COMMON_ROOT = nimSources;
           };
           ios = t.ios {
             inherit (t) nim;
             inherit deps nimSources;
             inherit (common) testFiles;
+            mobileList = ./tests/mobile.list;
           };
         };
       bySystem = common.lib.forAllSystems perSystem;

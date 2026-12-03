@@ -1,6 +1,7 @@
 # Android (DECISIONS I46, G124): the SDK pinned from nixpkgs' androidenv, every
 # suite cross-compiled with its NDK, and `test-android`, which boots an x86_64
-# emulator and runs them. aarch64 suites are built and checked, not run.
+# emulator and runs those tests/mobile.list says run. aarch64 suites are built
+# and checked, not run.
 #
 # Accepting the Android SDK license is the owner's answer (I46); it lives only in
 # the package set below, which nothing outside this file uses.
@@ -13,6 +14,11 @@
   nimSources,
   testFiles,
   testVariants,
+  # Which suites run on the emulator (tools/mobile.py).
+  mobileList,
+  # Where the packages' own files are on the emulator (logos_sdk_common/testing/repopaths.nim): each
+  # variable and its package's source, `nimSources` for the repository under test.
+  packageRoots,
 }:
 let
   androidPkgs = import nixpkgs {
@@ -118,11 +124,22 @@ let
     };
 
   # What the suites read at run time, laid out as on the host: the repository
-  # (they run from its root).
-  data = pkgs.runCommand "logos-core-nim-android-data" { } ''
-    mkdir -p $out
-    cp -r ${nimSources} $out/repo
-  '';
+  # (they run from its root) and the packages it depends on.
+  otherRoots = lib.filterAttrs (_: src: "${src}" != "${nimSources}") packageRoots;
+  data = pkgs.runCommand "logos-core-nim-android-data" { } (
+    ''
+      mkdir -p $out
+      cp -r ${nimSources} $out/repo
+    ''
+    + lib.concatStrings (
+      lib.mapAttrsToList (variable: src: "cp -r ${src} $out/${variable}\n") otherRoots
+    )
+  );
+  # The variables, each with its directory beside the repository's.
+  roots = {
+    LCN_REPO_ROOT = "repo";
+  }
+  // lib.mapAttrs (variable: _: if otherRoots ? ${variable} then variable else "repo") packageRoots;
 
   x86_64 = suites "x86_64";
   arm64 = suites "arm64-v8a";
@@ -132,6 +149,7 @@ let
     runtimeInputs = [
       pkgs.coreutils
       pkgs.gnugrep
+      pkgs.python3
     ];
     text = ''
       # Built alongside, so a run also proves the aarch64 suites build and pass
@@ -139,6 +157,13 @@ let
       sdk=${sdk.androidsdk}
       suites=${x86_64}/bin
       data=${data}
+      # One "variable directory" per line.
+      roots=${
+        lib.escapeShellArg (lib.concatStringsSep "\n" (lib.mapAttrsToList (n: d: "${n} ${d}") roots))
+      }
+      mobile=(python3 -I ${../tools/mobile.py})
+      list=${mobileList}
+      variants=(${lib.concatMapStringsSep " " (v: v.suffix) testVariants})
       systemImage="system-images;android-${platformVersion};${systemImageType};x86_64"
       ${builtins.readFile ./test-android.sh}
     '';

@@ -588,7 +588,8 @@ let
         lib.attrValues (removeAttrs packages notDeployed)
         ++ map (a: a.program) (lib.attrValues (removeAttrs apps notDeployed));
 
-      # The mobile runners, each a function of a package's suites (stepW2-X-plan §3.1, §7).
+      # The mobile runners, each a function of a package's suites (stepW2-X-plan §3.1, §7) and of its
+      # list of those that run. `variants` are the builds of each suite: core runs orc alone.
       # Android: its SDK and emulator runner (nix/android.nix), on x86_64 Linux hosts only, where
       # the emulator has KVM. Not part of `checks`.
       android =
@@ -596,6 +597,9 @@ let
           nimDerivation,
           nimSources,
           testFiles,
+          mobileList,
+          packageRoots ? { },
+          variants ? baseVariants,
         }:
         if system == "x86_64-linux" then
           import ./android.nix {
@@ -607,11 +611,13 @@ let
               nimDerivation
               nimSources
               testFiles
+              mobileList
+              packageRoots
               ;
             # Not the host's sanitizers (DECISIONS I46): the NDK's clang has no
             # MemorySanitizer for Android, and links the others' runtimes as shared
             # libraries, which the suites' static check refuses (G124).
-            testVariants = baseVariants;
+            testVariants = variants;
           }
         else
           null;
@@ -622,6 +628,8 @@ let
           deps,
           nimSources,
           testFiles,
+          mobileList,
+          variants ? baseVariants,
         }:
         if system == "aarch64-darwin" then
           import ./ios.nix {
@@ -630,10 +638,11 @@ let
               pkgs
               nim
               nimSources
-              testVariants
               deps
               testFiles
+              mobileList
               ;
+            testVariants = variants;
           }
         else
           null;

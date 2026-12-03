@@ -1,12 +1,23 @@
-# The body of `nix run .#test-ios` (nix/ios.nix sets sources, deps, suites and
-# variants). Needs Xcode with an iOS simulator runtime. Builds every suite it is given under
+# The body of `nix run .#test-ios` (nix/ios.nix sets sources, deps, suites, variants, mobile and
+# list). Needs Xcode with an iOS simulator runtime. Builds every suite it is given under
 # every variant for the arm64 iOS simulator and, under orc, for arm64 iOS devices
 # (built and checked, not run); creates a simulator, runs each simulator suite
-# from the repository root, and deletes the simulator.
+# the list says runs from the repository root, and deletes the simulator. Exits 0 only when each of
+# them ran and passed (tools/mobile.py).
 #
-# Usage: test-ios [PATTERN]   runs the suites whose name contains PATTERN.
+# Usage: test-ios [PATTERN]   the suites whose name, `<suite>-<variant>`, contains PATTERN.
 
 pattern="${1:-}"
+suffixes=()
+while read -r suffix _; do
+  suffixes+=("$suffix")
+done <<<"$variants"
+selection=(--list "$list" --platform ios --variants "${suffixes[@]}" --pattern="$pattern")
+planned=$("${mobile[@]}" plan "${selection[@]}")
+if [ -z "$planned" ]; then
+  echo "test-ios: no suite to run" >&2
+  exit 1
+fi
 minIos=15.0 # [IMPL] the oldest iOS the binaries target
 
 if ! simSdk=$(xcrun --sdk iphonesimulator --show-sdk-path 2>/dev/null) ||
@@ -58,12 +69,17 @@ build() { # build TARGET SDK SUFFIX FLAGS TEST OUT
 mkdir -p "$work/sim" "$work/device"
 while read -r suite; do
   test="$work/repo/$suite"
-  case "$(basename "$test")" in *"$pattern"*) ;; *) continue ;; esac
+  name=$(basename "$test" .nim)
+  matched=""
   while read -r suffix flags; do
-    echo "test-ios: building $(basename "$test" .nim)-$suffix" >&2
+    case "$name-$suffix" in *"$pattern"*) ;; *) continue ;; esac
+    matched=1
+    echo "test-ios: building $name-$suffix" >&2
     build "arm64-apple-ios$minIos-simulator" "$simSdk" "$suffix" "$flags" "$test" "$work/sim"
   done <<<"$variants"
-  build "arm64-apple-ios$minIos" "$devSdk" orc "--mm:orc" "$test" "$work/device"
+  if [ -n "$matched" ]; then
+    build "arm64-apple-ios$minIos" "$devSdk" orc "--mm:orc" "$test" "$work/device"
+  fi
 done <<<"$suites"
 
 # The static check: each binary is arm64 for its platform (LC_BUILD_VERSION
@@ -116,20 +132,19 @@ if ! timeout 300 xcrun simctl bootstatus "$udid" -b >/dev/null; then
   echo "test-ios: the simulator did not report booted within 300 s; running the suites anyway" >&2
 fi
 
-passed=()
-failed=()
-for path in "$work"/sim/*; do
-  name=$(basename "$path")
+# A simulator sees the host's files: only what the suites write has its own place.
+export SIMCTL_CHILD_LCN_REPO_ROOT="$work/repo"
+export SIMCTL_CHILD_LCN_TMP_DIR="$work/tmp"
+export SIMCTL_CHILD_UNITTEST2_OUTPUT_LVL=VERBOSE
+mkdir "$work/logs"
+while read -r name; do
   echo "=== $name"
-  if xcrun simctl spawn "$udid" "$work/cdrun" "$work/repo" "$path"; then
-    passed+=("$name")
-  else
-    failed+=("$name")
-  fi
-done
+  rm -rf "$work/tmp"
+  mkdir "$work/tmp"
+  status=0
+  xcrun simctl spawn "$udid" "$work/cdrun" "$work/repo" "$work/sim/$name" </dev/null 2>&1 |
+    tee "$work/logs/$name.log" || status=$?
+  printf '\nLCN_EXIT=%s\n' "$status" >>"$work/logs/$name.log"
+done <<<"$planned"
 
-echo "test-ios: ${#passed[@]} suites passed, ${#failed[@]} failed"
-if [ "${#failed[@]}" -gt 0 ]; then
-  printf '  failed: %s\n' "${failed[@]}"
-  exit 1
-fi
+"${mobile[@]}" report "${selection[@]}" --logs "$work/logs"
