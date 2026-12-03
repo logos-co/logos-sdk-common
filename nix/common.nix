@@ -341,6 +341,15 @@ let
           exec python3 ${../tools/spectrace/spectrace.py} "$@"
         '';
       };
+      # [DECISIONS G910] The audit of any shared library for a phone (tools/libaudit.py): core's
+      # Host Embedding library, and each module's. Its own check is `mobile-audit-planted`.
+      mobileAudit = pkgs.writeShellApplication {
+        name = "mobile-audit";
+        runtimeInputs = [ python ];
+        text = ''
+          exec python3 -I ${../tools/libaudit.py} "$@"
+        '';
+      };
       # [DECISIONS G670] A package's spec check: `command` run in `src`, its `specTree`.
       specCheck =
         src: name: command:
@@ -613,6 +622,7 @@ let
               testFiles
               mobileList
               packageRoots
+              mobileAudit
               ;
             # Not the host's sanitizers (DECISIONS I46): the NDK's clang has no
             # MemorySanitizer for Android, and links the others' runtimes as shared
@@ -649,6 +659,7 @@ let
 
       packages = {
         inherit nim nph spectrace;
+        mobile-audit = mobileAudit;
         lcn-common = lcnCommon;
         lcn-conform = lcnConform;
       };
@@ -884,6 +895,7 @@ let
           spectrace
           specCheck
           lcnCommon
+          mobileAudit
           ;
       };
       inherit

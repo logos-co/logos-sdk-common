@@ -123,12 +123,19 @@
 
       checks = common.lib.forAllSystems (
         system:
+        let
+          s = bySystem.${system};
+        in
         common.checks.${system}
         // common.lib.repoChecks {
           inherit system;
           package = "common";
           inherit (common) tree;
           mobileList = ./tests/mobile.list;
+        }
+        // lib.optionalAttrs (s.android != null) {
+          # [DECISIONS G910] The audit of a library for a phone, over planted faults.
+          mobile-audit-planted = s.android.auditPlanted;
         }
       );
 

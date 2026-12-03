@@ -19,6 +19,8 @@
   # Where the packages' own files are on the emulator (logos_sdk_common/testing/repopaths.nim): each
   # variable and its package's source, `nimSources` for the repository under test.
   packageRoots,
+  # The audit of a library for a phone (tools/libaudit.py), whose own check is here.
+  mobileAudit,
 }:
 let
   androidPkgs = import nixpkgs {
@@ -52,18 +54,23 @@ let
   # revised 2026-11-19). Bionic has backtrace(), which the wipe audit
   # (sdk/src/logos_sdk/base/wipeaudit.c) needs, only from API 33.
   minApi = "33";
-  ndkBin = "${sdk.ndk-bundle}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/linux-x86_64/bin";
+  ndkLlvm = "${sdk.ndk-bundle}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/linux-x86_64";
+  ndkBin = "${ndkLlvm}/bin";
 
   abis = {
     x86_64 = {
       cpu = "amd64";
+      triple = "x86_64-linux-android";
       target = "x86_64-linux-android${minApi}";
       machine = "Advanced Micro Devices X86-64";
+      audit = "android-x86_64";
     };
     arm64-v8a = {
       cpu = "arm64";
+      triple = "aarch64-linux-android";
       target = "aarch64-linux-android${minApi}";
       machine = "AArch64";
+      audit = "android-arm64";
     };
   };
 
@@ -144,6 +151,59 @@ let
   x86_64 = suites "x86_64";
   arm64 = suites "arm64-v8a";
 
+  # [DECISIONS G910] The audit's own check: a library it takes, and each planted fault it names, for
+  # both ABIs, with the NDK's stub libraries of the lowest API level.
+  auditPlanted = pkgs.runCommand "mobile-audit-planted" { } (
+    ''
+      echo 'int planted_call(void) { return 1; }' > good.c
+      echo 'int planted_gone(void); int planted_call(void) { return planted_gone(); }' > undefined.c
+      echo 'int planted_call(void) { return 1; } int planted_more(void) { return 2; }' > more.c
+      printf '%s\n' '#include <dlfcn.h>' \
+        'int planted_call(void) { return dlopen("x", RTLD_NOW) != 0; }' > mapping.c
+      echo '_planted_call' > planted.exports
+      refused() { # refused FAULT [ARG...]
+        if audit "''${@:2}" 2> faults; then
+          echo "not refused: $1"
+          exit 1
+        fi
+        cat faults
+        grep -qF -- "$1" faults
+      }
+    ''
+    + lib.concatMapStrings (
+      abi:
+      let
+        a = abis.${abi};
+      in
+      ''
+        audit() {
+          ${lib.getExe mobileAudit} --platform ${a.audit} \
+            --platform-libs ${ndkLlvm}/sysroot/usr/lib/${a.triple}/${minApi} \
+            --exports planted.exports "$@" libplanted.so
+        }
+        build() {
+          ${ndkBin}/clang --target=${a.target} -shared -fPIC -Wl,-soname,libplanted.so \
+            -Wl,-z,max-page-size=16384 -o libplanted.so "$@"
+        }
+        build good.c
+        audit
+        build undefined.c
+        refused 'undefined symbol planted_gone: in no platform library it needs'
+        build more.c
+        refused 'exports planted_more, which is not on the list'
+        build mapping.c -ldl
+        refused 'refused symbol dlopen' --refuse=dlopen
+        build good.c -Wl,--no-as-needed -lc++_shared
+        refused 'needs libc++_shared.so'
+        build good.c -Wl,-z,max-page-size=4096
+        refused 'not 16 KiB'
+      ''
+    ) (lib.attrNames abis)
+    + ''
+      touch $out
+    ''
+  );
+
   testAndroid = pkgs.writeShellApplication {
     name = "test-android";
     runtimeInputs = [
@@ -170,7 +230,7 @@ let
   };
 in
 {
-  inherit sdk testAndroid;
+  inherit sdk testAndroid auditPlanted;
   suites-x86_64 = x86_64;
   suites-arm64 = arm64;
 }
