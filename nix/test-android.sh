@@ -174,4 +174,4 @@ if device; then
   done <<<"$planned"
 fi
 
-"${mobile[@]}" report "${selection[@]}" --logs "$work/logs"
+"${mobile[@]}" report "${selection[@]}" --logs "$work/logs" --built "$suites"

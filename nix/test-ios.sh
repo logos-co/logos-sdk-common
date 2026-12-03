@@ -147,4 +147,4 @@ while read -r name; do
   printf '\nLCN_EXIT=%s\n' "$status" >>"$work/logs/$name.log"
 done <<<"$planned"
 
-"${mobile[@]}" report "${selection[@]}" --logs "$work/logs"
+"${mobile[@]}" report "${selection[@]}" --logs "$work/logs" --built "$work/sim"

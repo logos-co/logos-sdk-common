@@ -5,6 +5,7 @@
     python3 -I tools/mobile.py paths [--root .]
     python3 -I tools/mobile.py plan --list FILE --platform P --variants V... [--pattern TEXT]
     python3 -I tools/mobile.py report --list FILE --platform P --variants V... [--pattern TEXT] --logs DIR
+                                      --built DIR
     python3 -I tools/mobile.py --self-test
 
 **The list** (`tests/mobile.list`) has one verdict for each suite (`tests/test_*.nim`) and each
@@ -26,7 +27,9 @@ line, each with unittest2's verbose output in `<logs>/<suite>-<variant>.log`. Th
 `LCN_EXIT=<status>`, written once the suite has ended, so a log without it is of a suite the run lost.
 `report` reads the logs and prints the summary: the suites that ran, the cases each one skipped, and
 the suites the list skips with their reasons. It fails, and names the suite, for each planned suite
-that did not run to its end, that failed, or that ran no case.
+that did not run to its end, that failed, or that ran no case, and for each suite the run built (the
+files in `--built`, named `<suite>-<variant>`) that the list has no line for: a run cannot leave a new
+suite out unseen.
 """
 
 import argparse
@@ -129,8 +132,14 @@ def outcome(log):
     return None, True, skipped
 
 
-def report(verdicts, platform, variants, pattern, logs):
-    """The summary's lines, and whether the run passed."""
+def suite_of(name, variants):
+    """`<suite>-<variant>`'s suite; a name with no variant of the run is a suite's name."""
+    return next((name.removesuffix("-" + v) for v in sorted(variants, key=len, reverse=True) if name.endswith("-" + v)), name)
+
+
+def report(verdicts, platform, variants, pattern, logs, built):
+    """The summary's lines, and whether the run passed. `built`: the names of the suites the run
+    built."""
     planned = plan(verdicts, platform, variants, pattern)
     bad, skipped, ran = [], {}, 0
     for name in planned:
@@ -138,7 +147,7 @@ def report(verdicts, platform, variants, pattern, logs):
         ran += ended
         if why:
             bad.append(f"{name}: {why}")
-        suite = next(name.removesuffix("-" + v) for v in sorted(variants, key=len, reverse=True) if name.endswith("-" + v))
+        suite = suite_of(name, variants)
         if cases:
             skipped.setdefault((suite, tuple(cases)), []).append(name.removeprefix(suite + "-"))
     out = []
@@ -149,6 +158,9 @@ def report(verdicts, platform, variants, pattern, logs):
         if reason is not None and pattern in suite:
             out.append(f"  {suite} does not run on {platform}: {reason}")
     out.append(f"{ran} of {len(planned)} planned suites ran, {len(planned) - len(bad)} passed")
+    for name in sorted(built):
+        if suite_of(name, variants) not in verdicts[platform]:
+            bad.append(f"{name}: built, and the list has no line for {suite_of(name, variants)} on {platform}")
     out += [f"  FAILED {line}" for line in bad]
     if not planned:
         out.append("  FAILED: no suite to run")
@@ -190,8 +202,10 @@ def self_test():
                 f.unlink()
             for name, text in texts.items():
                 (logs / (name.replace("__", "-") + ".log")).write_text(text)
-            lines, passes = report(verdicts, "android", variants, "", logs)
+            lines, passes = report(verdicts, "android", variants, "", logs, built)
             return "\n".join(lines), passes
+
+        built = [f"{s}-{v}" for s in ("test_a", "test_b") for v in variants]
 
         text, passes = run(test_a__orc=passed, test_a__orc__release=passed)
         assert passes, text
@@ -210,7 +224,12 @@ def self_test():
             assert not passes and "FAILED test_a-orc-release: ran no case" in text, text
         text, passes = run(test_a__orc=passed, test_a__orc__release=passed.replace("EXIT=0", "EXIT=1"))
         assert not passes and "test_a-orc-release: failed, exit status 1" in text
-        assert not report(verdicts, "android", variants, "no such suite", logs)[1]
+        assert not report(verdicts, "android", variants, "no such suite", logs, built)[1]
+        # A suite the run built that the list does not know: it never runs, and the run fails.
+        built.append("test_new-orc-release")
+        text, passes = run(test_a__orc=passed, test_a__orc__release=passed)
+        assert not passes and "2 of 2 planned suites ran, 2 passed" in text, text
+        assert "FAILED test_new-orc-release: built, and the list has no line for test_new on android" in text
 
     with tempfile.TemporaryDirectory() as d:
         root = pathlib.Path(d)
@@ -243,6 +262,7 @@ def main():
         c.add_argument("--pattern", default="")
         if name == "report":
             c.add_argument("--logs", required=True, type=pathlib.Path)
+            c.add_argument("--built", required=True, type=pathlib.Path)
     commands.add_parser("paths").add_argument("--root", default=".", type=pathlib.Path)
     a = p.parse_args()
     if a.command == "paths":
@@ -259,7 +279,8 @@ def main():
     if a.command == "plan":
         print("\n".join(plan(verdicts, a.platform, a.variants, a.pattern)))
     elif a.command == "report":
-        lines, passes = report(verdicts, a.platform, a.variants, a.pattern, a.logs)
+        built = [f.name for f in a.built.iterdir() if f.is_file()]
+        lines, passes = report(verdicts, a.platform, a.variants, a.pattern, a.logs, built)
         print("\n".join(lines))
         sys.exit(0 if passes else 1)
 
