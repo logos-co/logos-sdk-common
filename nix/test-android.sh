@@ -128,8 +128,11 @@ boot() {
     sleep 2
   done
   echo "test-android: booted" >&2
+  # The memory the device has, which -memory sets.
+  echo "test-android: $(adb 20 shell grep -E "'^Mem(Total|Available):'" /proc/meminfo | tr -s ' \r\n' ' ')" >&2
 
-  # Store files arrive read-only; the suites write under build/.
+  # Store files arrive read-only. The suites write under $dest/tmp, and the rest stays writable as in a
+  # checkout.
   adb 60 shell mkdir -p "$dest" &&
     adb 900 push "$data/." "$suites" "$dest/" >/dev/null &&
     adb 60 shell chmod -R u+w "$dest"
@@ -164,14 +167,17 @@ run() { # run NAME
   tail -n 1 "$work/logs/$1.log" | grep -qE '^LCN_EXIT=[0-9]+$'
 }
 
+# Each replacement, by the suite its device was lost in.
+replaced=()
 if device; then
   while read -r name; do
     until run "$name"; do
       echo "test-android: $ANDROID_SERIAL was lost while it ran $name" >&2
       state
       device || break 2
+      replaced+=(--replaced "$name")
     done
   done <<<"$planned"
 fi
 
-"${mobile[@]}" report "${selection[@]}" --logs "$work/logs" --built "$suites"
+"${mobile[@]}" report "${selection[@]}" --logs "$work/logs" --built "$suites" "${replaced[@]}"
