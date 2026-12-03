@@ -740,8 +740,8 @@ when defined(posix):
         refResp.lookup("accepted").get(cbor(0'u64)).uint == 2,
         "confined queue should accept",
       )
-      pubReturnCode.store(0)
-      # Wait for publisher thread to see refusals
+      # Wait for publisher thread to see refusals. The code stays until then: the queued events may reach the callback
+      # only now.
       let w3 = getMonoTime()
       var refSeen = 0'u64
       while (getMonoTime() - w3).inMilliseconds < 5_000:
@@ -760,6 +760,7 @@ when defined(posix):
       need(
         refSeen >= 2, "publish_refusals did not record callback refusals: " & $refSeen
       )
+      pubReturnCode.store(0)
 
   proc childRowDestroyOrder() =
     let (libPath, modName, _, cfg, stateDir) = envCfg()
