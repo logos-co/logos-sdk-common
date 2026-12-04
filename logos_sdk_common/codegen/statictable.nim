@@ -1,5 +1,5 @@
 ## `lcn-common static-table`: a module's linker export list as the symbol table a host
-## registers for `direct_static` (LOADER §3 l.184-186; RUNTIME §13.3 l.3905-3919;
+## registers for `direct_static` (LOADER §3 l.185-187; RUNTIME §13.3 l.3906-3919;
 ## mobile plan M2.1) [IMPL].
 ##
 ## A host that links a module library at build time (D11, G106) registers it with
@@ -12,7 +12,7 @@
 ## `_`) or a GNU version script (`.map`), told apart by the file's extension. Both list
 ## the same symbols, so either serves on any host.
 ##
-## The generator refuses what registration refuses (RUNTIME l.3913-3917: an empty table,
+## The generator refuses what registration refuses (RUNTIME l.3915-3917: an empty table,
 ## a duplicate name, a malformed canonical name, a missing unconditional symbol) and,
 ## since it is told the module, any name outside that module's own symbol family
 ## `logos_<module-C>_MODULE_*` / `logos_<module-C>_CALL_*`: a Rust `ffi_*` symbol or
@@ -39,7 +39,7 @@ const
     "dispatch", "async_api",
   ] ## [SPEC INTERFACE §2.6, §2.9] `logos_<module-C>_MODULE_<suffix>`
   StaticRequiredSuffixes* = ["name", "init", "destroy"]
-    ## [SPEC INTERFACE §2.6; RUNTIME l.3915] every native module's unconditional symbols
+    ## [SPEC INTERFACE §2.6; RUNTIME l.3916] every native module's unconditional symbols
 
 type StaticTable* = object
   ## The two files `lcn-common static-table` writes for one module.
@@ -186,7 +186,7 @@ func moduleSymbol(family, suffix: string): string =
   "logos_" & family & "_MODULE_" & suffix
 
 func checkFamilySymbol(module, family, name: string): Result[void, string] =
-  ## [SPEC INTERFACE §2.1, §2.4, §2.6; RUNTIME l.3907, l.3914] `name` is a canonical
+  ## [SPEC INTERFACE §2.1, §2.4, §2.6; RUNTIME l.3907, l.3916] `name` is a canonical
   ## symbol of the family `logos_<family>_MODULE_` / `logos_<family>_CALL_`. A
   ## `<module-C>` holds no capital letter but the `U` of `_U`, so the first `_MODULE_`
   ## or `_CALL_` ends it, and a prefix test is the canonical parse's.
@@ -213,7 +213,7 @@ func checkFamilySymbol(module, family, name: string): Result[void, string] =
 func checkStaticSymbols*(
     module: string, symbols: openArray[string], system = false
 ): Result[void, string] =
-  ## [SPEC RUNTIME §13.3 l.3913-3917] The table's own properties, as registration
+  ## [SPEC RUNTIME §13.3 l.3915-3917] The table's own properties, as registration
   ## checks them, for the module `module`: a valid module name, at least one symbol,
   ## no name twice, each a canonical symbol of `module`'s own family, and the
   ## unconditional `_MODULE_name`, `_MODULE_init` and `_MODULE_destroy`.
@@ -231,7 +231,7 @@ func checkStaticSymbols*(
   ok()
 
 func checkStaticBinding*(binding: string): Result[void, string] =
-  ## [SPEC LOADER §3 l.176, l.186; RUNTIME l.3905] A binding identifier of 1 to 128
+  ## [SPEC LOADER §3 l.176-178, l.186; RUNTIME l.3906] A binding identifier of 1 to 128
   ## UTF-8 bytes; [IMPL] without U+0000, which a C string cannot carry.
   if binding.len == 0 or binding.len > MaxStaticBindingBytes:
     return err("the binding identifier must have 1 to 128 bytes")
