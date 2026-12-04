@@ -96,6 +96,10 @@
         common.packages.${system}
         // lib.optionalAttrs (s.android != null) {
           android-sdk = s.android.sdk.androidsdk;
+          # [IMPL; DECISIONS G915] The NDK alone (3.3 GiB against the whole SDK's 7.1 GiB, none of it
+          # in a binary cache: androidenv's packages are unfree), for a dependent that only builds
+          # libraries, as core's phone packages do. The licence's acceptance stays here (I46).
+          android-ndk = s.android.sdk.ndk-bundle;
           android-suites-x86_64 = s.android.suites-x86_64;
           android-suites-arm64 = s.android.suites-arm64;
         }
