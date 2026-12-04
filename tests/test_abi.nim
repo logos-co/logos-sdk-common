@@ -8,12 +8,9 @@ import logos_sdk_common/abi/checks
 from logos_sdk_common/iface/cmap import logosTypesHeader
 from logos_sdk_common/codegen/hostgen import logosRuntimeHeader
 import logos_sdk_common/abi/host
+import logos_sdk_common/testing/[hosttools, repopaths]
 
-const deviceTarget = defined(android) or defined(ios)
-  ## No C compiler where a cross-compiled suite runs; the layout test is SKIPPED
-  ## there and the host suites compare every struct.
-
-const outDir = "build/codegen/abi"
+let outDir = scratchBase("build") / "codegen/abi"
 
 # Stub operations ---------------------------------------------------------------------
 
@@ -203,7 +200,7 @@ suite "ifc.abi-types: the §5.2 structs in Nim (INTERFACE §5.2)":
   test "[IFC-0934] every struct, field, size, alignment and version constant matches logos_types.h":
     let facts = layoutFacts()
     when deviceTarget:
-      skip()
+      skipWithout "the host's C compiler" # the host suites compare every struct
     else:
       let got = cLayout(facts)
       if got.isErr:
@@ -257,7 +254,7 @@ suite "run.host-abi: the §13.3 structures in Nim (RUNTIME §13, §13.3)":
   test "[RUN-0716] [RUN-0739] every host struct, field, size, alignment and the version constant matches logos_runtime.h":
     let facts = hostLayoutFacts()
     when deviceTarget:
-      skip()
+      skipWithout "the host's C compiler" # the host suites compare every struct
     else:
       let got = cLayout(facts, "logos_runtime.h")
       if got.isErr:

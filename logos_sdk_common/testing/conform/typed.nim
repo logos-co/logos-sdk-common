@@ -4,9 +4,9 @@
 
 import std/[dynlib, os]
 import ../../abi/types
+import ../testdirs
 
-const genDir = currentSourcePath.parentDir.parentDir / "generated"
-{.passc: "-I" & genDir.}
+{.passc: "-I" & generatedDir.}
 {.compile: "conform_typed.c".}
 
 type CtResult = object

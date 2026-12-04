@@ -14,13 +14,13 @@ import logos_sdk_common/cddl/emit
 import logos_sdk_common/base/hex
 import logos_sdk_common/hash/hashinput
 import logos_sdk_common/cbor
-import ./support/ccompile, logos_sdk_common/testing/specdata
+import ./support/ccompile, logos_sdk_common/testing/[repopaths, specdata]
 from ./support/genfixtures_common import
   descriptionFixtures, described, rcPrimary, rcSupporting, watchDocument
 from logos_sdk_common/codegen/describe import binding
 from logos_sdk_common/iface/cmap import CMappingRevision, CSchemaSet
 
-const outDir = "build/rmap"
+let outDir = scratchBase("build") / "rmap"
 
 # Helpers ---------------------------------------------------------------------------
 
@@ -1983,48 +1983,44 @@ suite "ifc.c-reverse: round trips (INTERFACE §3.8, §3.9; G158)":
       )
 
   test "T7.1 [IFC-0356] [IFC-0357] [IFC-0368] [IFC-0381] [IFC-0389] [IFC-0393] [IMPL-DECISION G158] [IMPL-DECISION G339] S -> C -> S′ over the Runtime Control contract and the SDK's generated fixtures":
-    when deviceTarget:
-      skip()
-    else:
-      proc texts(paths: openArray[string]): seq[string] =
-        paths.mapIt(readFile(it))
+    proc texts(paths: openArray[string]): seq[string] =
+      paths.mapIt(readFile(it))
 
-      checkpoint "Runtime Control"
-      check roundTrip(readFile(rcPrimary), [], texts(rcSupporting), true)
-      var seen: seq[string]
-      for f in descriptionFixtures:
-        if f.common:
-          continue
-        if f.primary.len == 0:
-          # [DECISIONS G339] an interface-only binding: S is the binding's
-          # interfaces and supporting schemas, under its module name
-          let key = "binding " & f.binding
-          if key notin seen:
-            seen.add(key)
-            checkpoint key
-            let d = f.described
-            if d.isErr:
-              checkpoint d.error
-            check d.isOk and d.get.binding.isOk and
-              roundTrip(d.get.binding.get, f.system)
-        elif f.primary notin seen:
-          seen.add(f.primary)
-          checkpoint f.primary
-          check roundTrip(
-            readFile(f.primary), texts(f.interfaces), texts(f.supporting), f.system
-          )
-        # an earlier contract a binding extends (INTERFACE §2.6), on its own
-        for e in f.extends:
-          if e notin seen:
-            seen.add(e)
-            checkpoint e
-            check roundTrip(readFile(e))
-        if f.configuration.len > 0 and f.configuration notin seen:
-          seen.add(f.configuration)
-          checkpoint f.configuration
-          check roundTrip(readFile(f.configuration))
-      checkpoint watchDocument
-      check roundTrip(readFile(watchDocument), [], [], false)
+    checkpoint "Runtime Control"
+    check roundTrip(readFile(rcPrimary), [], texts(rcSupporting), true)
+    var seen: seq[string]
+    for f in descriptionFixtures:
+      if f.common:
+        continue
+      if f.primary.len == 0:
+        # [DECISIONS G339] an interface-only binding: S is the binding's
+        # interfaces and supporting schemas, under its module name
+        let key = "binding " & f.binding
+        if key notin seen:
+          seen.add(key)
+          checkpoint key
+          let d = f.described
+          if d.isErr:
+            checkpoint d.error
+          check d.isOk and d.get.binding.isOk and roundTrip(d.get.binding.get, f.system)
+      elif f.primary notin seen:
+        seen.add(f.primary)
+        checkpoint f.primary
+        check roundTrip(
+          readFile(f.primary), texts(f.interfaces), texts(f.supporting), f.system
+        )
+      # an earlier contract a binding extends (INTERFACE §2.6), on its own
+      for e in f.extends:
+        if e notin seen:
+          seen.add(e)
+          checkpoint e
+          check roundTrip(readFile(e))
+      if f.configuration.len > 0 and f.configuration notin seen:
+        seen.add(f.configuration)
+        checkpoint f.configuration
+        check roundTrip(readFile(f.configuration))
+    checkpoint watchDocument
+    check roundTrip(readFile(watchDocument), [], [], false)
 
   test "T7.2 [IFC-0366] the spec's §3.9.1 C block reconstructs the spec's §3.9.1 schema":
     check rebuilt(one(h391), meterModule).primary.get.contract.root ==
@@ -2242,7 +2238,7 @@ suite "ifc.c-reverse: the §3.9.5 required rejections (INTERFACE §3.9.5)":
 
 # `lcn-gen cddl` ---------------------------------------------------------------------
 
-const lcnGen = outDir / "lcn_common_cli"
+let lcnGen = outDir / "lcn_common_cli"
 
 var lcnGenBuilt = false
 
@@ -2281,7 +2277,7 @@ proc fresh(name: string, files: openArray[(string, string)] = []): string =
 suite "ifc.c-reverse: lcn-gen cddl (INTERFACE §3; G321)":
   test "T9.1 [IMPL-DECISION G321] [TXT-0055] the command writes one .cddl per document and prints the binding; it needs a selection":
     when deviceTarget:
-      skip()
+      skipWithout "`nim`, which builds lcn-common"
     else:
       let dir = fresh("t91", [("in/m.h", h392)])
       let (output, code) =
@@ -2322,7 +2318,7 @@ suite "ifc.c-reverse: lcn-gen cddl (INTERFACE §3; G321)":
 
   test "T9.2 [IFC-0807] --header writes the identity-checked header of hand-written C, with no root supplied":
     when deviceTarget:
-      skip()
+      skipWithout "`nim`, which builds lcn-common"
     else:
       check "ROOT_0" notin h392
       let dir = fresh("t92", [("m.h", h392)])
@@ -2353,7 +2349,7 @@ suite "ifc.c-reverse: lcn-gen cddl (INTERFACE §3; G321)":
 
   test "T9.3 [IFC-0395] a rejected header set writes nothing":
     when deviceTarget:
-      skip()
+      skipWithout "`nim`, which builds lcn-common"
     else:
       let bad = swapped(h391, "bool        has_label", "uint32_t    has_label")
       let dir = fresh("t93", [("bad.h", bad)])
@@ -2377,7 +2373,7 @@ suite "ifc.c-reverse: lcn-gen cddl (INTERFACE §3; G321)":
 
   test "T9.4 [IFC-0625] [IMPL-DECISION G321] each documented limit, exceeded once, fails explicitly":
     when deviceTarget:
-      skip()
+      skipWithout "`nim`, which builds lcn-common"
     else:
       proc refused(dir: string, files: openArray[string]) =
         let (output, code) =

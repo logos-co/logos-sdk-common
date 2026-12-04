@@ -341,6 +341,15 @@ let
           exec python3 ${../tools/spectrace/spectrace.py} "$@"
         '';
       };
+      # [DECISIONS G910] The audit of any shared library for a phone (tools/libaudit.py): core's
+      # Host Embedding library, and each module's. Its own check is `mobile-audit-planted`.
+      mobileAudit = pkgs.writeShellApplication {
+        name = "mobile-audit";
+        runtimeInputs = [ python ];
+        text = ''
+          exec python3 -I ${../tools/libaudit.py} "$@"
+        '';
+      };
       # [DECISIONS G670] A package's spec check: `command` run in `src`, its `specTree`.
       specCheck =
         src: name: command:
@@ -427,6 +436,8 @@ let
           tree,
           baseNimbles ? [ ],
           baseLocks ? [ ],
+          # The list of a repository with mobile runners, tests/mobile.list (tools/mobile.py).
+          mobileList ? null,
         }:
         let
           wholeTree = lib.cleanSourceWith {
@@ -479,6 +490,19 @@ let
             python3 -I ${commonTools}/affected_suites.py --self-test --root .
             python3 -I ${commonTools}/sanitizer/dlopen_suites.py --self-test --root .
             python3 -I ${commonTools}/sanitizer/dlopen_suites.py --root . --check ${tree.root + "/nix/msan-dlopen-suites.json"}
+            touch $out
+          '';
+        }
+        // lib.optionalAttrs (mobileList != null) {
+          # Every suite says whether it runs on each phone platform, and no test code but the helper
+          # asks the compiler for its own path, which names nothing there.
+          mobile-list = pkgs.runCommand "mobile-list" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+            python3 -I ${../tools/mobile.py} --self-test
+            python3 -I ${../tools/mobile.py} check --list ${mobileList} --tests ${tree.nimSources}/${tree.tests}
+            touch $out
+          '';
+          mobile-paths = pkgs.runCommand "mobile-paths" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+            python3 -I ${../tools/mobile.py} paths --root ${tree.nimSources}
             touch $out
           '';
         };
@@ -573,7 +597,8 @@ let
         lib.attrValues (removeAttrs packages notDeployed)
         ++ map (a: a.program) (lib.attrValues (removeAttrs apps notDeployed));
 
-      # The mobile runners, each a function of a package's suites (stepW2-X-plan §3.1, §7).
+      # The mobile runners, each a function of a package's suites (stepW2-X-plan §3.1, §7) and of its
+      # list of those that run. `variants` are the builds of each suite: core runs orc alone.
       # Android: its SDK and emulator runner (nix/android.nix), on x86_64 Linux hosts only, where
       # the emulator has KVM. Not part of `checks`.
       android =
@@ -581,6 +606,9 @@ let
           nimDerivation,
           nimSources,
           testFiles,
+          mobileList,
+          packageRoots ? { },
+          variants ? baseVariants,
         }:
         if system == "x86_64-linux" then
           import ./android.nix {
@@ -592,11 +620,14 @@ let
               nimDerivation
               nimSources
               testFiles
+              mobileList
+              packageRoots
+              mobileAudit
               ;
             # Not the host's sanitizers (DECISIONS I46): the NDK's clang has no
             # MemorySanitizer for Android, and links the others' runtimes as shared
             # libraries, which the suites' static check refuses (G124).
-            testVariants = baseVariants;
+            testVariants = variants;
           }
         else
           null;
@@ -607,6 +638,8 @@ let
           deps,
           nimSources,
           testFiles,
+          mobileList,
+          variants ? baseVariants,
         }:
         if system == "aarch64-darwin" then
           import ./ios.nix {
@@ -615,16 +648,18 @@ let
               pkgs
               nim
               nimSources
-              testVariants
               deps
               testFiles
+              mobileList
               ;
+            testVariants = variants;
           }
         else
           null;
 
       packages = {
         inherit nim nph spectrace;
+        mobile-audit = mobileAudit;
         lcn-common = lcnCommon;
         lcn-conform = lcnConform;
       };
@@ -860,6 +895,7 @@ let
           spectrace
           specCheck
           lcnCommon
+          mobileAudit
           ;
       };
       inherit
@@ -914,8 +950,17 @@ in
         tree,
         baseNimbles ? [ ],
         baseLocks ? [ ],
+        mobileList ? null,
       }:
-      bySystem.${system}.toolchain.repoChecks { inherit package tree baseNimbles baseLocks; };
+      bySystem.${system}.toolchain.repoChecks {
+        inherit
+          package
+          tree
+          baseNimbles
+          baseLocks
+          mobileList
+          ;
+      };
     ciLayout = import ./ci-layout.nix { inherit lib; };
   };
   overlays.default = import ./nim-overlay.nix;

@@ -74,11 +74,14 @@
           android = t.android {
             inherit nimDerivation nimSources;
             inherit (common) testFiles;
+            mobileList = ./tests/mobile.list;
+            packageRoots.LCN_COMMON_ROOT = nimSources;
           };
           ios = t.ios {
             inherit (t) nim;
             inherit deps nimSources;
             inherit (common) testFiles;
+            mobileList = ./tests/mobile.list;
           };
         };
       bySystem = common.lib.forAllSystems perSystem;
@@ -120,11 +123,19 @@
 
       checks = common.lib.forAllSystems (
         system:
+        let
+          s = bySystem.${system};
+        in
         common.checks.${system}
         // common.lib.repoChecks {
           inherit system;
           package = "common";
           inherit (common) tree;
+          mobileList = ./tests/mobile.list;
+        }
+        // lib.optionalAttrs (s.android != null) {
+          # [DECISIONS G910] The audit of a library for a phone, over planted faults.
+          mobile-audit-planted = s.android.auditPlanted;
         }
       );
 
