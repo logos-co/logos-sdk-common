@@ -35,17 +35,13 @@ requirement, and this lint checks that they do. The rules:
                    ending in `# lint-packaging: not ours` is skipped
   nimble-guard     each nimble file stops a Nimble older than 0.26, except those in UNGUARDED (which
                    must not have it, so the list cannot go stale)
-  address          no address under the account our repositories had before the move (its name
-                   followed by a slash, in any spelling: a stale address, which resolves only through
-                   GitHub's redirect, or a local path through a home directory of that name) outside
-                   the tool-written `nimble.lock`, `flake.lock` and `nix/nimble-deps.json` and the
-                   decision record. Addresses of our repositories in the organisation may stand
-                   anywhere (G434, amended at the move)
-  address-form     an address of one of our package repositories (OUR_REPOS in the organisation) in
-                   a `requires` line or a flake input has the one spelling:
+  address-form     an address of one of our package repositories (OUR_REPOS, under any account or
+                   directory) in a `requires` line or a flake input has the one spelling:
                    `https://github.com/<organisation>/<repo>` or `github:<organisation>/<repo>`, lower
-                   case, no suffix, no query (Nimble keys its download cache by the URL). Another
-                   repository of the organisation is a third-party input
+                   case, no suffix, no query (Nimble keys its download cache by the URL). So a fork, an
+                   address from before the move to the organisation or a local path is refused there;
+                   elsewhere (prose, records, tool-written files) any address may stand (G434, amended
+                   2026-12-04 twice). Another repository of the organisation is a third-party input
 
   python3 tools/lint/packaging.py [--root DIR]
   python3 tools/lint/packaging.py --self-test
@@ -66,18 +62,15 @@ import sys
 import tempfile
 
 OUR_NAMES = {"logos_sdk_common", "logos_sdk", "logos_core", "logos_daemon"}
-# [G434, amended 2026-12-04] The account our repositories had before the move to the organisation,
-# assembled so this file is not itself a hit. Its name followed by a slash (https, SSH, a flake
-# input, the bare `account/repository`, a home directory) is a stale address or a local path, and
-# no tracked file outside the records has one.
-OLD_OWNER = "dlipi" + "car"
-OLD_ADDRESS = re.compile(r"(?<![\w.-])" + OLD_OWNER + r"/", re.IGNORECASE)
-# Our package repositories in the organisation: only these are ours. Another repository of the
-# organisation (the specs, a module repository) is a third-party input.
+# Our package repositories: only these are ours. Another repository of the organisation (the specs,
+# a module repository) is a third-party input.
 OWNER = "logos-co"
 OUR_REPOS = ("logos-sdk-common", "logos-sdk-nim", "logos-core-nim", "logosd-nim")
 _REPO = r"/(?:" + "|".join(OUR_REPOS) + r")"
-ADDRESS = re.compile(r"(?<![\w.-])" + OWNER + _REPO + r"(?![\w-])", re.IGNORECASE)
+# [G434, amended 2026-12-04 twice] One of our repositories under any account or directory (the
+# organisation, a fork, the account from before the move, a local path): `is_ours` sees it, and in a
+# requirement or a flake input only the organisation's one spelling stands (address-form).
+ADDRESS = re.compile(r"(?<![\w.-])[\w.-]+" + _REPO + r"(?![\w-])", re.IGNORECASE)
 CANONICAL_NIMBLE = re.compile(r"^https://github\.com/" + OWNER + _REPO + r"$")
 CANONICAL_FLAKE = re.compile(r"^github:" + OWNER + _REPO + r"$")
 SDK_NIMBLE = os.path.join("sdk", "logos_sdk.nimble")
@@ -95,10 +88,6 @@ GUARD = re.compile(
     re.MULTILINE,
 )
 SKIPPED_DIRS = {".git", "build", "nimbledeps", "nimcache", "node_modules", "result"}
-TOOL_WRITTEN = {LOCK, "flake.lock", os.path.join("nix", "nimble-deps.json")}
-# The decision record keeps the addresses G434 chose as they were written; RUN-A-NODE.md links the
-# module forks until their branches land upstream.
-RECORDS = {os.path.join("docs", "DECISIONS.md"), os.path.join("docs", "RUN-A-NODE.md")}
 WINDOWS_CI = os.path.join("tools", "ci", "windows.ps1")
 VERSION_NIM = os.path.join("daemon", "src", "logos_daemon", "version.nim")
 # Where Nimble commands are written for CI and for people.
@@ -210,7 +199,7 @@ def satisfies(version, constraint):
 
 def is_ours(name):
     low = name.lower()
-    if low.startswith("file://") or ADDRESS.search(low) or OLD_ADDRESS.search(low):
+    if low.startswith("file://") or ADDRESS.search(low):
         return True
     return low.split("#", 1)[0].split("@", 1)[0] in OUR_NAMES
 
@@ -316,20 +305,6 @@ def tracked_files(root, subdir):
         base = os.path.join(root, subdir)
         found += [os.path.relpath(os.path.join(dirpath, f), base) for f in filenames if tree_file(f)]
     return sorted(found)
-
-
-def scanned_files(root):
-    """Every file the address rule reads: git's list in a checkout (so no build output, and no
-    untracked file such as `nimble.paths`, whose paths may hold the account's name), else a walk
-    without build output."""
-    listed = git_files(root, ".")
-    if listed is not None:
-        return listed
-    found = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = kept_dirs(dirnames)
-        found += [os.path.relpath(os.path.join(dirpath, f), root) for f in sorted(filenames) if tree_file(f)]
-    return found
 
 
 SINGLE_PACKAGE = {
@@ -682,10 +657,10 @@ def check(root, system_nim_pending=SYSTEM_NIM_PENDING, unguarded=None, package=N
                 )
                 findings.append((flake, n, "version", message))
 
+    # address-form reads the files that hold requirements and flake inputs.
     scanned = 0
-    for rel in scanned_files(root):
-        if rel in TOOL_WRITTEN or rel in RECORDS:
-            continue
+    flake = ["flake.nix"] if os.path.isfile(os.path.join(root, "flake.nix")) else []
+    for rel in nimbles + flake:
         try:
             with open(os.path.join(root, rel), encoding="utf-8") as f:
                 lines = f.read().splitlines()
@@ -693,13 +668,6 @@ def check(root, system_nim_pending=SYSTEM_NIM_PENDING, unguarded=None, package=N
             continue
         scanned += 1
         for n, line in enumerate(lines, 1):
-            if OLD_ADDRESS.search(line):
-                message = (
-                    "an address under the account our repositories had before the move, or a local"
-                    " path through a home directory of its name (G434): no tracked file names one"
-                )
-                findings.append((rel, n, "address", message))
-                continue
             if not ADDRESS.search(line):
                 continue
             spellings = []
@@ -760,7 +728,7 @@ LOCK_PACKAGES = {
 }
 GOOD_LOCK = json.dumps({"version": 2, "packages": LOCK_PACKAGES})
 URL = "https://github.com/" + OWNER + "/logos-sdk-nim"
-OLD_URL = "https://github.com/" + OLD_OWNER + "/logos-sdk-nim"
+FORK_URL = "https://github.com/someone/logos-sdk-nim"
 CLEAN_TREE = {
     "logos_core.nimble": GOOD_CORE,
     "nimble.lock": GOOD_LOCK,
@@ -790,8 +758,8 @@ CLEAN_TREE = {
         "Invoke-Native 'nimble -v' { nimble -v }\n"
         "Invoke-Native 'nimble setup -l' { nimble --useSystemNim -y setup -l }\n"
     ),
-    "docs/DECISIONS.md": "**Decision:** `" + OLD_OWNER + "/logos-core-nim`, transferred later.\n",
-    # Our addresses in the organisation stand anywhere since the move.
+    # Outside requirements and flake inputs any address stands: ours, a fork's, a local path.
+    "docs/moved.md": "It moved from someone/logos-core-nim; see " + FORK_URL + " and /home/someone/repos/logos-sdk-nim.\n",
     "docs/ours.md": "See " + URL + " and git@github.com:" + OWNER + "/logos-core-nim.git.\n",
     "flake.nix": (
         '{ inputs.sdk.url = "github:' + OWNER + '/logos-sdk-nim";\n'
@@ -825,13 +793,10 @@ PLANTS = [
     ("lock-complete", "nimble.lock", GOOD_LOCK.replace("38d45a837f3a9d51e5851615322bf48c90f7ac69", "38d45a83")),
     ("nimble-guard", "sdk/logos_sdk.nimble", GOOD_SDK.replace("when (NimbleMajor", "when (NimbleMinor")),
     ("nimble-guard", "logos_core.nimble", GOOD_CORE.replace(GUARD_TEXT, "")),
-    ("address", "README.md", "See " + OLD_URL + ".\n"),
-    ("address", "docs/x.md", "git@github.com:" + OLD_OWNER + "/logos-core-nim.git\n"),
-    ("address", "flake.nix", '{ description = "' + OLD_URL + '"; }\n'),
-    ("address", "docs/y.md", "It moved from " + OLD_OWNER + "/logos-sdk-nim.\n"),
-    ("address", "docs/z.md", "Built in /home/" + OLD_OWNER + "/repos.\n"),
-    ("address", "flake.nix", '{ inputs.sdk.url = "github:' + OLD_OWNER + '/logos-sdk-nim"; }\n'),
-    ("address", "tools/x/x.nimble", 'requires "' + OLD_URL + ' >= 0.1.0"\n'),
+    ("address-form", "flake.nix", '{ inputs.sdk.url = "github:someone/logos-sdk-nim"; }\n'),
+    ("address-form", "flake.nix", '{ inputs.core.url = "git+file:///home/someone/repos/logos-core-nim"; }\n'),
+    ("address-form", "flake.nix", '{ inputs.core.url = "path:../logos-core-nim"; }\n'),
+    ("address-form", "tools/x/x.nimble", 'requires "' + FORK_URL + ' >= 0.1.0"\n'),
     ("address-form", "flake.nix", '{ inputs.sdk.url = "git+https://github.com/' + OWNER + '/logos-sdk-nim"; }\n'),
     ("address-form", "flake.nix", '{ inputs.sdk.url = "github:' + OWNER + '/Logos-SDK-nim"; }\n'),
     ("address-form", "tools/x/x.nimble", 'requires "' + URL + '.git >= 0.1.0"\n'),
@@ -1088,7 +1053,7 @@ def lint(root, **kw):
         print(f"{path}:{line}: {rule}: {message}")
     print(
         f"packaging: {nimbles} nimble files, {installed} package files checked,"
-        f" {scanned} files scanned for addresses"
+        f" {scanned} files checked for our addresses' spelling"
     )
     return 1 if findings else 0
 
