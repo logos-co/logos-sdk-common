@@ -35,14 +35,17 @@ requirement, and this lint checks that they do. The rules:
                    ending in `# lint-packaging: not ours` is skipped
   nimble-guard     each nimble file stops a Nimble older than 0.26, except those in UNGUARDED (which
                    must not have it, so the list cannot go stale)
-  address          no address of one of our repositories (the account followed by a slash, in any
-                   spelling; a local path through a home directory of that name matches too, and a
-                   tracked file names no local path either) outside a nimble file's `requires` line,
-                   a `flake.nix` input's `url`, the tool-written `nimble.lock`, `flake.lock` and
-                   `nix/nimble-deps.json`, and the decision record
-  address-form     an address in a `requires` line or a flake input has the one spelling:
-                   `https://github.com/<account>/<repo>` or `github:<account>/<repo>`, lower case,
-                   no suffix, no query (Nimble keys its download cache by the URL)
+  address          no address under the account our repositories had before the move (its name
+                   followed by a slash, in any spelling: a stale address, which resolves only through
+                   GitHub's redirect, or a local path through a home directory of that name) outside
+                   the tool-written `nimble.lock`, `flake.lock` and `nix/nimble-deps.json` and the
+                   decision record. Addresses of our repositories in the organisation may stand
+                   anywhere (G434, amended at the move)
+  address-form     an address of one of our package repositories (OUR_REPOS in the organisation) in
+                   a `requires` line or a flake input has the one spelling:
+                   `https://github.com/<organisation>/<repo>` or `github:<organisation>/<repo>`, lower
+                   case, no suffix, no query (Nimble keys its download cache by the URL). Another
+                   repository of the organisation is a third-party input
 
   python3 tools/lint/packaging.py [--root DIR]
   python3 tools/lint/packaging.py --self-test
@@ -63,13 +66,20 @@ import sys
 import tempfile
 
 OUR_NAMES = {"logos_sdk_common", "logos_sdk", "logos_core", "logos_daemon"}
-# Our repositories' owner on GitHub, assembled so this file is not itself a hit. Every spelling of
-# one of our repositories has the account followed by a slash: https, SSH, a flake input, the bare
-# `account/repository`.
-OWNER = "dlipi" + "car"
-ADDRESS = re.compile(r"(?<![\w.-])" + OWNER + r"/", re.IGNORECASE)
-CANONICAL_NIMBLE = re.compile(r"^https://github\.com/" + OWNER + r"/[a-z0-9][a-z0-9-]*$")
-CANONICAL_FLAKE = re.compile(r"^github:" + OWNER + r"/[a-z0-9][a-z0-9-]*$")
+# [G434, amended 2026-12-04] The account our repositories had before the move to the organisation,
+# assembled so this file is not itself a hit. Its name followed by a slash (https, SSH, a flake
+# input, the bare `account/repository`, a home directory) is a stale address or a local path, and
+# no tracked file outside the records has one.
+OLD_OWNER = "dlipi" + "car"
+OLD_ADDRESS = re.compile(r"(?<![\w.-])" + OLD_OWNER + r"/", re.IGNORECASE)
+# Our package repositories in the organisation: only these are ours. Another repository of the
+# organisation (the specs, a module repository) is a third-party input.
+OWNER = "logos-co"
+OUR_REPOS = ("logos-sdk-common", "logos-sdk-nim", "logos-core-nim", "logosd-nim")
+_REPO = r"/(?:" + "|".join(OUR_REPOS) + r")"
+ADDRESS = re.compile(r"(?<![\w.-])" + OWNER + _REPO + r"(?![\w-])", re.IGNORECASE)
+CANONICAL_NIMBLE = re.compile(r"^https://github\.com/" + OWNER + _REPO + r"$")
+CANONICAL_FLAKE = re.compile(r"^github:" + OWNER + _REPO + r"$")
 SDK_NIMBLE = os.path.join("sdk", "logos_sdk.nimble")
 CORE_NIMBLE = "logos_core.nimble"
 DAEMON_NIMBLE = os.path.join("daemon", "logos_daemon.nimble")
@@ -200,7 +210,7 @@ def satisfies(version, constraint):
 
 def is_ours(name):
     low = name.lower()
-    if low.startswith("file://") or ADDRESS.search(low):
+    if low.startswith("file://") or ADDRESS.search(low) or OLD_ADDRESS.search(low):
         return True
     return low.split("#", 1)[0].split("@", 1)[0] in OUR_NAMES
 
@@ -683,6 +693,13 @@ def check(root, system_nim_pending=SYSTEM_NIM_PENDING, unguarded=None, package=N
             continue
         scanned += 1
         for n, line in enumerate(lines, 1):
+            if OLD_ADDRESS.search(line):
+                message = (
+                    "an address under the account our repositories had before the move, or a local"
+                    " path through a home directory of its name (G434): no tracked file names one"
+                )
+                findings.append((rel, n, "address", message))
+                continue
             if not ADDRESS.search(line):
                 continue
             spellings = []
@@ -692,17 +709,10 @@ def check(root, system_nim_pending=SYSTEM_NIM_PENDING, unguarded=None, package=N
             elif rel == "flake.nix" and re.search(r'\burl\s*=\s*"', line):
                 urls = re.findall(r'\burl\s*=\s*"([^"]*)"', line)
                 spellings = [(x, CANONICAL_FLAKE) for x in urls if ADDRESS.search(x)]
-            if spellings:
-                for spelling, canonical in spellings:
-                    if not canonical.match(spelling):
-                        message = f"not the one spelling of the address: {spelling!r}"
-                        findings.append((rel, n, "address-form", message))
-                continue
-            message = (
-                "an address of one of our repositories outside the places G434 allows (or a local"
-                " path through a home directory of the account's name: no tracked file names one)"
-            )
-            findings.append((rel, n, "address", message))
+            for spelling, canonical in spellings:
+                if not canonical.match(spelling):
+                    message = f"not the one spelling of the address: {spelling!r}"
+                    findings.append((rel, n, "address-form", message))
     return findings, (len(nimbles), installed, scanned)
 
 
@@ -750,6 +760,7 @@ LOCK_PACKAGES = {
 }
 GOOD_LOCK = json.dumps({"version": 2, "packages": LOCK_PACKAGES})
 URL = "https://github.com/" + OWNER + "/logos-sdk-nim"
+OLD_URL = "https://github.com/" + OLD_OWNER + "/logos-sdk-nim"
 CLEAN_TREE = {
     "logos_core.nimble": GOOD_CORE,
     "nimble.lock": GOOD_LOCK,
@@ -779,9 +790,13 @@ CLEAN_TREE = {
         "Invoke-Native 'nimble -v' { nimble -v }\n"
         "Invoke-Native 'nimble setup -l' { nimble --useSystemNim -y setup -l }\n"
     ),
-    "docs/DECISIONS.md": "**Decision:** `" + OWNER + "/logos-core-nim`, transferred later.\n",
+    "docs/DECISIONS.md": "**Decision:** `" + OLD_OWNER + "/logos-core-nim`, transferred later.\n",
+    # Our addresses in the organisation stand anywhere since the move.
+    "docs/ours.md": "See " + URL + " and git@github.com:" + OWNER + "/logos-core-nim.git.\n",
     "flake.nix": (
         '{ inputs.sdk.url = "github:' + OWNER + '/logos-sdk-nim";\n'
+        '  inputs.lips.url = "git+https://github.com/' + OWNER + '/logos-lips?ref=draft&rev=6cac8335";\n'
+        '  description = "' + URL + '";\n'
         '  tool = pkgs.stdenv.mkDerivation { pname = "tool"; version = "1.2"; };\n'
         '  other = nimDerivation {\n    pname = "other";\n'
         '    version = "3.0"; # lint-packaging: not ours\n  };\n'
@@ -810,11 +825,14 @@ PLANTS = [
     ("lock-complete", "nimble.lock", GOOD_LOCK.replace("38d45a837f3a9d51e5851615322bf48c90f7ac69", "38d45a83")),
     ("nimble-guard", "sdk/logos_sdk.nimble", GOOD_SDK.replace("when (NimbleMajor", "when (NimbleMinor")),
     ("nimble-guard", "logos_core.nimble", GOOD_CORE.replace(GUARD_TEXT, "")),
-    ("address", "README.md", "See " + URL + ".\n"),
-    ("address", "docs/x.md", "git@github.com:" + OWNER + "/logos-core-nim.git\n"),
-    ("address", "flake.nix", '{ description = "' + URL + '"; }\n'),
-    ("address", "docs/y.md", "It moves to " + OWNER + "/logos-sdk-nim later.\n"),
-    ("address-form", "flake.nix", '{ inputs.sdk.url = "git+https://github.com/' + OWNER + '/x"; }\n'),
+    ("address", "README.md", "See " + OLD_URL + ".\n"),
+    ("address", "docs/x.md", "git@github.com:" + OLD_OWNER + "/logos-core-nim.git\n"),
+    ("address", "flake.nix", '{ description = "' + OLD_URL + '"; }\n'),
+    ("address", "docs/y.md", "It moved from " + OLD_OWNER + "/logos-sdk-nim.\n"),
+    ("address", "docs/z.md", "Built in /home/" + OLD_OWNER + "/repos.\n"),
+    ("address", "flake.nix", '{ inputs.sdk.url = "github:' + OLD_OWNER + '/logos-sdk-nim"; }\n'),
+    ("address", "tools/x/x.nimble", 'requires "' + OLD_URL + ' >= 0.1.0"\n'),
+    ("address-form", "flake.nix", '{ inputs.sdk.url = "git+https://github.com/' + OWNER + '/logos-sdk-nim"; }\n'),
     ("address-form", "flake.nix", '{ inputs.sdk.url = "github:' + OWNER + '/Logos-SDK-nim"; }\n'),
     ("address-form", "tools/x/x.nimble", 'requires "' + URL + '.git >= 0.1.0"\n'),
     ("nim-windows", "tools/ci/windows.ps1", "$NimVersion = '2.2.12'\n"),
@@ -981,6 +999,21 @@ def self_test():
         plant_tree(croot, {"logos_core.nimble": GOOD_CORE + 'requires "logos_sdk >= 0.1.0"\n'})
         if "own-requirement" not in {f[2] for f in check(croot, system_nim_pending=False, package="core")[0]}:
             failures.append("lifted core allowed bare own-requirement")
+        # Our package by its organisation URL is ours (G434 as amended): a `#commit` form is refused.
+        # Its range against the lock was checked before as well, as a third party's; this case keeps it.
+        plant_tree(croot, {"logos_core.nimble": GOOD_CORE + f'requires "{URL}#abc123"\n'})
+        if "own-requirement" not in {f[2] for f in check(croot, system_nim_pending=False, package="core")[0]}:
+            failures.append("lifted core allowed a #commit requirement of ours")
+        plant_tree(
+            croot,
+            {
+                "logos_core.nimble": GOOD_CORE
+                + 'requires "https://github.com/iftech/nim-boringssl == 0.0.16"\n'
+                + f'requires "{URL} >= 0.2.0 & < 0.3.0"\n'
+            },
+        )
+        if "lock-in-range" not in {f[2] for f in check(croot, system_nim_pending=False, package="core")[0]}:
+            failures.append("lifted core's requirement of ours outside the lock's version was not reported")
     # Cross-repository O2 lock guard (--base-lock, end-list item 10)
     with tempfile.TemporaryDirectory() as droot:
         rev_a = "a" * 40
