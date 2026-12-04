@@ -16,4 +16,5 @@ android,ios test_nfc run
 android,ios test_ptrset run
 android,ios test_rc_schema run
 android,ios test_rmap run
+android,ios test_static_table run
 android,ios test_values run
