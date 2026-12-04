@@ -6,7 +6,7 @@
 
 [IMPL; stepW2-X-plan §6; DECISIONS G434, G436, G457, I128] The base is a lifted repository's
 checkout (`logos-sdk-nim`, `logos-core-nim`): its root nimble file names the package, and its
-address is `https://github.com/<account>/<checkout's name>` unless `--address` says otherwise.
+address is `https://github.com/<organisation>/<checkout's name>` unless `--address` says otherwise.
 Its dependents are the checkouts beside it (or in `--workspace`) whose root nimble file requires
 that address. A dependent is relocked by the bump of the highest of our packages it requires: the
 daemon requires the SDK and core, and core the SDK, so `bump.py logos-sdk-nim` relocks core (and
@@ -104,9 +104,14 @@ def requires_from_text(text):
 
 
 def ours_from_text(text):
-    """{address: requirement} of every one of our repositories `text` requires."""
+    """{address: requirement} of every one of our repositories `text` requires (lint-packaging's
+    OUR_REPOS; another repository of the organisation is a third party's)."""
     prefix = f"https://github.com/{packaging.OWNER}/"
-    return {r.split()[0]: r for r in requires_from_text(text) if r.startswith(prefix)}
+    return {
+        r.split()[0]: r
+        for r in requires_from_text(text)
+        if r.startswith(prefix) and r.split()[0][len(prefix) :] in packaging.OUR_REPOS
+    }
 
 
 def pkg_name_of_dir(dirname):

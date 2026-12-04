@@ -25,7 +25,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
-OWNER = "dlipi" + "car"  # lint-packaging's account, assembled as its own is
+OWNER = "logos-co"  # lint-packaging's organisation (G434 as amended)
 COMMON_URL = f"https://github.com/{OWNER}/logos-sdk-common"
 SDK_URL = f"https://github.com/{OWNER}/logos-sdk-nim"
 CORE_URL = f"https://github.com/{OWNER}/logos-core-nim"
