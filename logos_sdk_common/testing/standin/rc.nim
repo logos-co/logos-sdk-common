@@ -19,6 +19,12 @@
 ## - `release` of the module's own binding is ignored; `connect_remote` is
 ##   refused.
 ## - [row 13] Once its stop is committed, a request answers NOT_READY.
+## - [ROUTE-LEASE R10] With `Script.routeValidityMs`, `establish_route` and
+##   `renew_route` give a route an `expires_at` that far past the stage clock,
+##   and a handle keeps the one its route had when it was made. A renewal of
+##   a route that has ended is refused: NOT_AUTHORISED once it is revoked, as
+##   an expired route is, NOT_READY once closed or failed (RUNTIME l.3094,
+##   l.3342-3344; core `engine.renew`).
 
 {.push raises: [], gcsafe.}
 
@@ -52,7 +58,8 @@ proc isRcEvent(name: string): bool =
 
 proc recordOf(r: int): LogosNSRuntimeControlRouteRecord =
   ## Under the lock: [SPEC RUNTIME §9.3] as `routes.record` makes it for a
-  ## direct route: no `invocation`, no `expires_at`.
+  ## direct route: no `invocation`; `expires_at` only with the script's
+  ## validity (ROUTE-LEASE R10).
   let x = addr stage.routes[r]
   let p = addr stage.providers[x.provider]
   let c = addr stage.consumers[x.consumer]
@@ -67,6 +74,11 @@ proc recordOf(r: int): LogosNSRuntimeControlRouteRecord =
     module: $p.module,
     instance: Opt.some($p.id),
     expected_contract: Opt.some(SchemaCommitment(schema_root: @(p.root))),
+    expires_at:
+      if x.expiresAt > 0:
+        Opt.some(uint64(x.expiresAt))
+      else:
+        Opt.none(uint64),
     state: LogosNSRuntimeControlRouteState(
       kind:
         case x.kind
@@ -150,6 +162,8 @@ proc establish(
       return err(failure(ecNotReady, "no provider of the contract is ready"))
     for i in 0 ..< n:
       let r = newRoute(c, matches[i mod matches.len], sc.establishState)
+      if sc.routeValidityMs > 0:
+        stage.routes[r].expiresAt = stage.clockMs + sc.routeValidityMs
       var rec = recordOf(r)
       rec.access = req.access
       resp.routes.add(rec)
@@ -218,6 +232,15 @@ proc serve(
       let r = routeOf(c, req.route)
       if r < 0:
         return err(failure(ecNotAuthorised, "not authorised"))
+      let x = addr stage.routes[r]
+      if x.endCode == CErrorCode(ord(ecNotAuthorised)):
+        # [ROUTE-LEASE R10; SPEC RUNTIME l.3094, l.3343] An expired or revoked
+        # route is not renewed, by its cause (§7.5).
+        return err(failure(ecNotAuthorised, "the route is " & $x.kind))
+      if x.endCode != CErrorCode(0) or x.kind != rkReady:
+        return err(failure(ecNotReady, "the route is " & $x.kind))
+      if stage.script.routeValidityMs > 0:
+        x.expiresAt = stage.clockMs + stage.script.routeValidityMs
       rec = recordOf(r)
     encoded(LogosNSRuntimeControlRenewRouteResponse(route: rec))
   else: # close_route
@@ -386,6 +409,7 @@ proc rcMaterializeOp(
     hr.provider = x.provider
     hr.schema = copyBuf(bytes)
     hr.root = root
+    hr.endsAt = x.expiresAt
   outRoute.vtable = addr routeVtable
   outRoute.state = addr stage.handles[h]
   LogosResult()

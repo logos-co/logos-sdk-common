@@ -35,6 +35,8 @@ const
   RuntimeEventQueueBytes* = 16 * 1024 * 1024 ## [G176] `eventQueueBytes`'s default
   RuntimeRcQueue* = 256 ## [G178] `EngineLimits.rcQueue`'s default
   WithinFallbackMs* = 100 ## [plan §6] `endWithin`: a report no operation took
+  StageEpochMs* = 1_767_225_600_000'i64
+    ## [ROUTE-LEASE R10] the stage clock's start: 2026-01-01T00:00:00Z, Unix ms
   WindowBoundMs* = 2000 ## [plan §6] a forced window's wait for its callback to begin
 
 type
@@ -125,6 +127,7 @@ type
     consumer*, provider*: int
     kind*: RouteKind
     endCode*: CErrorCode ## 0 while ready
+    expiresAt*: int64 ## [ROUTE-LEASE R10] its `expires_at`, Unix ms; 0: none
 
   HandleRec* = object ## one materialized handle of a route
     used*, released*: bool
@@ -132,6 +135,9 @@ type
     schema*: Buf ## materialize's construction input
     root*: ContractRoot
     endCode*: CErrorCode ## 0 while live: the first terminal code
+    endsAt*: int64
+      ## [ROUTE-LEASE R10; RUNTIME l.3338] its route's `expires_at` when it was
+      ## made, which a later renewal does not move: its session's end; 0: none
     endState*: EndState
     endHandler*: LogosRouteEndHandler
     endUser*: pointer
@@ -240,6 +246,9 @@ type
     endAt*: EndPoint ## the next route operation this applies to takes it
     endReason*: CErrorCode
     subscribeWindow*: bool ## [l.1398] a delivery begins before `subscribe` returns
+    routeValidityMs*: int64
+      ## [ROUTE-LEASE R10] nonzero: `establish_route` and `renew_route` give the
+      ## route an `expires_at` this far past the stage clock
     windowData*: Buf ## that delivery's payload
 
   Stage* = object
@@ -265,6 +274,8 @@ type
     entryDeferred*: bool ## through the deferred `submit`, else `_MODULE_dispatch`
     caseDeadline*: MonoTime
     workers*: int ## workers running a job now
+    clockMs*: int64
+      ## [ROUTE-LEASE R10] the stage's wall clock, Unix ms: only the test moves it
 
 var
   stageLock*: Lock
@@ -554,6 +565,7 @@ proc open*(order: Order, limits: Limits, caseMs: int) =
   stage.order = order
   stage.limits = limits
   stage.script.establishRoutes = -1
+  stage.clockMs = StageEpochMs
   stage.caseDeadline = getMonoTime() + initDuration(milliseconds = caseMs)
   for i in 0 ..< stage.slotCall.len:
     stage.slotCall[i] = -1

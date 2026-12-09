@@ -29,6 +29,10 @@
 ##   `kitruntime` refuses): `connect_remote`, every Runtime Control method
 ##   outside row 8, remote and transported routes. A provider's own Runtime
 ##   Control binding is `kitruntime`'s refusing one.
+## - **Route expiry, on request** (`Script.routeValidityMs`; docs/ROUTE-LEASE.md
+##   R10): routes get an `expires_at`, end at it, refuse a late renewal, and a
+##   handle keeps the end it was made with. The clock is the stage's, which
+##   only the test moves (`setClock`, `advanceClock`).
 ## - This is test support, with no shipped path: calls and events between the
 ##   two libraries pass through the stand-in only as they pass through the
 ##   Runtime's direct mode.
@@ -51,7 +55,7 @@ import ./standin/[calls, contracts, core, decide, ends, events, rc, witness]
 export bypath, results
 export
   core.Order, core.Limits, core.runtimeLimits, core.EndPoint, core.RouteKind,
-  core.Script, core.Stage, core.toName
+  core.Script, core.Stage, core.toName, core.StageEpochMs
 
 type
   ProviderId* = distinct int
@@ -137,6 +141,26 @@ proc subscribeWindow*(s: ptr Stage, payload: openArray[byte]) =
   locked:
     stage.script.subscribeWindow = true
     stage.script.windowData = copyBuf(payload)
+
+proc clock*(s: ptr Stage): int64 =
+  ## [ROUTE-LEASE R10] The stage's wall clock, Unix ms (`StageEpochMs` at the
+  ## start).
+  locked:
+    result = stage.clockMs
+
+proc setClock*(s: ptr Stage, ms: int64) =
+  ## [ROUTE-LEASE R10] The stage clock moves to `ms`, never back, and what it
+  ## reaches ends now: a route at its `expires_at`, a handle at the end it was
+  ## made with (`expireDueLocked`).
+  locked:
+    if ms < stage.clockMs:
+      fault("the stage clock does not go back")
+    stage.clockMs = ms
+    expireDueLocked()
+
+proc advanceClock*(s: ptr Stage, ms: int64) =
+  ## [ROUTE-LEASE R10] `setClock` to `ms` past the clock.
+  s.setClock(s.clock + ms)
 
 template withStage*(body: untyped) =
   ## `body` under the stage's lock: for a change to the script mid-case.
@@ -438,6 +462,33 @@ proc routeIds*(s: ptr Stage, c: ConsumerId): seq[string] =
     for r in 0 ..< stage.nRoutes:
       if stage.routes[r].consumer == int(c):
         result.add($stage.routes[r].id)
+
+proc routeIndex(route: string): int =
+  ## Under the lock: route `route`'s record, or -1.
+  let n = toName(route)
+  for r in 0 ..< stage.nRoutes:
+    if stage.routes[r].id == n:
+      return r
+  -1
+
+proc routeKind*(s: ptr Stage, route: string): RouteKind =
+  ## [ROUTE-LEASE R10] Route `route`'s state now.
+  locked:
+    let r = routeIndex(route)
+    if r < 0:
+      fault("no route " & route)
+    result = stage.routes[r].kind
+
+proc handleEnds*(s: ptr Stage, route: string): seq[ErrorCode] =
+  ## [ROUTE-LEASE R10] The end of each handle made from route `route`, in the
+  ## order they were made: `ecOk` for one that has not ended.
+  locked:
+    let r = routeIndex(route)
+    if r < 0:
+      fault("no route " & route)
+    for h in 0 ..< stage.nHandles:
+      if stage.handles[h].route == r:
+        result.add(ErrorCode(stage.handles[h].endCode))
 
 proc endRoute*(s: ptr Stage, route: string, reason: ErrorCode) =
   ## [plan §5] Route `route` ends now with `reason` (NOT_AUTHORISED, NOT_READY

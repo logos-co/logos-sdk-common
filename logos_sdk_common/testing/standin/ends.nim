@@ -8,6 +8,9 @@
 ##   results; a closed or failed one lets them complete, except that the
 ##   CANCELLED its own cancellation caused becomes TRANSPORT_ERROR (RUNTIME
 ##   l.1271, `invoke.endedByRoute`).
+## - [ROUTE-LEASE R10] With `Script.routeValidityMs`, the stage clock ends a
+##   route at its `expires_at` and a handle at the end it was made with
+##   (`expireDueLocked`).
 ## - The `observe_end` report goes to the registration installed when the end
 ##   happens, scheduled by the stage's `Order`:
 ##   - `runtime` and `inline`: a lifecycle worker, in decision order;
@@ -82,6 +85,23 @@ proc endRouteLocked*(route: int, code: CErrorCode) =
   for h in 0 ..< stage.nHandles:
     if stage.handles[h].route == route:
       endHandleLocked(h, code)
+
+proc expireDueLocked*() =
+  ## Under the lock: [ROUTE-LEASE R10] what the stage clock has reached ends,
+  ## as the Runtime's expiry does. A route at its `expires_at` is `revoked`
+  ## with NOT_AUTHORISED, and each of its handles with it (RUNTIME l.2966,
+  ## l.1261; core `engine.expireRoutes`). A handle at its own end, which a
+  ## renewal of its route did not move (l.3337-3338), ends NOT_AUTHORISED while
+  ## the route stays ready, as a session does (core `engine.sessionExpired`).
+  let now = stage.clockMs
+  for r in 0 ..< stage.nRoutes:
+    let x = addr stage.routes[r]
+    if x.endCode == CErrorCode(0) and x.expiresAt > 0 and now >= x.expiresAt:
+      endRouteLocked(r, CErrorCode(ord(ecNotAuthorised)))
+  for h in 0 ..< stage.nHandles:
+    let x = addr stage.handles[h]
+    if x.endCode == CErrorCode(0) and x.endsAt > 0 and now >= x.endsAt:
+      endHandleLocked(h, CErrorCode(ord(ecNotAuthorised)))
 
 proc admittedRunning(h: int): bool =
   ## Under the lock: a completion or handler of `h` decided or begun.
