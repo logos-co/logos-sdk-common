@@ -1,0 +1,144 @@
+# Route leases: the rules for every SDK
+
+A route lease keeps one route usable for as long as a consumer needs it, across the end of its authority. These are
+the rules for the lease in every Logos SDK (`logos-sdk-nim`, `logos-sdk-rust`, `logos-sdk-cpp`), written once so the
+three do not drift. Each SDK names its own types and records its own choices in its own documents; where one differs
+from a rule here, it says so there.
+
+Spec references are to logos-lips `6cac8335` (`spec-module-runtime.md` as RUNTIME, `spec-module-interface.md` as
+INTERFACE). Labels: `[SPEC X l.n]` mandated, `[Gn]` a recorded decision (core's `DECISIONS.md`), `[IMPL]` our
+choice. The reference is logosd's CLI, `logos_daemon/cli/routes.nim` (G348).
+
+| SDK | Lease | Since |
+|---|---|---|
+| C++ | `RouteLease` (`consumer.hpp`) | Basecamp Step 12 |
+| Nim kit | none yet: follows under these rules | |
+| Rust | none yet: follows under these rules | |
+
+## Why
+
+A route's authority has a validity end, and `expires_at` reports it [SPEC RUNTIME l.2893-2894]. At that end the
+Runtime revokes the route with `authority-expired` [SPEC RUNTIME l.2966]: new operations get `NOT_AUTHORISED`
+[SPEC RUNTIME l.1261], and the route cannot be renewed any more [SPEC RUNTIME l.3094, l.3342-3344]. A consumer
+that only holds a handle fails after one validity, then opens a new route and retries whatever failed. A retry
+after `TRANSPORT_ERROR` can run a call twice. The lease renews before the end, re-opens after one, and retries only
+what the spec says never reached the provider.
+
+## R1. What a lease holds
+
+- The request that opened the route: contract root, schema response, access, provider selector. Cardinality is
+  `single`: a lease is one route [IMPL].
+- The route identifier, its `expires_at` (whole milliseconds since 1970-01-01T00:00:00Z, wall clock
+  [SPEC RUNTIME l.2940]) and its **validity**: `expires_at` minus the wall clock when the lease learned it (at the
+  open, the re-open or the renewal).
+- The current handle, and the handles it replaced that are not released yet (R5).
+- A wall clock, given as a parameter (R3).
+
+## R2. Renewal ahead of expiry
+
+- **Due** when `expires_at` is present and less than `max(validity / 10, 5 s)` is left, or less than the
+  caller's deadline is left [G348]. A validity of zero or less is always due.
+- **No `expires_at`:** never due. The route's authority has no validity end [SPEC RUNTIME l.2893].
+- **Lazily:** checked at each use of the lease, and by an explicit `renew_if_due` (R6). Nothing renews from a
+  timer alone (R3).
+- **How:** `renew_route` with a fresh request key [G339, G348; SPEC RUNTIME l.3072], then a new handle from the
+  route (materialize). Renewal does not extend the session an existing handle is bound to: "That session remains
+  subject to its previous decision and expiry" [SPEC RUNTIME l.3337-3338]. So the renewed authority is used only
+  through the new handle, and the old one keeps its old end.
+- **One at a time.** A second caller that needs the renewal waits for the running one rather than take a handle
+  that may end first [G348]. In the asynchronous form (R8) it is not blocked.
+- **A failed renewal** keeps the current handle, unless the route has ended (R4) [G348].
+
+## R3. Time
+
+- `expires_at` is wall clock [SPEC RUNTIME l.2940]. The Runtime ends the route at that time or at its own
+  monotonic deadline, whichever comes first (core `engine.nim` `expired`), and clocks are not synchronized
+  [SPEC RUNTIME l.2943-2945].
+- Compare with the wall clock **at each use**. Never schedule renewal from a monotonic timer alone: it stops while
+  the machine sleeps, and the route's validity does not.
+- The clock is a parameter of the lease, so a test moves it and never sleeps. It is the same clock as the
+  stand-in's (R10).
+
+## R4. Re-open after the route ended
+
+- The lease knows the route ended when its current handle's end is reported, or when a renewal is refused with
+  `NOT_AUTHORISED`: an expired or revoked route cannot be renewed [SPEC RUNTIME l.3094, l.3342-3344].
+- Then the next use **opens a new route** from the request it holds, as G348's `acquire` does ("established if there
+  is none"): at most one open per use, and the route identifier changes.
+- With a **fresh request key.** The first key would replay the ended route's retained result
+  [SPEC RUNTIME l.3074-3082], and replay never revives a route.
+- A refused open is the use's failure (`NOT_AUTHORISED` when authority is denied, `NOT_READY` when no provider is
+  ready [SPEC RUNTIME l.3061-3063]). The next use tries again.
+- A route the consumer closed itself, or a lease that was closed, is never re-opened.
+
+## R5. Old handles
+
+- A replaced handle stays valid for whoever still holds it, until its own end [SPEC RUNTIME l.3338].
+- The lease releases it once its end was reported and no prepared call is open on it, or when the lease is closed.
+  Past a few replaced handles that have not ended (each SDK says how many), it releases the oldest one without an
+  open call. A release never cancels a call in flight [IMPL].
+- A call on a handle the lease already released is refused before dispatch with `NOT_READY`, which R7 retries.
+
+## R6. Subscriptions across a replacement
+
+- A subscription lives on the handle it was made on, and that handle's session ends at its old expiry whatever the
+  renewal did [SPEC RUNTIME l.3337-3338; INTERFACE l.3367].
+- **The replacement hook.** The lease calls it once for every new handle, after a renewal or a re-open, with the old
+  handle and the new one. In it the consumer subscribes on the new handle, then ends the old subscription. Hooks
+  run one at a time, in the order of the replacements, and never under the lease's own lock [G348: no callback
+  takes a handle lock]. A use of the lease from inside the hook gets the new handle and renews nothing.
+- **`renew_if_due`.** A consumer that only listens never makes a call, so a lazy renewal never runs for it. It calls
+  `renew_if_due` from its loop or a timer, at least once per `max(validity / 10, 5 s)`; R3 still compares with the
+  wall clock when it runs. The handle's end report is the last resort: the next use re-opens (R4).
+- **What the consumer may see.** A duplicate, when both subscriptions deliver during the overlap. A gap, when the old
+  session ended before the new subscription was made. Nothing is replayed [SPEC RUNTIME l.3339]. A consumer that
+  needs exactness reads the state again after it resubscribes.
+
+## R7. Retry: `retry_is_safe`
+
+- **Safe only for `NOT_AUTHORISED` and `NOT_READY`.** Provider code may complete only with `OK`,
+  `METHOD_NOT_FOUND`, `INVALID_PARAMS`, `MODULE` or (for its own known cancellation) `CANCELLED`, and any other
+  status from it is turned into `MODULE` [SPEC INTERFACE l.3308-3311]. `NOT_AUTHORISED` and `NOT_READY` come from
+  "the boundary deciding whether to admit a new operation" [SPEC RUNTIME l.1261-1262, l.1269]: the call was not
+  admitted, so it never reached the provider. The same codes from a failed preparation are safe by the same rule
+  [G348].
+- **Never safe:** `TRANSPORT_ERROR` ("does not prove that the provider did not execute the call"
+  [SPEC RUNTIME l.1271-1272]), `TIMEOUT`, `CANCELLED`, `MODULE`, and every contract error.
+- **One retry,** on a handle obtained after a renewal or a re-open, never on the handle that refused [G348]. If no new
+  handle can be had, the first failure stands.
+- **Idempotency values.** Where the contract has its own, such as a spend's request id, the retry reuses it: build
+  the request once, outside the retried call. Then even a wrong retry cannot act twice.
+
+## R8. The asynchronous (confined) form
+
+- Where a blocking Runtime Control call is refused (a confined module's own thread), renewal and re-open run as
+  prepared Runtime Control calls, and the new handle is made on the module's thread when the answer arrives. Until
+  then calls use the current handle.
+- **A deadline is never straddled.** A call admitted on the old handle that outlives the old session completes with
+  `TRANSPORT_ERROR` and is never retried [SPEC RUNTIME l.1271-1272]. So the plain form never hands out a handle with
+  less than the caller's deadline left: while the renewal runs it refuses with `NOT_READY` (retry-safe, nothing
+  dispatched). The asynchronous form calls back with a handle once one has the deadline left, or with the renewal's
+  or re-open's failure.
+- Replacement hooks (R6) run on the module's thread too.
+
+## R9. Typed clients keep the lease
+
+A generated typed client built from a lease asks the lease for the handle at each call and applies R7. A client
+built from one handle per call is correct too, but a cached one keeps an old handle until it fails.
+
+## R10. Testing against the stand-in
+
+`logos_sdk_common/testing/standin` expires routes as the Runtime does when a test asks
+(`Script.routeValidityMs`, `setClock` and `advanceClock`; `routeKind` and `handleEnds` read what ended):
+
+- `establish_route` and `renew_route` return `expires_at` (the stage clock plus the validity);
+- the route ends at that time: `revoked`, `NOT_AUTHORISED` on its handles, its subscriptions ended;
+- a renewal after it is refused with `NOT_AUTHORISED`;
+- a handle keeps the end it was made with after a renewal of its route [SPEC RUNTIME l.3338], as a session does in
+  core (`engine.nim` `sessionExpired`): at that end it reports `NOT_AUTHORISED` while the route stays `ready`;
+- the clock is the stage's, Unix milliseconds, moved by the test; an SDK's lease test gives its lease the same
+  time.
+
+A lease test against a stand-in that only returned `expires_at` would pass where the Runtime fails.
+`lcn-conform consumer --lease` runs the lease cases on a consumer that implements the `watch` probe's lease
+operations.

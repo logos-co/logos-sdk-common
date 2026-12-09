@@ -15,6 +15,11 @@ Language-neutral Logos Core Layer 1 library, schema/ABI tooling, binding-descrip
   - `lcn-common static-table [--out:DIR] [--system] --module:NAME [--binding:ID] LIST`: a module's linker list (`.exports` or `.exp` for ld64, `.map` for a version script) as `NAME_static.h` and `NAME_static.c`, the symbol table a host links and registers `direct_static` without `dlsym` (RUNTIME §13.3)
   - `lcn-common lint-callbacks [--self-test] [PATH...]`
 
+## Documents
+
+- [`docs/ROUTE-LEASE.md`](docs/ROUTE-LEASE.md): the route-lease rules every SDK follows (renewal ahead of expiry,
+  subscriptions across a renewal, re-open, retry), and the stand-in's route expiry that tests them.
+
 ## Development
 
 ```bash
