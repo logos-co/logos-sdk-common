@@ -6,7 +6,8 @@
 ##   (JSON and CBOR) with exact `ErrorCode` and `logos.invalid_params_detail` bytes
 ## - `check`: run by-path §6.2 conformance rows against a compiled module library
 ## - `consumer`: run by-path consumer conformance checks via SDK-2a `standin`
-##   across end-report orders and G339 delivery bound
+##   across end-report orders and G339 delivery bound, and with `--lease` the
+##   route-lease cases (docs/ROUTE-LEASE.md R10)
 ## - `coload`: load two module libraries in both orders in one process (Fable P5)
 
 import std/[os, parseopt, strutils]
@@ -26,7 +27,7 @@ Usage:
                     [--deadline-ms:MS]
   lcn-conform consumer CONSUMER_LIB --module:NAME --provider:PROVIDER_LIB
                        --provider-module:NAME [--orders:all|runtime]
-                       [--delivery-bound]
+                       [--delivery-bound] [--lease]
   lcn-conform coload LIB_A --module-a:NAME LIB_B --module-b:NAME [--preload:LIB]
 """
 
@@ -89,6 +90,7 @@ proc main(): int =
     provMod = ""
     ordersSpec = "all"
     deliveryBound = false
+    lease = false
     modA = ""
     modB = ""
     preload = ""
@@ -133,6 +135,8 @@ proc main(): int =
         ordersSpec = val
       of "delivery-bound":
         deliveryBound = true
+      of "lease":
+        lease = true
       of "module-a":
         modA = val
       of "module-b":
@@ -197,7 +201,7 @@ proc main(): int =
         else:
           {Order.low .. Order.high}
       let rows = runConsumerSuite(
-        args[0], moduleName, provLib, provMod, orders, deliveryBound, deadlineMs
+        args[0], moduleName, provLib, provMod, orders, deliveryBound, deadlineMs, lease
       )
       var failed = 0
       for r in rows:
