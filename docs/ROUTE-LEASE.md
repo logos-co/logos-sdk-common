@@ -77,7 +77,8 @@ what the spec says never reached the provider.
   [SPEC RUNTIME l.3074-3082], and replay never revives a route.
 - A refused open is the use's failure (`NOT_AUTHORISED` when authority is denied, `NOT_READY` when no provider is
   ready [SPEC RUNTIME l.3061-3063]). The next use tries again.
-- A route the consumer closed itself, or a lease that was closed, is never re-opened.
+- A route the consumer closed itself, or a lease that was closed, is never re-opened. A route set's close closes its
+  leases, and a use that waits for one of their renewals returns.
 
 ## R5. Old handles
 
@@ -127,6 +128,8 @@ what the spec says never reached the provider.
   less than the caller's deadline left: while the renewal runs it refuses with `NOT_READY` (retry-safe, nothing
   dispatched). The asynchronous form calls back with a handle once one has the deadline left, or with the renewal's
   or re-open's failure.
+- One lease may be used both from the module's thread and from another. A callback that waits for a renewal or open
+  that blocks on the other thread is answered when it ends, on the module's thread.
 - Replacement hooks (R6) run on the module's thread too.
 
 ## R9. Typed clients keep the lease
