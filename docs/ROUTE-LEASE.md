@@ -46,7 +46,9 @@ what the spec says never reached the provider.
   subject to its previous decision and expiry" [SPEC RUNTIME l.3337-3338]. So the renewed authority is used only
   through the new handle, and the old one keeps its old end.
 - **One at a time.** A second caller that needs the renewal waits for the running one rather than take a handle
-  that may end first [G348]. In the asynchronous form (R8) it is not blocked.
+  that may end first [G348]. Then it gets what the caller that ran it gets: the new handle, whatever it has left,
+  since no better handle exists; after a failed renewal, the current handle while it has the caller's deadline left,
+  else the failure [IMPL]. In the asynchronous form (R8) it is not blocked.
 - **A failed renewal** keeps the current handle, unless the route has ended (R4) [G348].
 
 ## R3. Time
@@ -128,6 +130,13 @@ what the spec says never reached the provider.
   less than the caller's deadline left: while the renewal runs it refuses with `NOT_READY` (retry-safe, nothing
   dispatched). The asynchronous form calls back with a handle once one has the deadline left, or with the renewal's
   or re-open's failure.
+- **A deadline longer than the route's validity can never be met.** Every use with it is due (R2). The plain form
+  then refuses it every time, and the asynchronous form answers `NOT_READY` after each renewal; the blocking form
+  renews at each such use. Keep a call's deadline below the validity.
+- **A call without a deadline has no protection.** The lease then asks only that some time is left on the handle,
+  and a call that outlives the handle's session ends with `TRANSPORT_ERROR`. On a confined thread, give a deadline.
+- **The first use opens in the background.** With no route yet, the plain form answers `NOT_READY` and the open runs
+  meanwhile. Start with the asynchronous form on a confined thread.
 - One lease may be used both from the module's thread and from another. A callback that waits for a renewal or open
   that blocks on the other thread is answered when it ends, on the module's thread.
 - Replacement hooks (R6) run on the module's thread too.
