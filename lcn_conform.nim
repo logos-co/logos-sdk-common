@@ -27,7 +27,7 @@ Usage:
                     [--deadline-ms:MS]
   lcn-conform consumer CONSUMER_LIB --module:NAME --provider:PROVIDER_LIB
                        --provider-module:NAME [--orders:all|runtime]
-                       [--delivery-bound] [--lease]
+                       [--delivery-bound] [--lease | --lease-confined]
   lcn-conform coload LIB_A --module-a:NAME LIB_B --module-b:NAME [--preload:LIB]
 """
 
@@ -91,6 +91,7 @@ proc main(): int =
     ordersSpec = "all"
     deliveryBound = false
     lease = false
+    leaseConfined = false
     modA = ""
     modB = ""
     preload = ""
@@ -137,6 +138,9 @@ proc main(): int =
         deliveryBound = true
       of "lease":
         lease = true
+      of "lease-confined":
+        # [docs/ROUTE-LEASE.md R8] a confined consumer: its lease rows only
+        leaseConfined = true
       of "module-a":
         modA = val
       of "module-b":
@@ -201,7 +205,15 @@ proc main(): int =
         else:
           {Order.low .. Order.high}
       let rows = runConsumerSuite(
-        args[0], moduleName, provLib, provMod, orders, deliveryBound, deadlineMs, lease
+        args[0],
+        moduleName,
+        provLib,
+        provMod,
+        orders,
+        deliveryBound,
+        deadlineMs,
+        lease,
+        leaseConfined,
       )
       var failed = 0
       for r in rows:

@@ -173,8 +173,19 @@ keeps an old handle until it fails.
 - a handle keeps the end it was made with after a renewal of its route [SPEC RUNTIME l.3338], as a session does in
   core (`engine.nim` `sessionExpired`): at that end it reports `NOT_AUTHORISED` while the route stays `ready`;
 - the clock is the stage's, Unix milliseconds, moved by the test; an SDK's lease test gives its lease the same
-  time.
+  time;
+- with `Script.authorityUntilMs`, no `expires_at` passes the authority's end, as the Runtime's is its decision's
+  `valid_until` (core `engine.setValidity`): a renewal close to it does not extend, and at it both operations are
+  refused with `NOT_AUTHORISED`;
+- request keys [SPEC RUNTIME l.3074-3082]: a successful result is retained for its key, and the key reused with the
+  same request answers it again without making, renewing or reviving a route; with another request it is
+  `INVALID_PARAMS`. A lease that re-opened with its first key would get the ended route back;
+- `endHandles` ends a route's handles while the route stays `ready`, as a lost invocation path does
+  [SPEC INTERFACE l.1443; RUNTIME l.3335], and `endsReported` says when the consumer has heard.
 
 A lease test against a stand-in that only returned `expires_at` would pass where the Runtime fails.
 `lcn-conform consumer --lease` runs the lease cases on a consumer that implements the `watch` probe's lease
-operations.
+operations: `renew`, `subscription`, `reopen`, `late_renewal` and `retry`; `no_extension` (a renewal that does not
+extend is made once per use, never in a loop); `transport_end` (after a handle's own end the route is renewed, not
+re-opened). `lcn-conform consumer --lease-confined` runs `confined` (R8) on a consumer whose probe runs on its
+confined module thread: the renewal and the re-open in the background, a deadline never straddled.

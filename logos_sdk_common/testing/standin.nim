@@ -32,7 +32,13 @@
 ## - **Route expiry, on request** (`Script.routeValidityMs`; docs/ROUTE-LEASE.md
 ##   R10): routes get an `expires_at`, end at it, refuse a late renewal, and a
 ##   handle keeps the end it was made with. The clock is the stage's, which
-##   only the test moves (`setClock`, `advanceClock`).
+##   only the test moves (`setClock`, `advanceClock`). With
+##   `Script.authorityUntilMs` no `expires_at` passes the authority's end, so
+##   a renewal close to it does not extend.
+## - **Request keys** (RUNTIME l.3074-3082): a reused `request_key` replays its
+##   retained result, and makes no route.
+## - **A handle's own end** (`endHandles`): a route's handles end while the
+##   route stays ready, as a lost invocation path does.
 ## - This is test support, with no shipped path: calls and events between the
 ##   two libraries pass through the stand-in only as they pass through the
 ##   Runtime's direct mode.
@@ -489,6 +495,33 @@ proc handleEnds*(s: ptr Stage, route: string): seq[ErrorCode] =
     for h in 0 ..< stage.nHandles:
       if stage.handles[h].route == r:
         result.add(ErrorCode(stage.handles[h].endCode))
+
+proc endHandles*(s: ptr Stage, route: string, reason: ErrorCode) =
+  ## [ROUTE-LEASE R4] Route `route`'s handles that have not ended end now with
+  ## `reason`, and the route stays as it is: the loss of their invocation path
+  ## (INTERFACE l.1443, l.1456), which alone need not end the route (RUNTIME
+  ## l.3335).
+  locked:
+    let r = routeIndex(route)
+    if r < 0:
+      fault("no route " & route)
+    for h in 0 ..< stage.nHandles:
+      if stage.handles[h].route == r:
+        endHandleLocked(h, CErrorCode(ord(reason)))
+
+proc endsReported*(s: ptr Stage, route: string): bool =
+  ## [ROUTE-LEASE R4] Every end of route `route`'s handles has been reported to
+  ## the consumer, or a release took its report.
+  locked:
+    let r = routeIndex(route)
+    if r < 0:
+      fault("no route " & route)
+    result = true
+    for h in 0 ..< stage.nHandles:
+      let x = addr stage.handles[h]
+      if x.route == r and x.endCode != CErrorCode(0) and
+          x.endState in {esScheduled, esRunning}:
+        result = false
 
 proc endRoute*(s: ptr Stage, route: string, reason: ErrorCode) =
   ## [plan §5] Route `route` ends now with `reason` (NOT_AUTHORISED, NOT_READY

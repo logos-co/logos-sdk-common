@@ -25,6 +25,13 @@
 ##   a route that has ended is refused: NOT_AUTHORISED once it is revoked, as
 ##   an expired route is, NOT_READY once closed or failed (RUNTIME l.3094,
 ##   l.3342-3344; core `engine.renew`).
+## - [ROUTE-LEASE R10] With `Script.authorityUntilMs`, no `expires_at` passes
+##   the authority's end, so a renewal close to it does not extend, and at it
+##   both operations are refused NOT_AUTHORISED.
+## - [SPEC RUNTIME l.3074-3082] Request keys: a successful `establish_route`
+##   or `renew_route` result is retained for its consumer's `request_key`. The
+##   key reused with the same request answers that result again, and makes,
+##   renews or revives nothing; with another request it is INVALID_PARAMS.
 
 {.push raises: [], gcsafe.}
 
@@ -121,6 +128,76 @@ proc encoded[T](x: T): Result[seq[byte], InvocationFailure] =
 proc badRequest(bare: string): InvocationFailure =
   failure(ecInvalidParams, "the " & bare & " request does not decode")
 
+proc bytesOf(b: Buf): seq[byte] =
+  if b.len > 0:
+    result = @(toOpenArray(b.p, 0, b.len - 1))
+
+proc replayLocked(
+    c: int, bare, key: string, params: openArray[byte]
+): Opt[Result[seq[byte], InvocationFailure]] =
+  ## Under the lock: [SPEC RUNTIME l.3074-3082] the retained result of a
+  ## reused `request_key` with the same request, as it was (no route is made,
+  ## renewed or revived); a reused key with another request is an invalid
+  ## request. One key space per consumer for both route operations.
+  let k = toName(key)
+  for i in 0 ..< stage.nKeys:
+    let x = addr stage.keys[i]
+    if x.consumer != c or x.key != k:
+      continue
+    if x.meth == toName(bare) and bytesOf(x.request) == @params:
+      return Opt.some(Result[seq[byte], InvocationFailure].ok(bytesOf(x.response)))
+    return Opt.some(
+      Result[seq[byte], InvocationFailure].err(
+        failure(ecInvalidParams, "the request key was used with another request")
+      )
+    )
+
+proc retainLocked(c: int, bare, key: string, params, response: openArray[byte]) =
+  ## Under the lock: [SPEC RUNTIME l.3075] a successful result, for its key.
+  ## Retained for the stage's life; a failed attempt is not.
+  if stage.nKeys >= MaxKeys:
+    fault("its request-key table is full")
+  stage.keys[stage.nKeys] = KeyRec(
+    consumer: c,
+    key: toName(key),
+    meth: toName(bare),
+    request: copyBuf(params),
+    response: copyBuf(response),
+  )
+  inc stage.nKeys
+
+template keyed(
+    c: int, bare, key: string, params: seq[byte], body: untyped
+): Result[seq[byte], InvocationFailure] =
+  ## `body`, a route operation, unless its key replays (`replayLocked`).
+  var kept: Opt[Result[seq[byte], InvocationFailure]]
+  locked:
+    kept = replayLocked(c, bare, key, params)
+  if kept.isSome:
+    kept.get
+  else:
+    let fresh = body
+    if fresh.isOk:
+      locked:
+        retainLocked(c, bare, key, params, fresh.get)
+    fresh
+
+proc expiryLocked(): Result[int64, InvocationFailure] =
+  ## Under the lock: [ROUTE-LEASE R10] the `expires_at` a route gets now (0:
+  ## none): the script's validity past the clock, never past the authority's
+  ## end (core `engine.setValidity`). At or past that end the decision is not
+  ## used (core `engine.evaluated`, CAP-0260), and the operation is refused
+  ## NOT_AUTHORISED [IMPL].
+  let sc = addr stage.script
+  if sc.authorityUntilMs > 0 and stage.clockMs >= sc.authorityUntilMs:
+    return err(failure(ecNotAuthorised, "the authority's decision has expired"))
+  var at = 0'i64
+  if sc.routeValidityMs > 0:
+    at = stage.clockMs + sc.routeValidityMs
+  if sc.authorityUntilMs > 0 and (at == 0 or at > sc.authorityUntilMs):
+    at = sc.authorityUntilMs
+  ok(at)
+
 proc establish(
     c: int, req: LogosNSRuntimeControlEstablishRouteRequest
 ): Result[seq[byte], InvocationFailure] =
@@ -141,6 +218,7 @@ proc establish(
       return err(
         failure(ErrorCode(sc.establishFail), "establish_route failed as the test set")
       )
+    let expiry = ?expiryLocked()
     var matches: seq[int]
     for p in 0 ..< stage.nProviders:
       let x = addr stage.providers[p]
@@ -162,8 +240,7 @@ proc establish(
       return err(failure(ecNotReady, "no provider of the contract is ready"))
     for i in 0 ..< n:
       let r = newRoute(c, matches[i mod matches.len], sc.establishState)
-      if sc.routeValidityMs > 0:
-        stage.routes[r].expiresAt = stage.clockMs + sc.routeValidityMs
+      stage.routes[r].expiresAt = expiry
       var rec = recordOf(r)
       rec.access = req.access
       resp.routes.add(rec)
@@ -187,6 +264,26 @@ proc establish(
         )
       )
   encoded(resp)
+
+proc renew(
+    c: int, req: LogosNSRuntimeControlRenewRouteRequest
+): Result[seq[byte], InvocationFailure] =
+  var rec: LogosNSRuntimeControlRouteRecord
+  locked:
+    let r = routeOf(c, req.route)
+    if r < 0:
+      return err(failure(ecNotAuthorised, "not authorised"))
+    let x = addr stage.routes[r]
+    if x.endCode == CErrorCode(ord(ecNotAuthorised)):
+      # [ROUTE-LEASE R10; SPEC RUNTIME l.3094, l.3343] An expired or revoked
+      # route is not renewed, by its cause (§7.5).
+      return err(failure(ecNotAuthorised, "the route is " & $x.kind))
+    if x.endCode != CErrorCode(0) or x.kind != rkReady:
+      return err(failure(ecNotReady, "the route is " & $x.kind))
+    # A new decision: its `valid_until`, which need not be later (R10).
+    x.expiresAt = ?expiryLocked()
+    rec = recordOf(r)
+  encoded(LogosNSRuntimeControlRenewRouteResponse(route: rec))
 
 proc serve(
     c: int, bare: string, params: seq[byte]
@@ -223,26 +320,13 @@ proc serve(
   of "establish_route":
     let req = LogosNSRuntimeControlEstablishRouteRequest.decode(params).valueOr:
       return err(badRequest(bare))
-    establish(c, req)
+    keyed(c, bare, req.request_key, params):
+      establish(c, req)
   of "renew_route":
     let req = LogosNSRuntimeControlRenewRouteRequest.decode(params).valueOr:
       return err(badRequest(bare))
-    var rec: LogosNSRuntimeControlRouteRecord
-    locked:
-      let r = routeOf(c, req.route)
-      if r < 0:
-        return err(failure(ecNotAuthorised, "not authorised"))
-      let x = addr stage.routes[r]
-      if x.endCode == CErrorCode(ord(ecNotAuthorised)):
-        # [ROUTE-LEASE R10; SPEC RUNTIME l.3094, l.3343] An expired or revoked
-        # route is not renewed, by its cause (§7.5).
-        return err(failure(ecNotAuthorised, "the route is " & $x.kind))
-      if x.endCode != CErrorCode(0) or x.kind != rkReady:
-        return err(failure(ecNotReady, "the route is " & $x.kind))
-      if stage.script.routeValidityMs > 0:
-        x.expiresAt = stage.clockMs + stage.script.routeValidityMs
-      rec = recordOf(r)
-    encoded(LogosNSRuntimeControlRenewRouteResponse(route: rec))
+    keyed(c, bare, req.request_key, params):
+      renew(c, req)
   else: # close_route
     let req = LogosNSRuntimeControlCloseRouteRequest.decode(params).valueOr:
       return err(badRequest(bare))

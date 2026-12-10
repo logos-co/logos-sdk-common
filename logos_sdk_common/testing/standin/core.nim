@@ -28,6 +28,7 @@ const
   MaxRoutes* = 64
   MaxHandles* = 64
   MaxSubs* = 256
+  MaxKeys* = 256 ## [SPEC RUNTIME l.3074-3082] retained route-operation results
   MaxCalls* = 1024
   MaxBufs* = 8192
   NameBytes* = 160
@@ -120,6 +121,13 @@ type
     lastReport*: Name
     lastReportSome*: bool
     published*: int ## its own publications the stage took
+
+  KeyRec* = object
+    ## [SPEC RUNTIME l.3074-3082] A route operation's retained successful
+    ## result, by its consumer's `request_key`.
+    consumer*: int
+    key*, meth*: Name
+    request*, response*: Buf ## the request's encoding, the result's
 
   RouteRec* = object ## a route `establish_route` made
     used*: bool
@@ -249,6 +257,12 @@ type
     routeValidityMs*: int64
       ## [ROUTE-LEASE R10] nonzero: `establish_route` and `renew_route` give the
       ## route an `expires_at` this far past the stage clock
+    authorityUntilMs*: int64
+      ## [ROUTE-LEASE R10] nonzero: the end of the authority's decisions, Unix
+      ## ms. A route's `expires_at` is its decision's `valid_until` (core
+      ## `engine.setValidity`), so it never passes this, and a renewal close
+      ## to it does not extend; at or past it both operations are refused
+      ## NOT_AUTHORISED
     windowData*: Buf ## that delivery's payload
 
   Stage* = object
@@ -276,6 +290,8 @@ type
     workers*: int ## workers running a job now
     clockMs*: int64
       ## [ROUTE-LEASE R10] the stage's wall clock, Unix ms: only the test moves it
+    keys*: array[MaxKeys, KeyRec]
+    nKeys*: int
 
 var
   stageLock*: Lock
