@@ -189,3 +189,13 @@ operations: `renew`, `subscription`, `reopen`, `late_renewal` and `retry`; `no_e
 extend is made once per use, never in a loop); `transport_end` (after a handle's own end the route is renewed, not
 re-opened). `lcn-conform consumer --lease-confined` runs `confined` (R8) on a consumer whose probe runs on its
 confined module thread: the renewal and the re-open in the background, a deadline never straddled.
+
+## Known follow-ups
+
+From Fable's close of the lease review (2026-12-10). None affects a lease row as they stand:
+
+- No row carries a subscription on a confined module's thread. `subscription` runs off it, and `confined` subscribes
+  to nothing. Add that row when the first confined app subscribes through a lease.
+- The stand-in's replay of a request key returns the retained result whole, `invocation` included. The Runtime's
+  replayed route record leaves `invocation` out, and a consumer gets one through `renew_route` [SPEC RUNTIME
+  l.3080-3081]. This matters only for a row about replay itself.
