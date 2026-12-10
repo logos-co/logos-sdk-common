@@ -79,8 +79,10 @@ what the spec says never reached the provider.
   [SPEC RUNTIME l.3074-3082], and replay never revives a route.
 - A refused open is the use's failure (`NOT_AUTHORISED` when authority is denied, `NOT_READY` when no provider is
   ready [SPEC RUNTIME l.3061-3063]). The next use tries again.
-- A route the consumer closed itself, or a lease that was closed, is never re-opened. A route set's close closes its
-  leases, and a use that waits for one of their renewals returns.
+- A route closed through the lease, or a lease that was closed, is never re-opened. A route set's close closes its
+  leases, and a use that waits for one of their renewals returns. The lease knows only of a close made through it: a
+  `close_route` made otherwise ends the handle with `NOT_READY` [SPEC RUNTIME l.1262], and the next use renews, is
+  refused, and opens a new route as above.
 
 ## R5. Old handles
 
@@ -93,17 +95,27 @@ what the spec says never reached the provider.
 ## R6. Subscriptions across a replacement
 
 - A subscription lives on the handle it was made on, and that handle's session ends at its old expiry whatever the
-  renewal did [SPEC RUNTIME l.3337-3338; INTERFACE l.3367].
+  renewal did [SPEC RUNTIME l.3337-3338; INTERFACE l.1396].
+- **Subscriptions made through the lease.** An SDK's typed client made from a lease subscribes through the lease,
+  and the lease carries each such subscription itself, so a consumer does not write the hook for it. At each
+  replacement, before the hook, it subscribes on the new handle, then ends the subscription on the old one. The
+  consumer holds one subscription object throughout; ending it ends the carrying. Its end callback hears only the
+  subscription's own end: the SDK's (such as its delivery bound), or a resubscription refused with a contract error.
+  A handle's end is carried past [IMPL]. A resubscription refused with `NOT_AUTHORISED`, `NOT_READY` or
+  `TRANSPORT_ERROR` is tried again at the next replacement, and the old subscription delivers until its handle ends.
+  A closed lease ends them without their end callbacks.
 - **The replacement hook.** The lease calls it once for every new handle, after a renewal or a re-open, with the old
-  handle and the new one. In it the consumer subscribes on the new handle, then ends the old subscription. Hooks
+  handle and the new one. In it the consumer moves the subscriptions it made on a handle: it subscribes on the new
+  handle, then ends the old subscription. Hooks
   run one at a time, in the order of the replacements, and never under the lease's own lock [G348: no callback
   takes a handle lock]. A use of the lease from inside the hook gets the new handle and renews nothing.
 - **`renew_if_due`.** A consumer that only listens never makes a call, so a lazy renewal never runs for it. It calls
   `renew_if_due` from its loop or a timer, at least once per `max(validity / 10, 5 s)`; R3 still compares with the
   wall clock when it runs. The handle's end report is the last resort: the next use renews, or re-opens (R4).
 - **What the consumer may see.** A duplicate, when both subscriptions deliver during the overlap. A gap, when the old
-  session ended before the new subscription was made. Nothing is replayed [SPEC RUNTIME l.3339]. A consumer that
-  needs exactness reads the state again after it resubscribes.
+  session ended before the new subscription was made. Nothing is replayed: a subscription hears only what is
+  published once its `subscribe` succeeded [SPEC INTERFACE l.1394]. A consumer that needs exactness reads the state
+  again after it resubscribes.
 
 ## R7. Retry: `retry_is_safe`
 
@@ -117,6 +129,9 @@ what the spec says never reached the provider.
   [SPEC RUNTIME l.1271-1272]), `TIMEOUT`, `CANCELLED`, `MODULE`, and every contract error.
 - **One retry,** on a handle obtained after a renewal or a re-open, never on the handle that refused [G348]. If no new
   handle can be had, the first failure stands.
+- **An SDK's own refusal.** An SDK that refuses a call before the binding is asked, such as a blocking call on a
+  confined module's thread, answers `NOT_READY` too, and is retried as the Runtime's is: the retry asks for another
+  handle, and so starts a renewal each time. Harmless, and wasteful: on such a thread use the forms it allows.
 - **Idempotency values.** Where the contract has its own, such as a spend's request id, the retry reuses it: build
   the request once, outside the retried call. Then even a wrong retry cannot act twice.
 
@@ -143,8 +158,9 @@ what the spec says never reached the provider.
 
 ## R9. Typed clients keep the lease
 
-A generated typed client built from a lease asks the lease for the handle at each call and applies R7. A client
-built from one handle per call is correct too, but a cached one keeps an old handle until it fails.
+A generated typed client built from a lease asks the lease for the handle at each call and applies R7, and its
+subscriptions are the lease's to carry (R6). A client built from one handle per call is correct too, but a cached one
+keeps an old handle until it fails.
 
 ## R10. Testing against the stand-in
 

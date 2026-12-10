@@ -1126,9 +1126,10 @@ when defined(posix):
   #   deadline of `slot` ms (0: none); `value` is the reading, `note` the
   #   lease's route id after the call.
   # - 42 is `renew_if_due`; `value` the `expires_at` after it, `note` the route.
-  # - 43 subscribes to `meter.changed_event` through the lease's current handle,
-  #   carried to each new handle by the replacement hook when `route` is 1
-  #   (R6); events count into `13`'s note and value as `6`'s do.
+  # - 43 subscribes to `meter.changed_event` through the lease, carried to
+  #   each new handle when `route` is 1: by the lease, through the SDK's typed
+  #   client made from it, or by the replacement hook (R6); events count into
+  #   `13`'s note and value as `6`'s do.
   # - 44 answers `replaced=N reopens=N attempts=N` (handles replaced, of those
   #   the re-opens, and how many times 41's last call ran), `value` the
   #   lease's `expires_at`.
@@ -1244,7 +1245,7 @@ when defined(posix):
         "renew: a deadline past the end did not renew",
       )
     of "subscription":
-      # R6: the hook carries the subscription to the new handle before the old
+      # R6: the subscription is carried to the new handle before the old
       # handle's session ends.
       need(
         watchProbe(st, c, 43, route = 1, value = uint64(t0)).code == 0,
