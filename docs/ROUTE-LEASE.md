@@ -61,10 +61,18 @@ what the spec says never reached the provider.
 
 ## R4. Re-open after the route ended
 
-- The lease knows the route ended when its current handle's end is reported, or when a renewal is refused with
-  `NOT_AUTHORISED`: an expired or revoked route cannot be renewed [SPEC RUNTIME l.3094, l.3342-3344].
-- Then the next use **opens a new route** from the request it holds, as G348's `acquire` does ("established if there
-  is none"): at most one open per use, and the route identifier changes.
+- **A handle's end is not the route's.** The end a handle reports is the loss of its invocation path
+  [SPEC INTERFACE l.1443], `TRANSPORT_ERROR` when no cause is known [SPEC INTERFACE l.1456], and connection loss
+  alone need not make the route terminal [SPEC RUNTIME l.3335]. So after the current handle's end the next use
+  **renews first**: a renewal makes a replacement handle for the same route [SPEC RUNTIME l.3338], and the route
+  identifier stays.
+- The lease learns that the route ended from a renewal refused with `NOT_AUTHORISED`, or with `NOT_READY` once the
+  current handle's end was reported. A closed, failed, revoked or expired route is not renewed, and the refusal is
+  classified by its cause [SPEC RUNTIME l.3094, l.3342-3344, l.1261-1262]. A `NOT_READY` renewal while the handle
+  has not ended is the provider's readiness, not the route's end: the handle stays (R2).
+- Then the same use **opens a new route** from the request it holds, as G348's `acquire` does ("established if there
+  is none"): at most one renewal and one open per use, and the route identifier changes. Once the lease knows the
+  route ended, later uses open without a renewal.
 - With a **fresh request key.** The first key would replay the ended route's retained result
   [SPEC RUNTIME l.3074-3082], and replay never revives a route.
 - A refused open is the use's failure (`NOT_AUTHORISED` when authority is denied, `NOT_READY` when no provider is
@@ -89,7 +97,7 @@ what the spec says never reached the provider.
   takes a handle lock]. A use of the lease from inside the hook gets the new handle and renews nothing.
 - **`renew_if_due`.** A consumer that only listens never makes a call, so a lazy renewal never runs for it. It calls
   `renew_if_due` from its loop or a timer, at least once per `max(validity / 10, 5 s)`; R3 still compares with the
-  wall clock when it runs. The handle's end report is the last resort: the next use re-opens (R4).
+  wall clock when it runs. The handle's end report is the last resort: the next use renews, or re-opens (R4).
 - **What the consumer may see.** A duplicate, when both subscriptions deliver during the overlap. A gap, when the old
   session ended before the new subscription was made. Nothing is replayed [SPEC RUNTIME l.3339]. A consumer that
   needs exactness reads the state again after it resubscribes.
