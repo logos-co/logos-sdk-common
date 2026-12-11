@@ -1938,18 +1938,12 @@ when defined(posix):
       e.add((EnvRefusalCode, label))
       var r = runChild("row_route_refusal", e, deadline)
       let (output, refused) = takeRefused(r.output)
-      var called, declared = 0
+      var counts = (counted: false, called: 0, declared: 0)
       var noRoute = Opt.none(string)
       var kept: seq[string]
       for line in output.splitLines():
         if line.startsWith(MethodsMarker):
-          let parts = line[MethodsMarker.len .. ^1].split('/')
-          try:
-            if parts.len == 2:
-              called = parseInt(parts[0])
-              declared = parseInt(parts[1])
-          except ValueError:
-            discard
+          counts = methodsCount(line[MethodsMarker.len .. ^1])
         elif line.startsWith(NoRouteMarker):
           noRoute = Opt.some(line[NoRouteMarker.len .. ^1])
         else:
@@ -1957,14 +1951,21 @@ when defined(posix):
       r.output = kept.join("\n")
       let status = refusalStatus(
         asked = noRoute.isNone,
-        called = called,
-        declared = declared,
+        called = counts.called,
+        declared = counts.declared,
         failures = (if r.passed: 0 else: 1),
+        counted = counts.counted,
       )
       let detail =
         case status
         of rsFail:
-          r.describe
+          if r.passed:
+            # [Fable's round review N2] no count is not 0 of 0
+            "the row's child asked for a route but printed no valid count of " &
+              "the methods checks 2 and 3 called (" & MethodsMarker &
+              "called/declared): " & r.output.strip
+          else:
+            r.describe
         of rsSkip:
           "not applicable: " & noRoute.get("")
         of rsPass, rsPartial:
@@ -1978,7 +1979,7 @@ when defined(posix):
           detail: detail,
           refused: refused,
           # only a module that asked had its methods checked
-          unchecked: declared - called,
+          unchecked: counts.declared - counts.called,
         )
       )
 
