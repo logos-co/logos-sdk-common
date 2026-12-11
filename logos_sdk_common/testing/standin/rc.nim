@@ -10,6 +10,12 @@
 ##   the Runtime would not give. A request that does not decode is
 ##   INVALID_PARAMS without detail [IMPL]; a response that does not encode is
 ##   MODULE_ERROR.
+## - `establish_route` is read and refused as the Runtime does before it looks
+##   for a provider, and with no ready provider of the contract it answers
+##   NOT_READY [SPEC RUNTIME l.3063], whatever the cardinality, unless the
+##   script sets the number of routes: `rcestablish`, shared with
+##   lcn-conform's route-refusing binding (Fable's conform-route-refusal
+##   decision, B7 and S1).
 ## - `materialize_route` checks, in the Runtime's order: the shape and the
 ##   construction input (INVALID_PARAMS), ownership (NOT_AUTHORISED), a revoked
 ##   route, readiness, the route's end code, then the roots (VERSION_MISMATCH)
@@ -40,7 +46,7 @@ import results
 import ../../contracts/rc_types
 import ../../iface/surface
 from ../kitruntime import runtimeId
-import ../sdk_mirrored_names
+import ../[rcestablish, sdk_mirrored_names]
 import ./[calls, core, ends, events, route, witness]
 
 const
@@ -202,15 +208,10 @@ proc establish(
     c: int, req: LogosNSRuntimeControlEstablishRouteRequest
 ): Result[seq[byte], InvocationFailure] =
   ## [SPEC RUNTIME §9.3] The Runtime's choice, unless the script sets another
-  ## (plan §5).
-  if req.contract.schema_root.len != 32:
-    return err(failure(ecInvalidParams, "the contract root is not 32 bytes"))
+  ## (plan §5). `req` passed `establishRequest`.
   let single =
     req.cardinality.kind ==
     LogosNSRuntimeControlProviderRequirementCardinalityKind.Single
-  if req.provider.isSome and not single:
-    return
-      err(failure(ecInvalidParams, "a provider selector requires single cardinality"))
   var resp = LogosNSRuntimeControlEstablishRouteResponse()
   locked:
     let sc = addr stage.script
@@ -236,8 +237,11 @@ proc establish(
         min(1, matches.len)
       else:
         matches.len
-    if n > 0 and matches.len == 0:
-      return err(failure(ecNotReady, "no provider of the contract is ready"))
+    # [SPEC RUNTIME l.3063; S1] No ready provider is NOT_READY, as core's
+    # engine answers when it made no route; only a script's explicit zero
+    # routes answers with none.
+    if matches.len == 0 and sc.establishRoutes != 0:
+      return err(noProviderReady())
     for i in 0 ..< n:
       let r = newRoute(c, matches[i mod matches.len], sc.establishState)
       stage.routes[r].expiresAt = expiry
@@ -318,8 +322,8 @@ proc serve(
       changed()
     encoded(LogosNSRuntimeControlReportFailureResponse())
   of "establish_route":
-    let req = LogosNSRuntimeControlEstablishRouteRequest.decode(params).valueOr:
-      return err(badRequest(bare))
+    let req = establishRequest(params).valueOr:
+      return err(error)
     keyed(c, bare, req.request_key, params):
       establish(c, req)
   of "renew_route":
