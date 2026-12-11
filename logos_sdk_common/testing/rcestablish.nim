@@ -33,18 +33,11 @@ func notAuthorised*(): InvocationFailure =
   ## discover the provider.
   failure(ecNotAuthorised, "not authorised")
 
-func before(a, b: openArray[byte]): bool =
-  ## `a` sorts strictly before `b`, byte by byte, a prefix first.
-  for i in 0 ..< min(a.len, b.len):
-    if a[i] != b[i]:
-      return a[i] < b[i]
-  a.len < b.len
-
 func ascending(list: seq[seq[byte]]): bool =
   ## Strictly ascending by each item's deterministic-CBOR bytes, as core's
-  ## `routes.checkAccessOrder`.
+  ## `routes.checkAccessOrder`, in the encoder's own byte order (`cmpBytes`).
   for i in 1 ..< list.len:
-    if not before(encodeCbor(cbor(list[i - 1])), encodeCbor(cbor(list[i]))):
+    if cmpBytes(encodeCbor(cbor(list[i - 1])), encodeCbor(cbor(list[i]))) >= 0:
       return false
   true
 

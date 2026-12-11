@@ -92,8 +92,11 @@ int lcn_fresh_run_together(lcn_fresh_fn fn, void **args, int n) {
   g.arrived = 0;
   g.n = n;
   rc = pthread_attr_init(&a);
-  if (rc != 0)
+  if (rc != 0) {
+    pthread_cond_destroy(&g.c);
+    pthread_mutex_destroy(&g.m);
     return rc;
+  }
   pthread_attr_setstacksize(&a, (size_t)8 << 20);
   for (; made < n; made++) {
     jobs[made].fn = fn;

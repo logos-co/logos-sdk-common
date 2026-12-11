@@ -16,7 +16,10 @@
 ## - `consumer`: run by-path consumer conformance checks via SDK-2a `standin`
 ##   across end-report orders and G339 delivery bound, and with `--lease` the
 ##   route-lease cases (docs/ROUTE-LEASE.md R10)
-## - `coload`: load two module libraries in both orders in one process (Fable P5)
+## - `coload`: load two module libraries in both orders in one process (Fable P5).
+##   Each gets `kitruntime`'s binding, which aborts on every call, so a module
+##   that asks for a route in `_MODULE_init` cannot be co-loaded by this tool
+##   (Fable's conform-route-refusal code review)
 
 import std/[os, parseopt, strutils]
 import results
@@ -37,6 +40,9 @@ Usage:
                        --provider-module:NAME [--orders:all|runtime]
                        [--delivery-bound] [--lease | --lease-confined]
   lcn-conform coload LIB_A --module-a:NAME LIB_B --module-b:NAME [--preload:LIB]
+    (coload gives each module the Runtime Control binding that aborts on every
+    call, so a module that asks for a route in _MODULE_init cannot be
+    co-loaded by this tool)
 """
 
 proc fail(msg: string): int =
@@ -203,7 +209,7 @@ proc main(): int =
           inc failed
       # [Fable's conform-route-refusal decision B6] Never silent.
       echo "route requests refused by lcn-conform's Runtime Control stand-in: " &
-        $refusedTotal(rows)
+        $refusedTotal(rows) & " (a row whose child ended early is not counted)"
       if uncheckedMethods(rows) > 0:
         echo "declared methods route_refusal did not check, for want of a valid " &
           "vector (not counted as passed): " & $uncheckedMethods(rows)
