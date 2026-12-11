@@ -36,6 +36,8 @@ when defined(posix):
     EnvMode* = "LCN_CONFORM_MODE"
     EnvProbes* = "LCN_CONFORM_PROBES"
     EnvLeaseRow* = "LCN_CONFORM_LEASE_ROW"
+    EnvOneInstance* = "LCN_CONFORM_ONE_INSTANCE"
+      ## "1": the module declares one live instance per process (`init` item 7)
     EnvRefusalCode* = "LCN_CONFORM_REFUSAL_CODE"
       ## `route_refusal`'s code: NOT_READY or NOT_AUTHORISED
     RefusalCodes* = ["NOT_READY", "NOT_AUTHORISED"]
@@ -87,6 +89,11 @@ when defined(posix):
       onlyRows*: seq[string]
       skipRows*: seq[string]
       deadlineMs*: int
+      oneInstance*: bool
+        ## [IMPL; Fable's chat-module-one-per-process decision N1] The module
+        ## allows one live instance per process and refuses an init while one
+        ## lives (`--one-instance`): the `init` row's item 7 then expects
+        ## exactly one of its four inits to succeed.
 
     ProbeCaps* = object
       hasProbe*: bool
@@ -413,11 +420,16 @@ when defined(posix):
         b1 == want, "call_surface bytes differ from description's canonical descriptor"
       )
 
+  const InitMessageBytes = 256 ## how much of a refused init's message item 7 keeps
+
   type ConcurrentInitArg = object
     initFn: InitFn
     input: ptr LogosModuleInitInput
     ctx: ptr LogosModuleContext
     code: CErrorCode
+    messageNil: bool
+    message: array[InitMessageBytes + 1, char]
+      ## copied on the thread that got it, cut at `InitMessageBytes`
 
   proc concurrentInitWorker(arg: pointer) {.cdecl, lcnNoNimHeap: "init worker".} =
     let a = cast[ptr ConcurrentInitArg](arg)
@@ -425,6 +437,42 @@ when defined(posix):
     let r = a.initFn(a.input, addr ctx)
     a.ctx = ctx
     a.code = r.code
+    a.messageNil = r.message.isNil
+    var n = 0
+    if not a.messageNil:
+      while n < InitMessageBytes and r.message[n] != '\0':
+        a.message[n] = r.message[n]
+        inc n
+    a.message[n] = '\0'
+
+  proc liveAnswers(
+      dispatch: ModuleDispatchFn,
+      free: ModuleFreeFn,
+      ctx: ptr LogosModuleContext,
+      modName: string,
+  ): string =
+    ## [N1] One dispatch on the live context after the refused inits: a valid
+    ## request vector's method, which must not answer INVALID_PARAMS or
+    ## METHOD_NOT_FOUND, or with none an unknown method, which must answer
+    ## METHOD_NOT_FOUND. What it called, for the report.
+    let vecs = buildContractVectors(modName).valueOr:
+      failCase("buildContractVectors failed: " & error)
+    for vec in vecs:
+      if vec.side == vsRequest and vec.expectedCode == ecOk:
+        let o = call(dispatch, free, ctx, vec.meth, vec.cbor)
+        need(
+          o.code notin {ecInvalidParams, ecMethodNotFound},
+          "item 7 (one instance): the live context answered " & $o.code &
+            " to valid vector " & vec.name & " (" & vec.meth & ")",
+        )
+        return vec.meth & " (valid vector " & vec.name & ")"
+    let o = call(dispatch, free, ctx, "__lcn_conform_nosuch__", encodeCbor(cborMap()))
+    need(
+      o.code == ecMethodNotFound,
+      "item 7 (one instance): the live context answered " & $o.code &
+        " to an unknown method, want METHOD_NOT_FOUND",
+    )
+    "an unknown method (no valid vector)"
 
   proc childRowInit() =
     let (libPath, modName, _, cfg, stateDir) = envCfg()
@@ -489,21 +537,80 @@ when defined(posix):
         zeroMem(cfgCopy, cfg.len)
         deallocShared(cfgCopy)
       lc.destroy(ctx)
-    # 7. Concurrent inits produce distinct contexts
+    # 7. Concurrent inits [SPEC INTERFACE l.1894-1896]: four fresh threads
+    # released together, joined after (Fable's chat-module-one-per-process
+    # decision N3). Each successful one is a distinct context.
     var args: array[4, ConcurrentInitArg]
-    var threads: array[4, Thread[pointer]]
+    var argPtrs: array[4, pointer]
     for i in 0 ..< 4:
       args[i] = ConcurrentInitArg(initFn: lc.init, input: addr valid)
-    for i in 0 ..< 4:
-      discard onFreshThread(concurrentInitWorker, addr args[i])
-    for i in 0 ..< 4:
+      argPtrs[i] = addr args[i]
+    onFreshThreadsTogether(concurrentInitWorker, argPtrs)
+    if getEnv(EnvOneInstance) != "1":
+      for i in 0 ..< 4:
+        need(
+          args[i].code == CErrorCode(0) and args[i].ctx != nil,
+          "concurrent init failed: " & $args[i].code & (
+            if args[i].messageNil: ""
+            else: " " & $cast[cstring](addr args[i].message[0])
+          ),
+        )
+        for j in 0 ..< i:
+          need(args[i].ctx != args[j].ctx, "concurrent init returned duplicate context")
+      for i in 0 ..< 4:
+        lc.destroy(args[i].ctx)
+      echo "item 7: 4 inits started together, 4 distinct contexts"
+    else:
+      # [N1] The declared one-instance mode: exactly one succeeds; the others
+      # are refused, each with a null context and a message; the live one
+      # still answers; after its destroy one more init succeeds.
+      var live = -1
+      var said = ""
+      for i in 0 ..< 4:
+        if args[i].code == CErrorCode(0):
+          need(
+            args[i].ctx != nil,
+            "item 7 (one instance): init " & $i &
+              " answered LOGOS_OK with a null context",
+          )
+          need(
+            live < 0,
+            "item 7 (one instance): more than one of 4 concurrent inits succeeded, " &
+              "but the module declares one live instance per process",
+          )
+          live = i
+        else:
+          need(
+            args[i].ctx == nil,
+            "item 7 (one instance): refused init " & $i & " (" & $args[i].code &
+              ") left a non-null context",
+          )
+          need(
+            not args[i].messageNil and args[i].message[0] != '\0',
+            "item 7 (one instance): refused init " & $i & " (" & $args[i].code &
+              ") has no message",
+          )
+          if said.len == 0:
+            said = $args[i].code & " " & $cast[cstring](addr args[i].message[0])
+      need(live >= 0, "item 7 (one instance): none of 4 concurrent inits succeeded")
+      let answered =
+        if lc.dispatch.isNil or lc.free.isNil:
+          "nothing (a lifecycle-only module has no dispatch)"
+        else:
+          liveAnswers(lc.dispatch, lc.free, args[live].ctx, modName)
+      lc.destroy(args[live].ctx)
+      var again: ptr LogosModuleContext = nil
+      let r2 = lc.init(addr valid, addr again)
       need(
-        args[i].code == CErrorCode(0) and args[i].ctx != nil, "concurrent init failed"
+        r2.code == CErrorCode(0) and again != nil,
+        "item 7 (one instance): an init after the live instance's _MODULE_destroy " &
+          "failed: " & $r2.code,
       )
-      for j in 0 ..< i:
-        need(args[i].ctx != args[j].ctx, "concurrent init returned duplicate context")
-    for i in 0 ..< 4:
-      lc.destroy(args[i].ctx)
+      lc.destroy(again)
+      echo "item 7 in the declared one-instance mode (--one-instance): 1 of 4 inits " &
+        "started together succeeded; 3 refused, each with a null context and a " &
+        "message (first: " & said & "); the live context answered " & answered &
+        "; after its _MODULE_destroy one more init succeeded"
 
   proc childRowDispatch() =
     let (libPath, modName, _, cfg, stateDir) = envCfg()
@@ -1882,6 +1989,7 @@ when defined(posix):
         caps.asyncApi = line.endsWith("=1")
     baseEnv.add((EnvHasAsync, if hasAsync: "1" else: "0"))
     baseEnv.add((EnvHasEvents, if hasEvents: "1" else: "0"))
+    baseEnv.add((EnvOneInstance, if cfg.oneInstance: "1" else: "0"))
     baseEnv.add((EnvMode, caps.mode))
     baseEnv.add((EnvProbes, caps.probes.join(",")))
 

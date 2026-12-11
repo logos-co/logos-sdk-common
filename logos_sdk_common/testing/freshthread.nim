@@ -36,6 +36,10 @@ proc lcnFreshRun(
   fn: FreshFn, arg: pointer, probe: ProbeFn, entered: ptr cint
 ): cint {.importc: "lcn_fresh_run", cdecl.}
 
+proc lcnFreshRunTogether(
+  fn: FreshFn, args: ptr pointer, n: cint
+): cint {.importc: "lcn_fresh_run_together", cdecl.}
+
 proc defaultSignals*() {.importc: "lcn_fresh_default_signals", cdecl.}
   ## In a child process that must die by a fault or an abort: SIGSEGV, SIGBUS
   ## and SIGABRT back to their default actions, so Nim's handler, which
@@ -53,6 +57,16 @@ proc onFreshThread*(fn: FreshFn, arg: pointer): bool =
   doAssert rc == 0, "freshthread: the thread did not start or join"
   doAssert entered in [0, 1]
   entered == 1
+
+proc onFreshThreadsTogether*(fn: FreshFn, args: openArray[pointer]) =
+  ## Runs `fn(args[i])` for each `i`, each on a new thread, all released at once
+  ## once every thread has started, then joins them all (at most 16): calls that
+  ## overlap, as INTERFACE l.1894 lets `_MODULE_init` calls overlap [IMPL;
+  ## Fable's chat-module-one-per-process decision N3]. A thread that cannot
+  ## start or be joined is a failed assertion, after the others are joined.
+  doAssert args.len in 1 .. 16, "freshthread: 1 to 16 threads together"
+  let rc = lcnFreshRunTogether(fn, unsafeAddr args[0], cint(args.len))
+  doAssert rc == 0, "freshthread: a thread did not start or join"
 
 type
   EventArgs = object

@@ -9,7 +9,10 @@
 ##   the Runtime does with no provider ready, and aborts on every other call;
 ##   `route_refusal` checks that the module lives with that, once with NOT_READY
 ##   and once with NOT_AUTHORISED, and the report ends with the number of route
-##   requests refused (Fable's conform-route-refusal decision)
+##   requests refused (Fable's conform-route-refusal decision). The `init`
+##   row's item 7 starts four inits together; `--one-instance` declares a
+##   module that allows one live instance per process, and item 7 then expects
+##   exactly one to succeed (Fable's chat-module-one-per-process decision)
 ## - `consumer`: run by-path consumer conformance checks via SDK-2a `standin`
 ##   across end-report orders and G339 delivery bound, and with `--lease` the
 ##   route-lease cases (docs/ROUTE-LEASE.md R10)
@@ -29,7 +32,7 @@ Usage:
   lcn-conform vectors [--out:DIR] [--contract:NAME] [--format:both|json|cbor]
   lcn-conform check LIB --module:NAME [--desc:FILE.lcnbd] [--config:HEX]
                     [--state-dir:DIR] [--only:ROW1,ROW2] [--skip:ROW1,ROW2]
-                    [--deadline-ms:MS]
+                    [--deadline-ms:MS] [--one-instance]
   lcn-conform consumer CONSUMER_LIB --module:NAME --provider:PROVIDER_LIB
                        --provider-module:NAME [--orders:all|runtime]
                        [--delivery-bound] [--lease | --lease-confined]
@@ -91,6 +94,7 @@ proc main(): int =
     onlyRows: seq[string]
     skipRows: seq[string]
     deadlineMs = 120_000
+    oneInstance = false
     provLib = ""
     provMod = ""
     ordersSpec = "all"
@@ -133,6 +137,10 @@ proc main(): int =
           deadlineMs = parseInt(val)
         except ValueError:
           return fail("invalid --deadline-ms: " & val)
+      of "one-instance":
+        # [Fable's chat-module-one-per-process decision N1] the module allows
+        # one live instance per process
+        oneInstance = true
       of "provider":
         provLib = val
       of "provider-module":
@@ -184,6 +192,7 @@ proc main(): int =
           onlyRows: onlyRows,
           skipRows: skipRows,
           deadlineMs: deadlineMs,
+          oneInstance: oneInstance,
         )
       )
       var failed = 0
@@ -198,6 +207,10 @@ proc main(): int =
       if uncheckedMethods(rows) > 0:
         echo "declared methods route_refusal did not check, for want of a valid " &
           "vector (not counted as passed): " & $uncheckedMethods(rows)
+      # [N2] Never silent.
+      if oneInstance:
+        echo "the init row's item 7 ran in the declared one-instance mode " &
+          "(--one-instance): one live instance per process"
       if failed > 0:
         return 1
       return 0
