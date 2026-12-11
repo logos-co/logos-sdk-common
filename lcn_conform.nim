@@ -4,7 +4,12 @@
 ## Commands:
 ## - `vectors`: emit shared deterministic CBOR + schema validation vectors
 ##   (JSON and CBOR) with exact `ErrorCode` and `logos.invalid_params_detail` bytes
-## - `check`: run by-path §6.2 conformance rows against a compiled module library
+## - `check`: run by-path §6.2 conformance rows against a compiled module library.
+##   The module's Runtime Control binding refuses a route request NOT_READY, as
+##   the Runtime does with no provider ready, and aborts on every other call;
+##   `route_refusal` checks that the module lives with that, once with NOT_READY
+##   and once with NOT_AUTHORISED, and the report ends with the number of route
+##   requests refused (Fable's conform-route-refusal decision)
 ## - `consumer`: run by-path consumer conformance checks via SDK-2a `standin`
 ##   across end-report orders and G339 delivery bound, and with `--lease` the
 ##   route-lease cases (docs/ROUTE-LEASE.md R10)
@@ -187,6 +192,12 @@ proc main(): int =
           (if r.detail.len > 0: " — " & r.detail else: "")
         if r.status == rsFail:
           inc failed
+      # [Fable's conform-route-refusal decision B6] Never silent.
+      echo "route requests refused by lcn-conform's Runtime Control stand-in: " &
+        $refusedTotal(rows)
+      if uncheckedMethods(rows) > 0:
+        echo "declared methods route_refusal did not check, for want of a valid " &
+          "vector (not counted as passed): " & $uncheckedMethods(rows)
       if failed > 0:
         return 1
       return 0

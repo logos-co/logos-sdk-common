@@ -15,7 +15,8 @@ when defined(posix):
   import ../../cbor
   import ../../codegen/[describe, exports]
   import ../../iface/[accept, outcome, payload, provider, surface]
-  import ../[bypath, fakeprovider, freshthread, kitruntime, repopaths, standin]
+  import
+    ../[bypath, fakeprovider, freshthread, kitruntime, repopaths, routerefusal, standin]
   import ./[typed, vectors]
 
   const
@@ -35,6 +36,22 @@ when defined(posix):
     EnvMode* = "LCN_CONFORM_MODE"
     EnvProbes* = "LCN_CONFORM_PROBES"
     EnvLeaseRow* = "LCN_CONFORM_LEASE_ROW"
+    EnvRefusalCode* = "LCN_CONFORM_REFUSAL_CODE"
+      ## `route_refusal`'s code: NOT_READY or NOT_AUTHORISED
+    RefusalCodes* = ["NOT_READY", "NOT_AUTHORISED"]
+      ## [Fable's conform-route-refusal decision §3] `route_refusal` runs once
+      ## with each
+    RefusedMarker = "LCN_CONFORM_ROUTE_REQUESTS_REFUSED="
+      ## a row child's last line: the route requests `routerefusal` refused
+    NoRouteMarker = "LCN_CONFORM_NO_ROUTE_REQUEST"
+    UncheckedMarker = "LCN_CONFORM_UNCHECKED_METHODS="
+      ## `route_refusal`: the declared methods it had no valid vector for
+    FirstAskMs = 2_000
+      ## how long `route_refusal` waits for the module's first route request
+    RefusalDestroyMs* = 2_000 ## `route_refusal` check 4: `_MODULE_destroy`'s bound
+    LateAskMs* = 2_000
+      ## `route_refusal` check 5: how long it watches for a request after
+      ## `_MODULE_destroy`; a later one is not seen
     LeaseRows* = [
       "renew", "subscription", "reopen", "late_renewal", "retry", "no_extension",
       "transport_end",
@@ -54,6 +71,12 @@ when defined(posix):
       row*: string
       status*: RowStatus
       detail*: string
+      refused*: int
+        ## route requests the row's child refused (`routerefusal`); 0 when
+        ## it ended early
+      unchecked*: int
+        ## `route_refusal`: declared methods checks 2 and 3 did not call, for
+        ## want of a valid vector; none of them counts as passed
 
     CheckConfig* = object
       libPath*: string
@@ -110,9 +133,11 @@ when defined(posix):
       publishUser: pointer = nil,
       includePublish = true,
   ): LogosModuleInitInput =
-    result = kitruntime.input(
-      publish = includePublish, stateDir = stateDir, configuration = cfg
-    )
+    ## [Fable's conform-route-refusal decision B1] The module's Runtime
+    ## Control binding refuses a route request (`routerefusal`) and aborts on
+    ## every other call, as `kitruntime`'s does.
+    result =
+      refusingInput(publish = includePublish, stateDir = stateDir, configuration = cfg)
     if not publishFn.isNil:
       result.publish = publishFn
       result.publishUserData = publishUser
@@ -947,6 +972,154 @@ when defined(posix):
       # If we reach here, the kit did NOT abort!
       echo "DID_NOT_ABORT"
 
+  # A module whose route requests are refused (Fable's conform-route-refusal
+  # decision §4) -------------------------------------------------------------------------
+
+  proc childRowRouteRefusal() =
+    ## The module lives with a refused route request: every route request it
+    ## makes, in `_MODULE_init` or from its own threads, is refused with the
+    ## code in `EnvRefusalCode`, as the Runtime refuses one when no provider
+    ## is ready [SPEC RUNTIME l.3063] or the consumer may not discover it
+    ## [SPEC RUNTIME l.3060-3061]. Checks 2, 3 and 4 hold a module only once it
+    ## asked for a route: one that asked for none is "not applicable", whatever
+    ## its methods answered.
+    let (libPath, modName, descPath, cfg, stateDir) = envCfg()
+    let code =
+      if getEnv(EnvRefusalCode) == "NOT_AUTHORISED": ecNotAuthorised else: ecNotReady
+    refuseRoutesWith(code)
+    # A lifecycle-only module too: its init, its requests and its destroy.
+    let lc = loadLifecycleLib(libPath, modName)
+    let lib = Library(
+      handle: lc.handle,
+      name: lc.name,
+      init: lc.init,
+      destroy: lc.destroy,
+      callSurface: lc.callSurface,
+      free: lc.free,
+      dispatch: lc.dispatch,
+      asyncApi: lc.asyncApi,
+    )
+    let sd = (if stateDir.len > 0: cstring(stateDir) else: nil)
+    let inp = makeInitInput(cfg, sd, includePublish = true)
+    # 1. `_MODULE_init` returns OK within its deadline: start does not wait for
+    # the provider.
+    var inst = bypath.start(lib, inp).valueOr:
+      if routeRequestsRefused() == 0:
+        failCase(
+          "check 1: _MODULE_init failed with " & $error.code & " " &
+            error.message.get("") & ", before any route request"
+        )
+      failCase(
+        "check 1: _MODULE_init failed with " & $error.code & " " & error.message.get("") &
+          " while its route requests were refused " & $code &
+          ": a module that needs its route to finish init cannot be checked by lcn-conform"
+      )
+    # The module's first request: in init, or soon after from its own thread.
+    let began = getMonoTime()
+    while routeRequestsRefused() == 0 and
+        (getMonoTime() - began).inMilliseconds < FirstAskMs:
+      sleep(5)
+    # 2 and 3. Each declared method with a valid vector answers, passes the ABI
+    # check, and is neither INVALID_PARAMS, METHOD_NOT_FOUND nor NOT_READY: a
+    # module waiting for its provider says so in its response schema, with
+    # LOGOS_OK [SPEC RUNTIME l.613-616].
+    var called, noVector, failed: seq[string]
+    var checked = 0
+    template check23(cond: bool, msg: string) =
+      # kept until the end: they count only if the module asked for a route
+      if not cond:
+        failed.add(msg)
+
+    if hasContractSurface(lib):
+      var n: csize_t = 0
+      let p = lib.callSurface(addr n)
+      need(not p.isNil and n > 0, "call_surface returned null or empty")
+      let bytes = @(cast[ptr UncheckedArray[uint8]](p).toOpenArray(0, int(n) - 1))
+      let accepted = acceptCallSurfaceDescriptor(bytes, modName)
+      need(accepted.isOk, "call_surface rejected by acceptCallSurfaceDescriptor")
+      let b = accepted.get
+      let vecs = buildContractVectors(modName).valueOr:
+        failCase("buildContractVectors failed: " & error)
+      var responses: Opt[ContractValidator]
+      if descPath.len > 0:
+        let (_, mb) = loadBindingFromDesc(descPath).valueOr:
+          failCase("cannot read description: " & error)
+        responses = Opt.some(validator(mb))
+      for m in b.callSurface.methods:
+        var request: Opt[seq[byte]]
+        for v in vecs:
+          if v.side == vsRequest and v.meth == m.bare and v.expectedCode == ecOk:
+            request = Opt.some(v.cbor)
+            break
+        if request.isNone:
+          noVector.add(m.bare)
+          continue
+        let o = inst.call(m.bare, request.get)
+        check23(
+          o.status.isOk or o.status.error.reason.len == 0,
+          "check 2: " & m.bare & " failed the ABI check while refused: " &
+            (if o.status.isErr: o.status.error.reason else: ""),
+        )
+        check23(
+          o.code notin {ecInvalidParams, ecMethodNotFound, ecNotReady},
+          "check 3: " & m.bare & " answered " & $o.code & " while its route requests " &
+            "were refused " & $code & ": a module that waits for its provider answers " &
+            "with LOGOS_OK and a response its schema declares (RUNTIME l.613-616): " &
+            o.message,
+        )
+        if o.status.isOk and responses.isSome:
+          let r = responses.get.checkResult(m.bare, o.response)
+          check23(
+            r.isOk,
+            "check 3: " & m.bare & "'s answer is outside its response declaration: " &
+              (if r.isErr: r.error.msg else: ""),
+          )
+          inc checked
+        called.add(m.bare)
+    # 4. `_MODULE_destroy` returns within its bound while the module waits to ask
+    # again: its wait is woken, not slept out. A module that asked for nothing
+    # keeps the row's own deadline.
+    let asked = routeRequestsRefused() > 0
+    if asked:
+      echo "check 4: _MODULE_destroy within " & $RefusalDestroyMs & " ms"
+      inst.deadlineMs = RefusalDestroyMs
+    inst.stop()
+    # 5. Nothing inside the binding once `_MODULE_destroy` returned, and no
+    # request after it within `LateAskMs` (`routerefusal` ends the process at
+    # one).
+    markDestroyed()
+    need(
+      callsInside() == 0,
+      "check 5: " & $callsInside() & " Runtime Control call(s) still inside the " &
+        "binding when _MODULE_destroy returned: the module must join its threads first",
+    )
+    sleep(LateAskMs)
+    let refused = routeRequestsRefused()
+    # [Planning, 2026-12-11] Never silent: a method with no valid vector is
+    # named, and is not counted as passed.
+    echo "refused " & $refused & " route request(s) with " & $code &
+      "; checks 2 and 3 on " & $called.len & " of " & $(called.len + noVector.len) &
+      " declared method(s), those with a valid vector" & (
+      if called.len > 0: " (" & $checked & " answer(s) checked against the description)"
+      else: ""
+    ) & (
+      if noVector.len > 0:
+        "; not checked, for want of a valid vector, and not counted as passed: " &
+          noVector.join(", ")
+      else: ""
+    ) & "; no request in the " & $LateAskMs &
+      " ms after _MODULE_destroy (a later one is not seen)"
+    echo UncheckedMarker & $noVector.len
+    if refused == 0:
+      echo NoRouteMarker
+      return
+    if failed.len > 0:
+      failCase(failed[0])
+
+  proc sayRefused() =
+    ## A row child's last line: what `routerefusal` refused in it.
+    echo RefusedMarker & $routeRequestsRefused()
+
   # Consumer child cases (SDK-2a standin across all 5 orders + G339 delivery bound) -----
 
   proc watchProbe(
@@ -1530,28 +1703,43 @@ when defined(posix):
       childProbeCaps()
     childCase("row_exports"):
       childRowExports()
+      sayRefused()
     childCase("row_call_surface"):
       childRowCallSurface()
+      sayRefused()
     childCase("row_init"):
       childRowInit()
+      sayRefused()
     childCase("row_dispatch"):
       childRowDispatch()
+      sayRefused()
     childCase("row_diagnostics"):
       childRowDiagnostics()
+      sayRefused()
     childCase("row_typed"):
       childRowTyped()
+      sayRefused()
     childCase("row_async_provider"):
       childRowAsyncProvider()
+      sayRefused()
     childCase("row_publish"):
       childRowPublish()
+      sayRefused()
     childCase("row_destroy_order"):
       childRowDestroyOrder()
+      sayRefused()
     childCase("row_outstanding"):
       childRowOutstanding()
+      sayRefused()
     childCase("row_lanes"):
       childRowLanes()
+      sayRefused()
     childCase("row_panics"):
       childRowPanics()
+      sayRefused()
+    childCase("row_route_refusal"):
+      childRowRouteRefusal()
+      sayRefused()
     standinCase("consumer_standard"):
       childConsumerStandard()
     standinCase("consumer_delivery_bound"):
@@ -1566,12 +1754,96 @@ when defined(posix):
 
   # Parent orchestration ----------------------------------------------------------------
 
+  proc takeRefused(output: string): (string, int) =
+    ## A row child's output without its `RefusedMarker` line, and the count.
+    var lines: seq[string]
+    var n = 0
+    for line in output.splitLines():
+      if line.startsWith(RefusedMarker):
+        try:
+          n = parseInt(line[RefusedMarker.len .. ^1])
+        except ValueError:
+          discard
+      else:
+        lines.add(line)
+    (lines.join("\n"), n)
+
+  func refusedTotal*(rows: openArray[RowResult]): int =
+    ## [Fable's conform-route-refusal decision B6] The route requests
+    ## `routerefusal` refused in all the rows.
+    for r in rows:
+      result += r.refused
+
+  func uncheckedMethods*(rows: openArray[RowResult]): int =
+    ## The declared methods `route_refusal` had no valid vector for (the most
+    ## any of its runs named).
+    for r in rows:
+      result = max(result, r.unchecked)
+
   proc wantRow(cfg: CheckConfig, row: string): bool =
     if cfg.onlyRows.len > 0 and row notin cfg.onlyRows:
       return false
     if row in cfg.skipRows:
       return false
     true
+
+  proc routeRefusalRows(
+      cfg: CheckConfig, baseEnv: seq[(string, string)], deadline: int
+  ): seq[RowResult] =
+    ## [Fable's conform-route-refusal decision §4] For every module, once with
+    ## each code in `RefusalCodes`. A module that asked for no route is "not
+    ## applicable", which is not a pass.
+    for label in RefusalCodes:
+      let name = "route_refusal[" & label & "]"
+      if not wantRow(cfg, "route_refusal"):
+        result.add(RowResult(row: name, status: rsSkip, detail: "filtered"))
+        continue
+      var e = baseEnv
+      e.add((EnvRefusalCode, label))
+      var r = runChild("row_route_refusal", e, deadline)
+      let (output, refused) = takeRefused(r.output)
+      var unchecked = 0
+      var kept: seq[string]
+      for line in output.splitLines():
+        if line.startsWith(UncheckedMarker):
+          try:
+            unchecked = parseInt(line[UncheckedMarker.len .. ^1])
+          except ValueError:
+            discard
+        else:
+          kept.add(line)
+      r.output = kept.join("\n")
+      if not r.passed:
+        result.add(
+          RowResult(
+            row: name,
+            status: rsFail,
+            detail: r.describe,
+            refused: refused,
+            unchecked: unchecked,
+          )
+        )
+      elif NoRouteMarker in r.output:
+        result.add(
+          RowResult(
+            row: name,
+            status: rsSkip,
+            detail: "not applicable: no route request",
+            refused: refused,
+            # nothing was checked, so nothing is counted as left unchecked
+            unchecked: 0,
+          )
+        )
+      else:
+        result.add(
+          RowResult(
+            row: name,
+            status: rsPass,
+            detail: r.output.strip,
+            refused: refused,
+            unchecked: unchecked,
+          )
+        )
 
   proc runCheckSuite*(cfg: CheckConfig): seq[RowResult] =
     let deadline = (if cfg.deadlineMs > 0: cfg.deadlineMs else: 120_000)
@@ -1619,11 +1891,19 @@ when defined(posix):
       elif not applicable:
         result.add(RowResult(row: name, status: rsSkip, detail: skipWhy))
       else:
-        let r = runChild(childId, baseEnv, deadline)
+        var r = runChild(childId, baseEnv, deadline)
+        let (output, refused) = takeRefused(r.output)
+        r.output = output
         if r.passed:
-          result.add(RowResult(row: name, status: rsPass, detail: r.output.strip))
+          result.add(
+            RowResult(
+              row: name, status: rsPass, detail: r.output.strip, refused: refused
+            )
+          )
         else:
-          result.add(RowResult(row: name, status: rsFail, detail: r.describe))
+          result.add(
+            RowResult(row: name, status: rsFail, detail: r.describe, refused: refused)
+          )
 
     runRow("exports", "row_exports", true, "")
     runRow("call_surface", "row_call_surface", true, "")
@@ -1670,7 +1950,8 @@ when defined(posix):
         RowResult(row: "panics", status: rsSkip, detail: "no panic/fatal probe")
       )
     else:
-      let r = runChild("row_panics", baseEnv, deadline)
+      var r = runChild("row_panics", baseEnv, deadline)
+      r.output = takeRefused(r.output)[0]
       if "panic" in caps.probes:
         if r.passed:
           result.add(
@@ -1700,6 +1981,7 @@ when defined(posix):
               detail: "expected child abort, got: " & r.describe,
             )
           )
+    result.add(routeRefusalRows(cfg, baseEnv, deadline))
 
   proc runConsumerSuite*(
       consLib, consMod, provLib, provMod: string,
