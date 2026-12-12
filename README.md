@@ -17,6 +17,7 @@ Language-neutral Logos Core Layer 1 library, schema/ABI tooling, binding-descrip
 
 ## Documents
 
+- [`docs/LCN-COMMON.md`](docs/LCN-COMMON.md): complete reference for the `lcn-common` CLI (schema acceptance, C ABI headers, reverse C-to-CDDL mapping, `.lcnbd` binding descriptions, linker export lists, `direct_static` registration tables, and `lint-callbacks`).
 - [`docs/ROUTE-LEASE.md`](docs/ROUTE-LEASE.md): the route-lease rules every SDK follows (renewal ahead of expiry,
   subscriptions across a renewal, re-open, retry), and the stand-in's route expiry that tests them.
 
