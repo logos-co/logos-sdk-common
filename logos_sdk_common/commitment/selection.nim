@@ -1906,6 +1906,14 @@ func spineWalk(
   var p = an.spineOf(cache, key, cands, first)
   if p.isNil:
     return an.fieldWalk(cands, first, v)
+  # The value's fields by id, once; the last of a repeated key, as `outcomeOf`.
+  var given: Table[int, CborValue]
+  if v.kind == ckMap:
+    for (k, x) in v.entries:
+      if k.kind == ckText:
+        let f = an.fieldNames.binarySearch(k.text)
+        if f >= 0:
+          given[f] = x
   while true:
     # The step `v` leaves the path at: the first, for a value not a map; for a
     # map, the first step at a field it has.
@@ -1918,12 +1926,6 @@ func spineWalk(
         j = 0
         kept = p.notMaps
     else:
-      var given: Table[int, CborValue]
-      for (k, x) in v.entries:
-        if k.kind == ckText:
-          let f = an.fieldNames.binarySearch(k.text)
-          if f >= 0:
-            given[f] = x # the last of a repeated key, as `outcomeOf`
       for f in given.keys:
         let at = p.firstAt.getOrDefault(f, -1)
         if at >= 0 and (j < 0 or at < j):
