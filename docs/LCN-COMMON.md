@@ -190,6 +190,105 @@ Writes `logos_common.lcnbd` and `logos_types.h` for the pinned `COMMITMENT §5` 
 #### Mode 3: `--check:FILE`
 Reads an existing `.lcnbd` file, validates its deterministic-CBOR structure against `description.cddl`, rebuilds the `Described` model from its embedded sources, and verifies every schema commitment root and C layout entry against the current `lcn-common` pin. Prints `<FILE>: the description is current` on success.
 
+#### 3.5.1 What a description reader refuses (`DECISIONS G1072`)
+
+Format version 1 types every name as plain text, and its schema language has no patterns. A reader therefore checks every text field of a description against the rule under which `describe` writes it, **in the reader, before anything is rendered**, and its error names the field. Every description `describe` writes passes; the format is unchanged byte for byte. This closes a crafted `.lcnbd` whose names become code in a rendered client (audit-reports 428 to 430: `A428-SR-01`, `A429-SC-01`, `A430-CM-06`).
+
+| Fields | Rule |
+|---|---|
+| field names (`…fields[].name`, `…path[].field`, a plan's `field`) | one segment: `[a-z](_?[a-z0-9])*` (`INTERFACE` l.268-269) |
+| namespaces, declaration, request, response and event names, bare method names, the configuration's `root`, a reference's `target`, a half's `name` | segments joined by `.` (l.270); a namespace, a bare method name and an event name (`surface.events[].id`) at most 128 bytes |
+| `binding.module`, a document's `module_name` | `[a-z][a-z0-9_]*`, at most 64 bytes, no `_call_` or `_publish_` (`RUNTIME` l.284-285); `logos_` only when `system` is true |
+| `stem`, `c_namespace`, `module_c`, type, tag, kind, case, member, parameter, macro and constant names, `raw`, `local_stem`, `component`, `fn_typedef`, `call`, every symbol, `async_api`, the context markers | C identifier: `[A-Za-z_][A-Za-z0-9_]*` |
+| `ctype`, `aliased`, `element` | `(const )?` C identifier `(\*\| const\*)*` |
+| a def's `key` and `needs`, a member's `target` and `list_target` | a qualified name, then optionally `#` and `[A-Za-z0-9_]+` |
+| a case's `label` | a C identifier or decimal digits |
+| `headers` | no pattern: exactly `<stem>_types.h`, `logos_types.h`; for the common schema (one document, of role `common`), `logos_types.h` alone |
+| `model_id` | equal to the context's `commitment_model` |
+| the context's `spec_revision`, `commitment_model`, `hash_profile`, `hash_suite` | equal to the reader's own pins |
+| `source`, a text literal's value | free text: written only through the escaping writer |
+| a macro's or constant's `value` | neither generator writes it today; one that starts to must escape or re-derive it |
+
+- **Not `schema_ident` for a module name:** a module name may hold `__` or end in `_`.
+- **The stem rule closes path traversal:** a C identifier has no `/` and no `.`, so a reader needs no separate check of output paths. The module rule closes an extra `describe` argument made of a newline.
+- **The common reader** (`readDescription`) applies this table (`logos_sdk_common/codegen/descnames.nim`), then the naming rules of contract acceptance on every model it rebuilds: `checkModel` on every document (the configuration's included), the reserved names, `checkModuleName` on `binding.module`, `model_id`, and the shape construction gives a model. The pinned common schema is exempt: its root is compared. Its final comparison with a fresh description covers every derived text.
+- **The Rust and C++ readers** derive nothing again, so each text field needs its rule there.
+- **Fixtures:** `logos_sdk_common/testing/generated/bad_names/` holds one description per rule that refuses a text. Each is `coverage_module.lcnbd` with one text changed, and with every root that text feeds computed again (the call-surface descriptor's schema root included), so a reader that checks roots first still reaches the name. `bad_names.tsv` lists each file, its rule and the path of the field it changes. Every reader must refuse each one for that field.
+- **Complete:** `tests/test_describe.nim` walks `description.cddl` and fails when a text field has no rule, and checks that the list below is the table the common reader applies.
+
+The rule of every text field, by the declaration of `description.cddl` whose map holds it:
+
+<!-- G1072 rules: begin -->
+| Declaration | Field | Rule |
+|---|---|---|
+| `lcn.description.context` | `spec_revision` | pin |
+| `lcn.description.context` | `commitment_model` | pin |
+| `lcn.description.context` | `hash_profile` | pin |
+| `lcn.description.context` | `hash_suite` | pin |
+| `lcn.description.context` | `c_context_markers` | C identifier |
+| `lcn.description.binding` | `module` | module name |
+| `lcn.description.binding` | `module_c` | C identifier |
+| `lcn.description.binding` | `async_api` | C identifier |
+| `lcn.description.symbol` | `name` | C identifier |
+| `lcn.description.document` | `namespace` | qualified name of at most 128 bytes |
+| `lcn.description.document` | `c_namespace` | C identifier |
+| `lcn.description.document` | `module_name` | module name |
+| `lcn.description.document` | `model_id` | model id |
+| `lcn.description.document` | `source` | free text |
+| `lcn.description.method_declaration` | `name` | qualified name |
+| `lcn.description.method_declaration` | `request` | qualified name |
+| `lcn.description.method_declaration` | `response` | qualified name |
+| `lcn.description.body_declaration` | `name` | qualified name |
+| `lcn.description.node` | `target` | qualified name |
+| `lcn.description.text_literal` | `value_text` | free text |
+| `lcn.description.field` | `name` | field name |
+| `lcn.description.plan` | `field` | field name |
+| `lcn.description.plan_literal` | `value_text` | free text |
+| `lcn.description.configuration` | `root` | qualified name |
+| `lcn.description.surface_call` | `bare` | qualified name of at most 128 bytes |
+| `lcn.description.surface_call` | `name` | qualified name |
+| `lcn.description.surface_call` | `namespace` | qualified name of at most 128 bytes |
+| `lcn.description.surface_call` | `request` | qualified name |
+| `lcn.description.surface_call` | `response` | qualified name |
+| `lcn.description.surface_emit` | `id` | qualified name of at most 128 bytes |
+| `lcn.description.surface_emit` | `namespace` | qualified name of at most 128 bytes |
+| `lcn.description.c_layout` | `stem` | C identifier |
+| `lcn.description.c_layout` | `headers` | header names |
+| `lcn.description.c_macro` | `name` | C identifier |
+| `lcn.description.c_macro` | `value` | not written |
+| `lcn.description.c_doc_macro` | `name` | C identifier |
+| `lcn.description.c_doc_macro` | `value` | not written |
+| `lcn.description.c_constraint` | `name` | C identifier |
+| `lcn.description.c_constraint` | `aliased` | C type |
+| `lcn.description.c_def` | `key` | def key |
+| `lcn.description.c_def` | `type_name` | C identifier |
+| `lcn.description.c_def` | `local_stem` | C identifier |
+| `lcn.description.c_def` | `aliased` | C type |
+| `lcn.description.c_def` | `needs` | def key |
+| `lcn.description.c_def` | `tag` | C identifier |
+| `lcn.description.c_def` | `kind_name` | C identifier |
+| `lcn.description.c_case` | `name` | C identifier |
+| `lcn.description.c_case` | `label` | case label |
+| `lcn.description.c_member` | `name` | C identifier |
+| `lcn.description.c_member` | `raw` | C identifier |
+| `lcn.description.c_member` | `ctype` | C type |
+| `lcn.description.c_member` | `element` | C type |
+| `lcn.description.c_member` | `target` | def key |
+| `lcn.description.c_member` | `list_target` | def key |
+| `lcn.description.segment` | `field` | field name |
+| `lcn.description.c_half` | `name` | qualified name |
+| `lcn.description.c_half` | `local_stem` | C identifier |
+| `lcn.description.c_method` | `component` | C identifier |
+| `lcn.description.c_method` | `name` | qualified name |
+| `lcn.description.c_method` | `bare` | qualified name of at most 128 bytes |
+| `lcn.description.c_method` | `request` | qualified name |
+| `lcn.description.c_method` | `response` | qualified name |
+| `lcn.description.c_method` | `fn_typedef` | C identifier |
+| `lcn.description.c_method` | `call` | C identifier |
+| `lcn.description.c_param` | `name` | C identifier |
+| `lcn.description.c_param` | `ctype` | C type |
+<!-- G1072 rules: end -->
+
 ---
 
 ### 3.6 `exports` — Canonical Linker Export Lists (`DECISIONS G341`)

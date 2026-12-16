@@ -1,0 +1,14 @@
+# file	rule	field (DECISIONS G1072; written by `nimble regen`)
+field_name.lcnbd	field name	documents[0].declarations[6].body.fields[2].name
+qualified_name.lcnbd	qualified name	documents[0].declarations[6].name
+bounded_name.lcnbd	qualified name of at most 128 bytes	surface.methods[0].bare
+module_name.lcnbd	module name	binding.module
+document_module_name.lcnbd	module name	documents[0].module_name
+c_identifier.lcnbd	C identifier	c.defs[5].members[2].name
+stem.lcnbd	C identifier	c.stem
+c_type.lcnbd	C type	c.defs[5].members[2].ctype
+def_key.lcnbd	def key	c.defs[5].key
+case_label.lcnbd	case label	c.defs[6].cases[0].label
+headers.lcnbd	header names	c.headers
+model_id.lcnbd	model id	documents[0].model_id
+pin.lcnbd	pin	context.hash_suite

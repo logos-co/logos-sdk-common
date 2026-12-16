@@ -21,7 +21,7 @@ import logos_sdk_common/[cbor, hash, pins]
 import logos_sdk_common/commitment
 import logos_sdk_common/iface/[accept, cmap, outcome, provider]
 import logos_sdk_common/codegen/[describe, describeh, exports]
-import logos_sdk_common/testing/hosttools
+import logos_sdk_common/testing/[badnames, hosttools]
 import ./support/[descreaders, genfixtures_common]
 from logos_sdk_common/codegen/common_types import nil
 
@@ -1116,12 +1116,18 @@ suite "describe: what a reader refuses":
     check "C mapping revision" in m.error
 
   test "a derived part that is not the one this SDK writes":
+    # A stem that passes the names' rules, with the header names that follow
+    # from it: only the comparison with what this SDK writes sees it.
     let stem = tampered(
       proc(v: CborValue) =
         v.field("c").put("stem", cbor("another_stem"))
+        v.field("c").put(
+          "headers", cborArray(cbor("another_stem_types.h"), cbor("logos_types.h"))
+        )
     )
     check stem.isErr
     check "not the one this SDK writes" in stem.error
+    check "first at c.headers" in stem.error or "first at c.stem" in stem.error
     let order = tampered(
       proc(v: CborValue) =
         for n in nodesOf(v):
@@ -1180,6 +1186,192 @@ suite "describe: what a reader refuses":
       check r.isErr
       check "is not a type of its schema" in r.error
     check seen == 2
+
+suite "describe: the names a reader refuses (DECISIONS G1072)":
+  proc formatModel(): SchemaModel =
+    acceptContractSet(DescriptionDocument, [], [], AcceptOptions()).get.primary.model
+
+  proc textFields(m: SchemaModel): seq[(string, string)] =
+    ## Every field of a map in description.cddl that holds text, by the
+    ## declaration whose body holds the map; references are their own.
+    var found: seq[(string, string)]
+    for d in m.declarations:
+      if d.kind == dkMethod:
+        continue
+      var work = @[d.body]
+      while work.len > 0:
+        let n = work.pop()
+        case n.kind
+        of snMap:
+          for f in n.fields:
+            if m.shapeOf(f.node) != tsNone:
+              if (d.name, f.name) notin found:
+                found.add((d.name, f.name))
+            else:
+              work.add(f.node)
+        of snList:
+          work.add(n.element)
+        of snTuple:
+          work.add(n.items)
+        of snChoice:
+          work.add(n.arms)
+        else:
+          discard
+    found
+
+  test "every text field of description.cddl has a rule, and every rule a field":
+    let fields = formatModel().textFields
+    check fields.len == TextRules.len
+    for (owner, field) in fields:
+      checkpoint owner & " " & field
+      check ruleOf(owner, field).isSome
+    for (owner, field, _) in TextRules:
+      checkpoint owner & " " & field
+      check (owner, field) in fields
+      check TextRules.countIt(it.owner == owner and it.field == field) == 1
+    # The walk sees through the format's shapes: a list of texts and a text
+    # field of a choice's inline map are found.
+    check ("lcn.description.c_layout", "headers") in fields
+    check ("lcn.description.node", "target") in fields
+    check ("lcn.description.binding", "module") in fields
+
+  test "docs/LCN-COMMON.md lists this table":
+    const begin = "<!-- G1072 rules: begin -->\n"
+    const finish = "<!-- G1072 rules: end -->"
+    let doc = readFile("docs/LCN-COMMON.md")
+    let a = doc.find(begin)
+    let b = doc.find(finish)
+    check a >= 0 and b > a
+    if a >= 0 and b > a:
+      check doc[a + begin.len ..< b] == rulesListing()
+
+  test "the refused names' fixtures and their list are current":
+    let all = badNames().get
+    check all.len == badNameFiles.len
+    for (b, bytes) in all:
+      checkpoint b.file
+      check readFile(badNamesDir / b.file) == asText(bytes)
+    check readFile(badNamesDir / badNamesManifest) == manifest(all)
+    # One fixture for each rule that refuses a text.
+    for r in TextRule:
+      if r notin {trFreeText, trUnwritten}:
+        checkpoint $r
+        check all.anyIt(it[0].rule == r)
+
+  test "each fixture carries its models' roots, so its name is what is refused":
+    for (b, bytes) in badNames().get:
+      checkpoint b.file
+      let v = decodeCbor(bytes).get
+      for doc in v.list("documents"):
+        let m = documentModel(doc).get
+        check @(schemaRoot(m)) == doc.field("root").bytes
+        for j, d in doc.list("declarations"):
+          check @(declarationRoot(m, m.declarations[j])) == d.field("subtree").bytes
+      let surface = decodeCbor(v.field("binding").field("call_surface").bytes).get
+      check surface.field("primary").field("commitment").field("schema_root").bytes ==
+        v.list("documents")[0].field("root").bytes
+
+  test "the common reader refuses each fixture, naming its field":
+    for (b, bytes) in badNames().get:
+      checkpoint b.file
+      let r = readDescription(bytes)
+      check r.isErr
+      if r.isErr:
+        checkpoint r.error
+        check ("the description's " & b.field & ": ") in r.error
+      check recheckDescription(bytes).isErr
+
+  test "a description describe writes passes every rule":
+    for f in descriptionFixtures:
+      checkpoint f.file
+      let bytes = bytesOf(readFile(f.fixturePath))
+      check readDescription(bytes).isOk
+    check readDescription(describe(commonDescribed()).get).isOk
+
+  proc edited(edit: proc(v: CborValue)): Result[(Described, CborValue), string] =
+    readDescription(badnames.edited(edit).get)
+
+  proc rename(v: CborValue, was, now: string) =
+    ## The declaration `was` of the primary document named `now`, the
+    ## method's request and response with it.
+    for d in v.list("documents")[0].list("declarations"):
+      for k in ["name", "request", "response"]:
+        if d.text(k).startsWith(was):
+          d.put(k, cbor(now & d.text(k)[was.len .. ^1]))
+
+  test "acceptance's naming rules beyond the table: a reserved field name":
+    let r = edited(
+      proc(v: CborValue) =
+        let doc = v.list("documents")[0]
+        for d in doc.list("declarations"):
+          if d.text("name") == "coverage.widths":
+            for f in d.field("body").list("fields"):
+              if f.text("name") == "small":
+                f.put("name", cbor("has_small"))
+    )
+    check r.isErr
+    check "document 0" in r.error
+    check "begins with has_" in r.error
+
+  test "acceptance's naming rules beyond the table: a well-known method name":
+    let r = edited(
+      proc(v: CborValue) =
+        v.rename("coverage.mark", "coverage.schema")
+    )
+    check r.isErr
+    check "well-known method name schema" in r.error
+
+  test "acceptance's naming rules beyond the table: a reserved name outside a system set":
+    let set = acceptContractSet(
+      "logos_probe.thing = uint8\nlogos_probe.other = { thing: logos_probe.thing }\n",
+      [],
+      [],
+      AcceptOptions(system: true),
+    ).get
+    let bytes = describe(described(set, system = true)).get
+    check readDescription(bytes).isOk
+    let v = decodeCbor(bytes).get
+    v.put("system", cbor(false))
+    let r = readDescription(encodeCbor(v))
+    check r.isErr
+    check "reserved Logos name" in r.error
+
+  test "a model construction could not have made is refused, not a defect":
+    # A declaration outside the namespace: before G1072 the derivation
+    # sliced the method's bare name out of it.
+    for (was, now) in [
+      ("coverage.widths", "other.widths"),
+      ("coverage.mark", "c"),
+      ("coverage.mark_request", "coverage.mark_req"),
+    ]:
+      checkpoint was & " -> " & now
+      let (a, b) = (was, now)
+      let r = edited(
+        proc(v: CborValue) =
+          for d in v.list("documents")[0].list("declarations"):
+            if d.text("name") == a:
+              d.put("name", cbor(b))
+      )
+      check r.isErr
+      check "document 0" in r.error
+    let unsorted = edited(
+      proc(v: CborValue) =
+        let ds = v.list("documents")[0].field("declarations")
+        swap(ds.items[0], ds.items[1])
+    )
+    check unsorted.isErr
+    check "canonical order" in unsorted.error
+
+  test "a configuration's names":
+    for f in descriptionFixtures:
+      if f.configuration.len == 0:
+        continue
+      checkpoint f.file
+      let v = decodeCbor(describe(f.described.get).get).get
+      v.field("configuration").put("root", cbor("tuner.config\n"))
+      let bad = readDescription(encodeCbor(v))
+      check bad.isErr
+      check "configuration.root" in bad.error
 
 suite "describe: the command line":
   let exe = "build/tools/lcn_common_describe".addFileExt(ExeExt)

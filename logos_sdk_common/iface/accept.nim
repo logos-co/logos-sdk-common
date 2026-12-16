@@ -248,10 +248,12 @@ proc checkSource(source: string, opts: AcceptOptions): Result[AcceptOptions, str
         return err(r.name & " uses a reserved Logos name (INTERFACE §1.3)")
   ok(own)
 
-proc checkModel(
+proc checkModel*(
     m: SchemaModel, ctx: SchemaContext, opts: AcceptOptions
 ): Result[void, string] =
-  ## The INTERFACE §1.2-§1.5 and §5.3 rules on a constructed model.
+  ## The INTERFACE §1.2-§1.5 and §5.3 rules on a constructed model. A
+  ## description's reader applies them to every model it rebuilds (DECISIONS
+  ## G1072).
   case m.role
   of srModule:
     if m.moduleName.isNone:

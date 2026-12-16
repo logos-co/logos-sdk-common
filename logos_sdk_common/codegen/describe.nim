@@ -39,6 +39,7 @@ import ../hash/hashinput
 import ../commitment
 import ../iface/[accept, cmap, names, provider, surface]
 from ../iface/outcome import ErrorCode, cName
+import ./descnames
 
 export results, accept
 
@@ -74,6 +75,7 @@ type Described* = object
   configuration*: Opt[DescribedConfiguration]
 
 type FormatSchema = object
+  model: SchemaModel ## description.cddl's
   set: PlannedSet
   body: SchemaNode ## `lcn.description.description`
 
@@ -84,7 +86,7 @@ proc loadFormat(): FormatSchema =
   let d = m.find(DescriptionRoot)
   doAssert d.isSome and d.get.kind == dkType,
     "description.cddl has no " & DescriptionRoot
-  FormatSchema(set: planned(schemaSetFor(m, s.get.context)), body: d.get.body)
+  FormatSchema(model: m, set: planned(schemaSetFor(m, s.get.context)), body: d.get.body)
 
 perThread(formatSchema, FormatSchema, loadFormat())
 
@@ -97,6 +99,36 @@ proc checkFormat(v: CborValue): Result[void, string] =
       "the description is not a " & DescriptionRoot & " value at [" &
         error.mapIt(toDiag(it)).join(", ") & "]"
     )
+  ok()
+
+proc checkNames(v: CborValue): Result[void, string] =
+  ## [IMPL] (DECISIONS G1072) Every text of the format-checked description `v`
+  ## follows its field's rule (`descnames`), the error naming the field.
+  func textAt(v: CborValue, key: string): string =
+    let x =
+      if v.isNil or v.kind != ckMap:
+        Opt.none(CborValue)
+      else:
+        v.lookup(key)
+    if x.isSome and x.get.kind == ckText: x.get.text else: ""
+
+  let docs = v.lookup("documents").get(nil)
+  let common =
+    not docs.isNil and docs.kind == ckArray and docs.items.len == 1 and
+    docs.items[0].textAt("role") == "common"
+  let system = v.lookup("system").get(nil)
+  checkTexts(
+    formatSchema().model,
+    DescriptionRoot,
+    v,
+    RuleContext(
+      system:
+        not system.isNil and system.kind == ckSimple and system.simple == SimpleTrue,
+      common: common,
+      commitmentModel: v.lookup("context").get(nil).textAt("commitment_model"),
+    ),
+  ).isOkOr:
+    return err("the description's " & error)
   ok()
 
 # The model ----------------------------------------------------------------------
@@ -986,6 +1018,7 @@ proc describe*(d: Described): Result[seq[byte], string] =
   ## pins and the format version alone.
   let v = ?descriptionValue(d)
   ?checkFormat(v)
+  ?checkNames(v)
   ok(encodeCbor(v))
 
 # Reading ------------------------------------------------------------------------
@@ -1124,11 +1157,11 @@ func declKindOf(s: string): Result[DeclKind, string] =
       return ok(k)
   err("unknown declaration kind " & s)
 
-proc contractOf(
+proc modelOf(
     v: CborValue, doc: int, pending: var seq[Pending]
-): Result[Contract, string] =
-  ## One document's contract, built from the description alone: its model
-  ## from the declarations, never from the source.
+): Result[SchemaModel, string] =
+  ## One document's model, built from the description alone: from the
+  ## declarations, never from the source. Nothing about it is checked here.
   let role = ?roleOf(v.text("role"))
   var m = SchemaModel(
     modelId: v.text("model_id"),
@@ -1155,6 +1188,22 @@ proc contractOf(
       var decl = Declaration(kind: kind, name: d.text("name"))
       decl.body = ?nodeOf(d.field("body"), doc, pending)
       m.declarations.add(decl)
+  ok(m)
+
+proc documentModel*(v: CborValue): Result[SchemaModel, string] =
+  ## [IMPL] (DECISIONS G1072) The model of one format-checked description
+  ## document, rebuilt as `readDescription` rebuilds it, with nothing checked:
+  ## for a tool that computes a changed document's roots again (the refused
+  ## names' fixtures, `testing/badnames.nim`).
+  var pending: seq[Pending]
+  modelOf(v, 0, pending)
+
+proc contractOf(
+    v: CborValue, doc: int, pending: var seq[Pending]
+): Result[Contract, string] =
+  ## One document's contract, built from the description alone: its model
+  ## from the declarations, never from the source.
+  let m = ?modelOf(v, doc, pending)
   let root = digestOf(v.field("root"))
   # [SPEC COMMITMENT §9.1] The model is complete only if it has the root.
   if schemaRoot(m) != root:
@@ -1221,7 +1270,8 @@ proc checkContext(v: CborValue): Result[void, string] =
   ]:
     if c.text(key) != want:
       return err(
-        "the description's " & key & " is " & c.text(key) & "; this SDK pins " & want
+        "the description's context." & key & ": " & shown(c.text(key)) &
+          " is not this SDK's pin " & shown(want)
       )
   if digestOf(c.field("common_root")) != ctx.commonRoot:
     return err("the description's common schema root is not the one this SDK pins")
@@ -1232,10 +1282,110 @@ proc checkContext(v: CborValue): Result[void, string] =
     )
   ok()
 
+proc checkRebuilt(m: SchemaModel, system: bool): Result[void, string] =
+  ## [IMPL] (DECISIONS G1072) A model rebuilt from a description is one that
+  ## contract acceptance makes and accepts: the shape construction gives it
+  ## (COMMITMENT §3.1 steps 2-8), the reserved names (INTERFACE §1.3, which
+  ## `checkSource` applies to a source's rules), and the naming rules and
+  ## limits of `checkModel`. The pinned common schema is not checked here: its
+  ## root is compared instead.
+  if m.modelId != CommitmentModelId:
+    return err(
+      "its model_id " & shown(m.modelId) & " is not the context's commitment_model " &
+        shown(CommitmentModelId)
+    )
+  ?checkNamespace(m.namespace)
+  var names: seq[string]
+  for d in m.declarations:
+    if d.kind != dkMethod:
+      names.add(d.name)
+  let ns = namespaceOf(names).valueOr:
+    return err(error)
+  if ns != m.namespace:
+    return err("its declarations are not one segment below its namespace")
+  for i in 1 ..< m.declarations.len:
+    if m.declarations[i].name <= m.declarations[i - 1].name:
+      return err("its declarations are not in canonical order")
+  for d in m.declarations:
+    ?checkQualifiedName(d.name)
+    let kind =
+      if m.role == srSupporting:
+        dkType
+      elif d.name.endsWith("_request"):
+        dkRequest
+      elif d.name.endsWith("_response"):
+        dkResponse
+      elif d.name.endsWith("_event"):
+        dkEvent
+      else:
+        dkType
+    if d.kind == dkMethod:
+      let (req, resp) = (m.find(d.request), m.find(d.response))
+      if m.role == srSupporting or d.request != d.name & "_request" or
+          d.response != d.name & "_response" or req.isNone or req.get.kind != dkRequest or
+          resp.isNone or resp.get.kind != dkResponse:
+        return err("the method " & shown(d.name) & " is not its request and response")
+      continue
+    if d.kind != kind:
+      return
+        err("the declaration " & shown(d.name) & " is not of the kind its name gives")
+    if d.kind in {dkRequest, dkResponse}:
+      let base = d.name[0 ..< d.name.rfind('_')]
+      let meth = m.find(base)
+      if meth.isNone or meth.get.kind != dkMethod:
+        return err("the declaration " & shown(d.name) & " has no method")
+    # [SPEC INTERFACE §1.3]
+    if d.name.isReservedName and not system:
+      return err(shown(d.name) & " uses a reserved Logos name (INTERFACE §1.3)")
+  checkModel(m, pinnedContext(), AcceptOptions(system: system))
+
+func firstDifference(a, b: CborValue): string =
+  ## The path of the first place where `b` is not `a`, for an error: map
+  ## fields by key, array items by index. The walk keeps its work on the heap.
+  var work = @[(a, b, "")]
+  while work.len > 0:
+    let (x, y, path) = work.pop()
+    if x.isNil or y.isNil or x.kind != y.kind:
+      return path
+    case x.kind
+    of ckMap:
+      if x.entries.len != y.entries.len:
+        return path
+      for i in countdown(x.entries.high, 0):
+        let (k, vx) = x.entries[i]
+        if k.kind != ckText:
+          return path
+        let at =
+          if path.len == 0:
+            k.text
+          else:
+            path & "." & k.text
+        let vy = y.lookup(k.text)
+        if vy.isNone:
+          return at
+        work.add((vx, vy.get, at))
+    of ckArray:
+      if x.items.len != y.items.len:
+        return path
+      for i in countdown(x.items.high, 0):
+        work.add((x.items[i], y.items[i], path & "[" & $i & "]"))
+    of ckTag:
+      if x.tag != y.tag:
+        return path
+      work.add((x.content, y.content, path))
+    else:
+      if encodeCbor(x) != encodeCbor(y):
+        return path
+  ""
+
 proc readDescription*(data: openArray[byte]): Result[(Described, CborValue), string] =
   ## [IMPL] (DECISIONS G601) The model a description describes, rebuilt from
   ## the description alone, and the checked description itself. The version is
-  ## read before the schema check, so another version is refused by name. It
+  ## read before the schema check, so another version is refused by name.
+  ## [IMPL] (DECISIONS G1072) Every text then follows its field's rule
+  ## (`descnames`), and every rebuilt model is one contract acceptance accepts
+  ## (`checkRebuilt`; `binding.module` is a module name): a name `describe`
+  ## could not have written is refused before anything is derived from it. It
   ## ends by describing the model again: a description reads only if it is,
   ## byte for byte, what this library writes for that model, which checks every
   ## derived part (plans, encoding orders, surface, binding, C layout).
@@ -1255,12 +1405,22 @@ proc readDescription*(data: openArray[byte]): Result[(Described, CborValue), str
     )
   ?checkFormat(v)
   ?checkContext(v)
+  ?checkNames(v)
   var d = Described(system: v.boolOf("system"))
   var pending: seq[Pending]
   var docs: seq[Contract]
   var places: seq[string]
-  for i, x in v.itemsOf("documents"):
-    docs.add(?contractOf(x, i, pending))
+  let documents = v.itemsOf("documents")
+  for i, x in documents:
+    let c = ?contractOf(x, i, pending)
+    # The pinned common schema alone is compared with its pin below.
+    if not (documents.len == 1 and c.model.role == srCommon):
+      checkRebuilt(c.model, d.system).isOkOr:
+        return err(
+          "the description's document " & $i & " (" & shown(c.model.namespace) & "): " &
+            error
+        )
+    docs.add(c)
     places.add(x.text("place"))
   ?checkReferences(docs, pending)
   # [primary,] interfaces, supporting schemas, earlier contracts, in that order.
@@ -1285,11 +1445,20 @@ proc readDescription*(data: openArray[byte]): Result[(Described, CborValue), str
     d.common = true
   let b = v.field("binding")
   if not b.isNil:
+    # [SPEC RUNTIME §1.3; INTERFACE §1.3]
+    if checkModuleName(b.text("module"), d.system).isErr:
+      return err(
+        "the description's binding.module: " & shown(b.text("module")) &
+          " is not a module name"
+      )
     d.module = Opt.some(b.text("module"))
   let c = v.field("configuration")
   if not c.isNil:
     var own: seq[Pending]
     let doc = ?contractOf(c.field("document"), 0, own)
+    # [SPEC CONFIG §2 l.62-66] accepted as an ordinary supporting schema
+    checkRebuilt(doc.model, system = false).isOkOr:
+      return err("the description's configuration document: " & error)
     ?checkReferences(@[doc], own)
     d.configuration = Opt.some(
       DescribedConfiguration(
@@ -1301,9 +1470,11 @@ proc readDescription*(data: openArray[byte]): Result[(Described, CborValue), str
   ?d.checkConfiguration
   let again = ?descriptionValue(d)
   if encodeCbor(again) != @data:
+    let at = firstDifference(again, v)
     return err(
       "the description is not the one this SDK writes for the model it carries " &
-        "(a derived part differs, or its encoding is not deterministic)"
+        "(a derived part differs, or its encoding is not deterministic)" &
+        (if at.len > 0: ", first at " & at else: "")
     )
   ok((d, v))
 
