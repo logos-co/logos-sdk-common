@@ -36,8 +36,9 @@ proc agree*(
   ## The verdict, the tree and the arm each value selects, by both ways: the
   ## reference construction and G1073's check, plan tree and selector (one
   ## prepared ahead in full, one built per value). Each selector selects with
-  ## the call's cache (steps built for earlier values followed) and with a new
-  ## one (one step built, then the walk).
+  ## the call's cache (steps built for earlier values followed), with a new
+  ## one (one step built, then the walk) and with one that keeps no step (the
+  ## walk from the steps built ahead).
   let old = s.referencePlan(doc, n)
   var a = initAnalyzer()
   let an = a.analyze(s, doc, n)
@@ -56,17 +57,21 @@ proc agree*(
     var b = initAnalyzer()
     let sel = b.prepare(s, doc, n, work, budget)
     var cache = initWalkCache()
+    var keepsNone = initWalkCache(maxKept = 0)
     for x in values:
       let want = old.get.select(x)
       let got = sel.select(x, cache)
       var fresh = initWalkCache()
       let walked = sel.select(x, fresh)
-      if want != got or want != walked:
+      let unkept = sel.select(x, keepsNone)
+      if want != got or want != walked or want != unkept:
         return (
           false,
-          "value " & toDiag(x) & ": " & $got & ", walked " & $walked & ", reference " &
-            $want,
+          "value " & toDiag(x) & ": " & $got & ", walked " & $walked & ", unkept " &
+            $unkept & ", reference " & $want,
         )
+    if keepsNone.keptArms != 0:
+      return (false, "a cache of no arms kept " & $keepsNone.keptArms)
   (true, "")
 
 # Values for a schema ----------------------------------------------------------------

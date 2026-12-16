@@ -7,6 +7,7 @@
 import std/[algorithm, monotimes, strutils, times]
 import unittest2
 import logos_sdk_common/[cbor, commitment]
+import logos_sdk_common/commitment/selection
 import logos_sdk_common/codegen/describe
 import logos_sdk_common/iface/[accept, payload]
 
@@ -300,3 +301,39 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       walked.formatFloat(ffDecimal, 3), " s, memory grew by ", grown div 1024, " KiB"
     check walked < 10.0
     check grown < 64 * 1024 * 1024
+
+  test "[IMPL-DECISION G1073] a list whose elements take different paths: the steps a call keeps stay within MaxKeptArms":
+    # Each element past the steps built ahead builds one step of some 6,000
+    # arms: a thousand of them would keep about six million (Fable §4 item 2).
+    let source = chainShape(8_000)
+    let ctx = pinnedContext()
+    let c = acceptDocument(source, ctx)
+    if c.isErr:
+      checkpoint c.error
+    require c.isOk
+    let p = planned(schemaSetFor(c.get.model, ctx))
+    let choice = c.get.model.find("demo.go_request").get.body
+    let sel = p.selectorOf(0, choice)
+    require sel.isSome
+    var values: seq[(CborValue, int)]
+    for k in 0 ..< 1_000:
+      let arm = 7_999 - k
+      values.add((cborMap(@[(cbor("f" & intToStr(arm, 5)), cbor(7'u64))]), arm))
+    var capped = initWalkCache()
+    var open = initWalkCache(maxKept = high(int))
+    let t0 = getMonoTime()
+    for (x, arm) in values:
+      check sel.get.select(x, capped) == Opt.some(arm)
+    let elapsed = seconds(t0)
+    for (x, arm) in values:
+      check sel.get.select(x, open) == Opt.some(arm)
+    echo "  1,000 elements in ",
+      elapsed.formatFloat(ffDecimal, 3),
+      " s, ",
+      capped.keptArms,
+      " arms kept; ",
+      open.keptArms,
+      " without the limit"
+    check capped.keptArms <= MaxKeptArms
+    check open.keptArms > MaxKeptArms
+    check elapsed < 60.0

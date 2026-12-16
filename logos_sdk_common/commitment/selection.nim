@@ -31,8 +31,9 @@
 ##   has, and again. That is the path the tree would take, so it gives the same
 ##   arm and the same failure point. A planned set builds the first steps once,
 ##   within a work budget, as tables keyed by literal encoding (`Dispatcher`).
-##   Past them a call keeps the one step it builds next; the rest of the way is
-##   walked for that value alone (`walk`), and nothing of it is kept. The walk
+##   Past them a call keeps the one step it builds next, while the arms the
+##   kept steps list stay within `MaxKeptArms`; the rest of the way is walked
+##   for that value alone (`walk`), and nothing of it is kept. The walk
 ##   goes through the map fields once, in order: it keeps its field queue from
 ##   one step to the next and drops the arms the value rules out, so it costs
 ##   about the candidates' fields however many steps the path has.
@@ -109,6 +110,11 @@ const
   PrepareBudget* = 4_194_304
     ## [IMPL] The step work a planned set spends building dispatchers ahead of
     ## time; steps past it are built per call.
+  MaxKeptArms* = 1_048_576
+    ## [IMPL-DECISION G1073] The arms the steps one call keeps may list, over
+    ## every outcome of every step: past it a step is built for its value and
+    ## not kept, so a long list whose elements take different paths cannot
+    ## grow the call's memory without limit (Fable's review, §4 item 2).
 
 # Closures ----------------------------------------------------------------------------
 
@@ -1316,13 +1322,21 @@ type
     ## Steps built during one validation or normalization: the one each value
     ## builds past the steps built ahead (a later value on the same path
     ## follows it), and the selectors of choices no planned set prepared. Local
-    ## to the call; nothing shared changes.
+    ## to the call; nothing shared changes. The kept steps list at most
+    ## `maxKept` arms; past that, steps are built and not kept. The selectors
+    ## are one per choice of the schema, so the schema bounds them.
     analyzer: Analyzer
     steps: Table[(pointer, int), Dispatcher]
     selectors: Table[(int, pointer), Selector]
+    kept: int ## the arms the kept steps list
+    maxKept: int
 
-func initWalkCache*(): WalkCache =
-  WalkCache(analyzer: initAnalyzer())
+func initWalkCache*(maxKept = MaxKeptArms): WalkCache =
+  WalkCache(analyzer: initAnalyzer(), maxKept: maxKept)
+
+func keptArms*(c: WalkCache): int =
+  ## The arms the steps `c` keeps list, over all their outcomes.
+  c.kept
 
 func expand(an: Analysis, d: Dispatcher, work: var int, budget: int) =
   ## Builds the steps below `d`, breadth first, while `work` stays within
@@ -1593,18 +1607,23 @@ func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
       d = child.next
       continue
     # Past the steps built ahead: one this call built for an earlier value,
-    # else one built and kept for this value, then the walk, which keeps
-    # nothing.
+    # else one built for this value and kept while the kept steps stay within
+    # `maxKept` arms, then the walk, which keeps nothing.
     let key = (cast[pointer](d), k)
     var next = cache.steps.getOrDefault(key)
     if next.isNil:
-      if built:
+      if built or cache.kept >= cache.maxKept:
         return sel.an[].walk(child.arms, d.at, v)
       var work = 0
       let step = sel.an[].stepAt(child.arms, work, d.at)
       doAssert step.isSome, "a valid choice has a step at every node"
       next = sel.an[].compile(step.get)
-      cache.steps[key] = next
+      var size = 0
+      for kept in step.get.kept:
+        size += kept.len
+      if cache.kept + size <= cache.maxKept:
+        cache.steps[key] = next
+        cache.kept += size
       built = true
     d = next
 
