@@ -1478,6 +1478,30 @@ suite "describe: the names a reader refuses (DECISIONS G1072)":
         arms.items.setLen(1),
       "coverage.flag: a choice with fewer than two arms",
     )
+    # A430-CM-09: a text literal holding U+0000, which construction refuses.
+    # The description's own schema refuses it first: its `value_text` is Logos
+    # text (INTERFACE §2.2), and `checkConstructed` would after.
+    refused(
+      proc(v: CborValue) =
+        for x in v.decl("coverage.widths").field("body").list("fields"):
+          if x.text("name") == "code":
+            x.put(
+              "node",
+              node(
+                "literal",
+                (
+                  cbor("literal"),
+                  cborMap(
+                    (cbor("scalar"), cbor("tstr")), (cbor("value_text"), cbor("a\0b"))
+                  ),
+                ),
+              ),
+            )
+      ,
+      "is not a lcn.description.description value at [\"documents\", 0, " &
+        "\"declarations\", 6, \"body\", \"fields\", 0, \"node\", \"literal\", " &
+        "\"value_text\"]",
+    )
     for (field, size, says) in [
       ("code", (9'u64, 8'u64), "a .size minimum exceeds its maximum"),
       ("small", (1'u64, 1'u64), "a .size bound on uint8"),

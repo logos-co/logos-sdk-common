@@ -349,7 +349,8 @@ func checkConstructed*(m: SchemaModel): Result[void, string] =
   ## - map fields in strictly ascending name order, a choice's arms, at least
   ##   two, in strictly ascending order of their encodings, the implemented
   ##   roots in strictly ascending byte order (§9.1; INTERFACE §1.2);
-  ## - a `.size` bound only on tstr and bstr, its minimum at most its maximum.
+  ## - a `.size` bound only on tstr and bstr, its minimum at most its maximum;
+  ## - no text literal holding U+0000 (A430-CM-09; INTERFACE §2.2).
   ## Run it after acceptance's limits (`checkModel`): it encodes each arm.
   for i in 1 ..< m.declarations.len:
     if m.declarations[i].name <= m.declarations[i - 1].name:
@@ -391,7 +392,11 @@ func checkConstructed*(m: SchemaModel): Result[void, string] =
             return err(d.name & ": choice arms are not in strictly ascending order")
           last = key
           work.add(a)
-      of snLiteral, snLocalRef, snImportedRef:
+      of snLiteral:
+        if n.literal.kind == skTstr and '\0' in n.literal.text:
+          return
+            err(d.name & ": a text literal holds U+0000, which Logos text excludes")
+      of snLocalRef, snImportedRef:
         discard
   checkAliasCycles(m)
 

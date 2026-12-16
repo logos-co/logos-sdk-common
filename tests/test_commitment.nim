@@ -418,6 +418,13 @@ suite "commitment: schema-model construction":
         proc(m: var SchemaModel) =
           m.find("demo.t").get.body.fields[1].node.size = Opt.some((3'u64, 2'u64))
       )
+    # A430-CM-09: what `buildSchema` refuses in the source.
+    check "demo.t: a text literal holds U+0000" in
+      refused(
+        proc(m: var SchemaModel) =
+          m.find("demo.t").get.body.fields[1].node =
+            SchemaNode(kind: snLiteral, literal: textScalar("a\0b"))
+      )
     check "demo.t: a .size bound on uint8" in
       refused(
         proc(m: var SchemaModel) =
