@@ -331,6 +331,99 @@ suite "commitment: schema-model construction":
     check buildSchema(module("demo.a = logos.error_code"), pinnedContext()).isOk
     check buildSchema(module("demo.a = demo.b\ndemo.b = [* demo.a]"), pinnedContext()).isOk
 
+  test "[CMT-0240] [IMPL-DECISION G153] a long alias chain is followed once, not once per alias":
+    # Before, each alias walked the rest of the chain with a linear `seen`
+    # list: about n^3 / 6 comparisons, which a description's reader also ran.
+    const n = 5_000
+    var chain = ""
+    for i in 0 ..< n:
+      chain.add "demo.a" & $i & " = demo.a" & $(i + 1) & "\n"
+    check buildSchema(module(chain & "demo.a" & $n & " = uint8"), pinnedContext()).isOk
+    let cycle = buildErr(module(chain & "demo.a" & $n & " = demo.a" & $(n - 1)))
+    check cycle.endsWith(
+      "the aliases demo.a" & $(n - 1) & ", demo.a" & $n & " form a cycle (G153)"
+    )
+
+  test "[IMPL-DECISION G1072] checkConstructed: what construction guarantees, checked on a model built elsewhere":
+    let source = module(
+      "demo.t = {a: uint8, b: tstr .size (1..2), c: [* demo.u], d: [uint8, bool]}\n" &
+        "demo.u = {k: 1} / {k: 2}\ndemo.x_request = {v: demo.u}\ndemo.x_response = {}\n" &
+        "demo.y_event = {z: bool}"
+    )
+    check checkConstructed(build(source)).isOk
+    proc refused(edit: proc(m: var SchemaModel)): string =
+      # Built again each time: an edit changes the shared nodes.
+      var c = build(source)
+      edit(c)
+      let r = checkConstructed(c)
+      check r.isErr
+      if r.isErr: r.error else: ""
+
+    var a, b: Digest
+    a[0] = 1
+    b[0] = 2
+    check "_implements roots" in
+      refused(
+        proc(m: var SchemaModel) =
+          m.implemented = @[b, a]
+      )
+    check "_implements roots" in
+      refused(
+        proc(m: var SchemaModel) =
+          m.implemented = @[a, a]
+      )
+    check "canonical order" in
+      refused(
+        proc(m: var SchemaModel) =
+          swap(m.declarations[0], m.declarations[1])
+      )
+    for name in ["demo.x_response", "demo.y_event"]:
+      let target = name
+      check ("the body of " & target & " is not a map") in
+        refused(
+          proc(m: var SchemaModel) =
+            for d in m.declarations.mitems:
+              if d.name == target:
+                d.body =
+                  SchemaNode(kind: snList, element: SchemaNode(kind: snPrimitive))
+        )
+    check "demo.t: map fields are not in strictly ascending order" in
+      refused(
+        proc(m: var SchemaModel) =
+          let t = m.find("demo.t").get.body
+          swap(t.fields[0], t.fields[1])
+      )
+    check "demo.u: choice arms are not in strictly ascending order" in
+      refused(
+        proc(m: var SchemaModel) =
+          let u = m.find("demo.u").get.body
+          swap(u.arms[0], u.arms[1])
+      )
+    check "demo.u: a choice with fewer than two arms" in
+      refused(
+        proc(m: var SchemaModel) =
+          m.find("demo.u").get.body.arms.setLen(1)
+      )
+    check "demo.t: a .size minimum exceeds its maximum" in
+      refused(
+        proc(m: var SchemaModel) =
+          m.find("demo.t").get.body.fields[1].node.size = Opt.some((3'u64, 2'u64))
+      )
+    check "demo.t: a .size bound on uint8" in
+      refused(
+        proc(m: var SchemaModel) =
+          m.find("demo.t").get.body.fields[0].node.size = Opt.some((1'u64, 1'u64))
+      )
+    check "form a cycle (G153)" in
+      refused(
+        proc(m: var SchemaModel) =
+          for d in m.declarations.mitems:
+            if d.name == "demo.u":
+              d.body = SchemaNode(kind: snLocalRef, target: "demo.t")
+            elif d.name == "demo.t":
+              d.body = SchemaNode(kind: snLocalRef, target: "demo.u")
+      )
+
   test "[CMT-0215] [CMT-0219] references: local types, common types (qualified in logos) and supplied supporting types only":
     check buildErr(
       module("demo.x_request = {}\ndemo.x_response = {}\ndemo.t = {r: demo.x_request}")

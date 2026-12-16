@@ -1222,40 +1222,46 @@ proc contractOf(
   ok(Contract(source: v.text("source"), model: m, root: root))
 
 proc checkReferences(docs: seq[Contract], pending: seq[Pending]): Result[void, string] =
-  ## Each reference names a declaration that has the identity it carries.
+  ## Each reference names a declaration that has the identity it carries, and
+  ## [SPEC COMMITMENT §3.1 step 6] (G6) the declaration is a named type: never
+  ## a method, its request or response, or an event.
   let ctx = pinnedContext()
   for p in pending:
     let own = docs[p.doc]
     if p.node.kind == snLocalRef:
       let d = own.model.find(p.node.target)
-      if d.isNone or d.get.kind == dkMethod:
+      if d.isNone or d.get.kind != dkType:
         return
           err(own.model.namespace & ": a local reference to no type " & p.node.target)
       continue
     let (target, name) = (p.target.items[0], p.target.items[1].text)
     let i = p.node.imported
     if target.kind == ckText:
-      var found = false
-      for (n, _, subtree) in ctx.common:
+      var found = Opt.none(DeclKind)
+      for (n, kind, subtree) in ctx.common:
         if n == name and subtree == i.subtree:
-          found = true
-      if not found or i.root != ctx.commonRoot:
+          found = Opt.some(kind)
+      if found.isNone or i.root != ctx.commonRoot:
         return err(
           own.model.namespace & ": the common reference " & name &
             " does not have the identity it carries"
         )
+      if found.get != dkType:
+        return
+          err(own.model.namespace & ": the common reference " & name & " is not a type")
       continue
     let t = int(target.uint)
     if t >= docs.len or docs[t].root != i.root:
       return
         err(own.model.namespace & ": a reference to " & name & " in no such document")
     let d = docs[t].model.find(name)
-    if d.isNone or d.get.kind == dkMethod or
-        declarationRoot(docs[t].model, d.get) != i.subtree:
+    if d.isNone or declarationRoot(docs[t].model, d.get) != i.subtree:
       return err(
         own.model.namespace & ": the reference to " & name &
           " does not have the identity it carries"
       )
+    if d.get.kind != dkType:
+      return err(own.model.namespace & ": the reference to " & name & " is not a type")
   ok()
 
 proc checkContext(v: CborValue): Result[void, string] =
@@ -1285,10 +1291,12 @@ proc checkContext(v: CborValue): Result[void, string] =
 proc checkRebuilt(m: SchemaModel, system: bool): Result[void, string] =
   ## [IMPL] (DECISIONS G1072) A model rebuilt from a description is one that
   ## contract acceptance makes and accepts: the shape construction gives it
-  ## (COMMITMENT §3.1 steps 2-8), the reserved names (INTERFACE §1.3, which
-  ## `checkSource` applies to a source's rules), and the naming rules and
-  ## limits of `checkModel`. The pinned common schema is not checked here: its
-  ## root is compared instead.
+  ## (COMMITMENT §3.1 steps 2-8; its bodies by `checkConstructed`), the
+  ## reserved names (INTERFACE §1.3, which `checkSource` applies to a source's
+  ## rules), and the naming rules and limits of `checkModel`. The pinned common
+  ## schema is not checked here: its root is compared instead. It runs before
+  ## anything is derived from the model (`descriptionValue`), which follows
+  ## aliases to their end and reads every body's members.
   if m.modelId != CommitmentModelId:
     return err(
       "its model_id " & shown(m.modelId) & " is not the context's commitment_model " &
@@ -1337,7 +1345,8 @@ proc checkRebuilt(m: SchemaModel, system: bool): Result[void, string] =
     # [SPEC INTERFACE §1.3]
     if d.name.isReservedName and not system:
       return err(shown(d.name) & " uses a reserved Logos name (INTERFACE §1.3)")
-  checkModel(m, pinnedContext(), AcceptOptions(system: system))
+  ?checkModel(m, pinnedContext(), AcceptOptions(system: system))
+  checkConstructed(m)
 
 func firstDifference(a, b: CborValue): string =
   ## The path of the first place where `b` is not `a`, for an error: map

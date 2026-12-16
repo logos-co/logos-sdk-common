@@ -305,22 +305,91 @@ func schemaSetFor*(m: SchemaModel, ctx: SchemaContext): SchemaSet =
 func checkAliasCycles(m: SchemaModel): Result[void, string] =
   ## [SPEC COMMITMENT §3] Following local references from a declaration's body
   ## reaches a non-reference node or an imported reference without revisiting a
-  ## declaration: `a = b`, `b = a` has no value.
+  ## declaration: `a = b`, `b = a` has no value. Each declaration is followed
+  ## once: a chain already known to end is not walked again, so a long chain
+  ## costs its length, not its length cubed. `m.declarations` is in canonical
+  ## order (`find`).
+  var ends: HashSet[string]
   for d in m.declarations:
-    if d.kind == dkMethod or d.body.kind != snLocalRef:
+    if d.kind == dkMethod or d.body.kind != snLocalRef or d.name in ends:
       continue
     var
-      seen = @[d.name]
+      path = @[d.name]
+      onPath = [d.name].toHashSet
       cur = d.body
-    while cur.kind == snLocalRef:
-      if cur.target in seen:
-        return err("the aliases " & seen.join(", ") & " form a cycle (G153)")
-      seen.add(cur.target)
+    while cur.kind == snLocalRef and cur.target notin ends:
+      if onPath.containsOrIncl(cur.target):
+        return err(
+          "the aliases " & path[path.find(cur.target) .. ^1].join(", ") &
+            " form a cycle (G153)"
+        )
+      path.add(cur.target)
       let next = m.find(cur.target)
       if next.isNone or next.get.kind == dkMethod:
         break
       cur = next.get.body
+    for name in path:
+      ends.incl(name)
   ok()
+
+func checkConstructed*(m: SchemaModel): Result[void, string] =
+  ## [IMPL] (DECISIONS G1072) What construction guarantees about a model
+  ## beyond its names, for a model that was not built here: a description's
+  ## reader rebuilds one from its declarations (`describe.nim`,
+  ## `checkRebuilt`), and the code that derives from it relies on each.
+  ## - declarations in strictly ascending name order (§3.1 step 8);
+  ## - a method request, response or event body is a map or a choice of maps
+  ##   (§3.1 step 5; `cmap.nim` reads the members of every body);
+  ## - following local references revisits no declaration (G153; `cmap.nim`
+  ##   follows aliases to their end);
+  ## - map fields in strictly ascending name order, a choice's arms, at least
+  ##   two, in strictly ascending order of their encodings, the implemented
+  ##   roots in strictly ascending byte order (§9.1; INTERFACE §1.2);
+  ## - a `.size` bound only on tstr and bstr, its minimum at most its maximum.
+  ## Run it after acceptance's limits (`checkModel`): it encodes each arm.
+  for i in 1 ..< m.declarations.len:
+    if m.declarations[i].name <= m.declarations[i - 1].name:
+      return err("its declarations are not in canonical order")
+  for i in 1 ..< m.implemented.len:
+    if cmpBytes(m.implemented[i - 1], m.implemented[i]) >= 0:
+      return err("its _implements roots are not in strictly ascending order")
+  for d in m.declarations:
+    if d.kind == dkMethod:
+      continue
+    if d.kind != dkType and not d.body.isMapLike:
+      return err("the body of " & d.name & " is not a map or a choice of maps")
+    var work = @[d.body]
+    while work.len > 0:
+      let n = work.pop()
+      case n.kind
+      of snPrimitive:
+        if n.size.isSome:
+          if n.scalar notin {skTstr, skBstr}:
+            return err(d.name & ": a .size bound on " & $n.scalar)
+          if n.size.get[0] > n.size.get[1]:
+            return err(d.name & ": a .size minimum exceeds its maximum")
+      of snMap:
+        for i, f in n.fields:
+          if i > 0 and f.name <= n.fields[i - 1].name:
+            return err(d.name & ": map fields are not in strictly ascending order")
+          work.add(f.node)
+      of snList:
+        work.add(n.element)
+      of snTuple:
+        work.add(n.items)
+      of snChoice:
+        if n.arms.len < 2:
+          return err(d.name & ": a choice with fewer than two arms")
+        var last: seq[byte]
+        for i, a in n.arms:
+          let key = encodeCbor(toCbor(a))
+          if i > 0 and cmpBytes(last, key) >= 0:
+            return err(d.name & ": choice arms are not in strictly ascending order")
+          last = key
+          work.add(a)
+      of snLiteral, snLocalRef, snImportedRef:
+        discard
+  checkAliasCycles(m)
 
 proc buildSchema*(
     source: string, ctx: SchemaContext, role = Opt.none(SchemaRole)

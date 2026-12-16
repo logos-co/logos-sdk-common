@@ -1362,6 +1362,141 @@ suite "describe: the names a reader refuses (DECISIONS G1072)":
     check unsorted.isErr
     check "canonical order" in unsorted.error
 
+  proc decl(v: CborValue, name: string): CborValue =
+    for d in v.list("documents")[0].list("declarations"):
+      if d.text("name") == name:
+        return d
+    raiseAssert "no declaration " & name
+
+  proc node(kind: string, more: varargs[CborEntry]): CborValue =
+    cborMap(@[(cbor("node"), cbor(kind))] & @more)
+
+  test "what construction guarantees about bodies is checked before anything reads them (G1072)":
+    # Before: `cmap.nim` followed the aliases forever, and read the members
+    # of a body that is not a map (a FieldDefect).
+    let cycle = edited(
+      proc(v: CborValue) =
+        v.decl("coverage.sign").put(
+          "body", node("local-reference", (cbor("target"), cbor("coverage.widths")))
+        )
+        v.decl("coverage.widths").put(
+          "body", node("local-reference", (cbor("target"), cbor("coverage.sign")))
+        )
+    )
+    check cycle.isErr
+    check "coverage.sign, coverage.widths form a cycle (G153)" in cycle.error
+    let bodies = [
+      node("primitive", (cbor("scalar"), cbor("bool"))),
+      node("list", (cbor("element"), node("primitive", (cbor("scalar"), cbor("bool"))))),
+      node("tuple", (cbor("items"), cborArray())),
+      node("local-reference", (cbor("target"), cbor("coverage.widths"))),
+    ]
+    for half in ["coverage.mark_request", "coverage.mark_response"]:
+      for body in bodies:
+        checkpoint half & " = " & body.text("node")
+        let (h, b) = (half, body)
+        let r = edited(
+          proc(v: CborValue) =
+            v.decl(h).put("body", b)
+        )
+        check r.isErr
+        check ("the body of " & half & " is not a map or a choice of maps") in r.error
+    # An event whose body is a list.
+    let event = edited(
+      proc(v: CborValue) =
+        let e = decodeCbor(encodeCbor(v.decl("coverage.widths"))).get
+        e.put("kind", cbor("event"))
+        e.put("name", cbor("coverage.widths_event"))
+        e.put("subtree", cbor(newSeq[byte](32)))
+        e.put("body", bodies[1])
+        v.list("documents")[0].field("declarations").items.add(e)
+    )
+    check event.isErr
+    check "the body of coverage.widths_event is not a map" in event.error
+
+  test "a reference to anything but a named type is refused (G1072; COMMITMENT §3.1 step 6)":
+    let local = edited(
+      proc(v: CborValue) =
+        v.decl("coverage.widths").field("body").list("fields")[0].put(
+          "node",
+          node("local-reference", (cbor("target"), cbor("coverage.mark_request"))),
+        )
+    )
+    check local.isErr
+    check "a local reference to no type coverage.mark_request" in local.error
+    var subtree: Digest
+    for (n, _, root) in pinnedContext().common:
+      if n == "logos.schema_request":
+        subtree = root
+    let common = edited(
+      proc(v: CborValue) =
+        v.decl("coverage.widths").field("body").list("fields")[0].put(
+          "node",
+          node(
+            "imported-reference",
+            (cbor("document"), cbor("common")),
+            (cbor("target"), cbor("logos.schema_request")),
+            (cbor("root"), cbor(@(pinnedContext().commonRoot))),
+            (cbor("subtree"), cbor(@subtree)),
+          ),
+        )
+    )
+    check common.isErr
+    check "the common reference logos.schema_request is not a type" in common.error
+
+  test "fields, arms and bounds in the order and form construction gives them (G1072)":
+    # Before, each of these read when its derived parts were written for it:
+    # the final comparison writes the model's own order back.
+    proc refused(edit: proc(v: CborValue), says: string) =
+      let r = edited(edit)
+      check r.isErr
+      if r.isErr:
+        checkpoint r.error
+        check says in r.error
+
+    refused(
+      proc(v: CborValue) =
+        let fs = v.decl("coverage.widths").field("body").field("fields")
+        swap(fs.items[0], fs.items[1]),
+      "coverage.widths: map fields are not in strictly ascending order",
+    )
+    refused(
+      proc(v: CborValue) =
+        let fs = v.decl("coverage.widths").field("body").field("fields")
+        fs.items[1] = decodeCbor(encodeCbor(fs.items[0])).get,
+      "coverage.widths: map fields are not in strictly ascending order",
+    )
+    refused(
+      proc(v: CborValue) =
+        let arms = v.decl("coverage.flag").field("body").field("arms")
+        swap(arms.items[0], arms.items[1]),
+      "coverage.flag: choice arms are not in strictly ascending order",
+    )
+    refused(
+      proc(v: CborValue) =
+        let arms = v.decl("coverage.flag").field("body").field("arms")
+        arms.items.setLen(1),
+      "coverage.flag: a choice with fewer than two arms",
+    )
+    for (field, size, says) in [
+      ("code", (9'u64, 8'u64), "a .size minimum exceeds its maximum"),
+      ("small", (1'u64, 1'u64), "a .size bound on uint8"),
+    ]:
+      let (f, b) = (field, size)
+      refused(
+        proc(v: CborValue) =
+          for x in v.decl("coverage.widths").field("body").list("fields"):
+            if x.text("name") == f:
+              let n = x.field("node")
+              let bound = cborMap((cbor("min"), cbor(b[0])), (cbor("max"), cbor(b[1])))
+              if n.field("size").isNil:
+                n.entries.add((cbor("size"), bound))
+              else:
+                n.put("size", bound)
+        ,
+        "coverage.widths: " & says,
+      )
+
   test "a configuration's names":
     for f in descriptionFixtures:
       if f.configuration.len == 0:
