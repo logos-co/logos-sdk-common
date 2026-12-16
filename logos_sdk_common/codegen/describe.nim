@@ -361,9 +361,36 @@ func encodingOrder(fields: openArray[SchemaField]): seq[int] =
       cmp(x.len, y.len)
   )
 
-func nodeValue(n: SchemaNode, s: SchemaSet, refs: Refs): Result[CborValue, string] =
+const BodyDepth = 6
+  ## The arrays and maps a declaration's body sits in, itself included: the
+  ## description, `documents` (or `configuration`), a document, `declarations`,
+  ## the declaration and the body.
+
+func nesting(v: CborValue): int =
+  ## The arrays and maps `v` nests, itself included, as a decoder counts them
+  ## (`DecodeOptions.maxDepth`).
+  var stack = @[(v, 1)]
+  while stack.len > 0:
+    let (x, d) = stack.pop()
+    case x.kind
+    of ckArray:
+      result = max(result, d)
+      for y in x.items:
+        stack.add((y, d + 1))
+    of ckMap:
+      result = max(result, d)
+      for (k, y) in x.entries:
+        stack.add((k, d + 1))
+        stack.add((y, d + 1))
+    else:
+      discard
+
+func nodeValue(
+    n: SchemaNode, s: SchemaSet, refs: Refs, depth: int
+): Result[CborValue, string] =
   ## [SPEC COMMITMENT §9.1] One schema node, its references resolved and each
-  ## choice with its plan.
+  ## choice with its plan. `depth` is the arrays and maps the node's own map
+  ## sits in, itself included.
   case n.kind
   of snPrimitive:
     var es = @[entry("node", cbor("primitive")), entry("scalar", cbor($n.scalar))]
@@ -377,7 +404,7 @@ func nodeValue(n: SchemaNode, s: SchemaSet, refs: Refs): Result[CborValue, strin
   of snMap:
     var fields: seq[CborValue]
     for f in n.fields:
-      let node = ?nodeValue(f.node, s, refs)
+      let node = ?nodeValue(f.node, s, refs, depth + 3) # fields, field, node
       fields.add(
         cborMap(
           entry("name", cbor(f.name)),
@@ -393,20 +420,32 @@ func nodeValue(n: SchemaNode, s: SchemaSet, refs: Refs): Result[CborValue, strin
       )
     )
   of snList:
-    let element = ?nodeValue(n.element, s, refs)
+    let element = ?nodeValue(n.element, s, refs, depth + 1)
     ok(cborMap(entry("node", cbor("list")), entry("element", element)))
   of snTuple:
     var items: seq[CborValue]
     for x in n.items:
-      items.add(?nodeValue(x, s, refs))
+      items.add(?nodeValue(x, s, refs, depth + 2)) # items, item
     ok(cborMap(entry("node", cbor("tuple")), entry("items", cborArray(items))))
   of snChoice:
     var arms: seq[CborValue]
     for x in n.arms:
-      arms.add(?nodeValue(x, s, refs))
+      arms.add(?nodeValue(x, s, refs, depth + 2)) # arms, arm
     let plan = s.planTree(0, n).valueOr: # [IMPL-DECISION G1073] 4,096 nodes at most
       return err(error)
     let planned = ?planValue(plan)
+    # [IMPL-DECISION G1073] A plan level nests three arrays and maps: a plan
+    # deeper than a description reader decodes (`DefaultMaxDepth`) is refused,
+    # naming the choice, rather than written and never read.
+    let deepest = depth + nesting(planned)
+    if deepest > DefaultMaxDepth:
+      return err(
+        s.choiceAt(0, n) & ": its selection plan nests " & $deepest &
+          " arrays and maps deep in the description, past the " & $DefaultMaxDepth &
+          " a description reader decodes (DECISIONS G1073). The contract is " &
+          "valid; its description cannot carry the plan. A field with its own " &
+          "literal in each arm keeps a plan shallow"
+      )
     ok(
       cborMap(
         entry("node", cbor("choice")),
@@ -450,7 +489,7 @@ func declarationValue(
         entry("sensitive_response", cbor(d.sensitiveResponse)),
       )
     )
-  let body = ?nodeValue(d.body, s, refs)
+  let body = ?nodeValue(d.body, s, refs, BodyDepth)
   ok(
     cborMap(
       entry("kind", cbor($d.kind)),

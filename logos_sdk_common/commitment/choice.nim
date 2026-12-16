@@ -319,6 +319,11 @@ func locate(s: SchemaSet, doc: int, n: SchemaNode): string =
       return d.name & " " & toDiag(toCbor(path))
   "a node of no declaration"
 
+func choiceAt*(s: SchemaSet, doc: int, n: SchemaNode): string =
+  ## "the choice at" the first declaration of `s.docs[doc]` whose body holds
+  ## `n`, and the path to it: how refusals name a choice.
+  "the choice at " & s.locate(doc, n)
+
 func planTree*(
     s: SchemaSet, doc: int, n: SchemaNode, maxNodes = MaxPlanNodes
 ): Result[SelectionPlan, string] =
@@ -331,7 +336,7 @@ func planTree*(
   var a = initAnalyzer()
   let plan = a.analyze(s, doc, n).planTree(maxNodes)
   if plan.isErr:
-    return err("the choice at " & s.locate(doc, n) & ": " & plan.error)
+    return err(s.choiceAt(doc, n) & ": " & plan.error)
   plan
 
 func selectionPlan*(s: SchemaSet, doc: int, n: SchemaNode): Opt[SelectionPlan] =

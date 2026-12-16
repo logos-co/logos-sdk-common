@@ -815,6 +815,44 @@ suite "describe: the plan reader (Fable's review §3.3)":
     var t: PlanTally
     check planCheck(back, v, t).len >= changed
 
+  test "[IMPL-DECISION G1073] a plan deeper than a reader decodes is refused, naming the choice (Fable's review of G1073, §5)":
+    # Arms `{ f000: uint8 } / { f001: uint8 } / ...`: each plan level drops
+    # one arm and nests three arrays and maps, so some 340 arms reach the
+    # reader's 1,024 with a few hundred plan nodes.
+    func chain(n: int): string =
+      result =
+        "_module = \"demo_module\"\n\ndemo.go_response = {}\n\ndemo.go_request =\n"
+      for i in 0 ..< n:
+        result.add(if i == 0: "  {" else: "  / {")
+        result.add(" f" & intToStr(i, 3) & ": uint8 }\n")
+
+    var last = -1
+    for n in 330 .. 350:
+      let set = acceptContractSet(chain(n))
+      require set.isOk
+      let d = described(set.get).describe
+      if d.isErr:
+        checkpoint d.error
+        check d.error.startsWith(
+          "the choice at demo.go_request []: its selection plan nests "
+        )
+        check (
+          "arrays and maps deep in the description, past the 1024 a description " &
+          "reader decodes (DECISIONS G1073)"
+        ) in d.error
+        check "The contract is valid" in d.error
+        break
+      last = n
+    check last > 330 and last < 350
+    # The last one written reads back, and nests exactly as deep as a reader
+    # decodes: the refusal is not early.
+    let bytes = described(acceptContractSet(chain(last)).get).describe.get
+    check readDescription(bytes).isOk
+    var opts = defaultDecodeOptions()
+    opts.maxDepth = DefaultMaxDepth - 2
+    check decodeCbor(bytes, opts).isErr
+    echo "  the deepest plan written: ", last, " arms"
+
 suite "describe: the role reader (Fable's review §3.3)":
   test "every C member's role, raw name and path agree with its schema node":
     var read = 0
