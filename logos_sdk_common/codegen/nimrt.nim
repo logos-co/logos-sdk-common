@@ -167,7 +167,9 @@ proc commitment*(
   let (doc, _) = g.bodies.getOrDefault(declaration, (-1, nil))
   if doc < 0:
     return err(declaration & " is not declared")
-  let r = ?g.sets[doc].schemaSet.normalize(0, declaration, v)
+  # [IMPL] (DECISIONS I101, G1073) The roots, identities and selectors built at
+  # load: the schema is not hashed again for each value.
+  let r = ?g.sets[doc].normalize(0, declaration, v)
   let root = ?valueRoot(r)
   ok((r.subtreeRoot, root))
 

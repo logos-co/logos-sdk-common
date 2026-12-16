@@ -40,10 +40,29 @@ let sensor = build(mirror("IFC/3.9.2.module.cddl"), sensorContext())
 proc setOf(m: SchemaModel, ctx = pinnedContext()): SchemaSet =
   schemaSetFor(m, ctx)
 
+proc samePrepared(
+    plain, prepared: Result[ValueRoot, string], decl: string, v: CborValue
+) =
+  ## [IMPL-DECISION I101] [IMPL-DECISION G1073] The prepared set (A430-CM-01)
+  ## commits to the same root, or refuses with the same error.
+  doAssert plain.isOk == prepared.isOk,
+    decl & " " & toDiag(v) & ": accepted by one set only"
+  if plain.isOk:
+    # The value root's digest: it commits to the schema root, the subtree root
+    # and every node's identity (and, unlike `toCbor`, does not recurse).
+    let (a, b) = (valueRoot(plain.get), valueRoot(prepared.get))
+    doAssert a.isOk and b.isOk and a.get == b.get,
+      decl & " " & toDiag(v) & ": another root from the prepared set"
+  else:
+    doAssert plain.error == prepared.error, decl & ": " & plain.error
+
 proc norm(
     m: SchemaModel, decl: string, v: CborValue, ctx = pinnedContext()
 ): Result[ValueRoot, string] =
-  setOf(m, ctx).normalize(0, decl, v)
+  ## Every value this suite normalizes, through the set and the prepared set.
+  let s = setOf(m, ctx)
+  result = s.normalize(0, decl, v)
+  samePrepared(result, planned(s).normalize(0, decl, v), decl, v)
 
 proc typed(m: SchemaModel, decl, data: string, ctx = pinnedContext()): ValueRoot =
   ## The value tree of `data` (diagnostic notation) under `decl`.
@@ -58,7 +77,10 @@ proc rejects(m: SchemaModel, decl: string, v: CborValue, ctx = pinnedContext()):
   r.isErr
 
 proc rejectsBytes(m: SchemaModel, decl, data: string): bool =
-  setOf(m).normalizeBytes(0, decl, hexBytes(data)).isErr
+  let s = setOf(m)
+  let r = s.normalizeBytes(0, decl, hexBytes(data))
+  samePrepared(r, planned(s).normalizeBytes(0, decl, hexBytes(data)), decl, cbor(data))
+  r.isErr
 
 proc fieldSeg(name: string): PathSegment =
   PathSegment(kind: psField, field: name)
@@ -1557,3 +1579,54 @@ suite "hash: forged chunks (A430-CM-03, CM-04)":
     let r = verifyPhysicalProof(parseView(wire(bad)).get)
     check r.isErr
     check "does not hash to its record" in $r.error
+
+suite "commitment: the prepared set (DECISIONS I101, G1073)":
+  test "[IMPL-DECISION I101] [IMPL-DECISION G1073] its schema roots, subtree roots and node identities are those of its set (A430-CM-01)":
+    var nodes = 0
+    for (m, ctx) in [
+      (appB, pinnedContext()),
+      (build(mirror("CMT/app-b1.input.cddl")), pinnedContext()),
+      (sensor, sensorContext()),
+      (common, pinnedContext()),
+    ]:
+      let s = setOf(m, ctx)
+      let p = planned(s)
+      for d in 0 ..< s.docs.len:
+        let doc = s.docs[d]
+        check p.schemaRootOf(d) == schemaRoot(doc)
+        for x in doc.declarations:
+          if x.kind == dkMethod:
+            continue
+          let decl = x # a copy the walk can capture
+          check p.subtreeRoot(d, decl.name).get == declarationRoot(doc, decl)
+          var path: seq[PathSegment]
+          proc walk(n: SchemaNode) =
+            let known = p.identityAt(d, n)
+            if known.isSome:
+              inc nodes
+              check known.get == nodeIdentity(doc, decl, path).get
+            case n.kind
+            of snMap:
+              for f in n.fields:
+                path.add(fieldSeg(f.name))
+                walk(f.node)
+                path.setLen(path.len - 1)
+            of snList:
+              path.add(elemSeg())
+              walk(n.element)
+              path.setLen(path.len - 1)
+            of snTuple:
+              for i, x in n.items:
+                path.add(posSeg(i))
+                walk(x)
+                path.setLen(path.len - 1)
+            of snChoice:
+              for i, x in n.arms:
+                path.add(armSeg(i))
+                walk(x)
+                path.setLen(path.len - 1)
+            else:
+              discard
+
+          walk(decl.body)
+    check nodes > 100

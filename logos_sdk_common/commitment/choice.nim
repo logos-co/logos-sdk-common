@@ -10,20 +10,32 @@
 
 {.push raises: [].}
 
-import std/[sequtils, tables]
+import std/[sequtils, sets, tables]
 import ../cbor
+import ../hash/hashinput
 import ./[schema, schemaset, selection]
 
 export schemaset, selection
 
 type PlannedSet* = object
-  ## [IMPL] (DECISIONS I101, G1073) A schema set with the selector of every
-  ## choice its values can reach, built once from it by `planned`. The set is a
-  ## copy the object owns and never changes, and a selector depends on that set
-  ## (its documents and imports), not on the choice node alone: it is only ever
-  ## used with the set it was built from, and goes when it goes.
+  ## [IMPL] (DECISIONS I101, G1073) The prepared set: a schema set with what
+  ## validating and committing its values needs, built once from it by
+  ## `planned`, so that no payload pays for the schema again:
+  ## - the selector of every choice its values can reach (G1073);
+  ## - each document's schema root;
+  ## - the schema identity of every node of every declaration body
+  ##   (COMMITMENT §4): the declaration's subtree root at the body, a leaf
+  ##   hash or a structural subtree root below it.
+  ## The set is a copy the object owns and never changes, and what was built
+  ## depends on that set (its documents and imports), not on a node alone: it
+  ## is only ever used with the set it was built from, and goes when it goes.
   base: SchemaSet
   selectors: Table[(int, pointer), (SchemaNode, Selector)]
+  roots: seq[Digest]
+  ids: Table[(int, pointer), (SchemaNode, Digest)]
+  shared: HashSet[(int, pointer)]
+    ## nodes met at more than one path, whose identity depends on the path:
+    ## computed per call
 
 # Planned sets ----------------------------------------------------------------------
 
@@ -48,19 +60,71 @@ func addChoices(
   else:
     discard
 
+func addIds(
+    p: var PlannedSet,
+    doc: int,
+    m: SchemaModel,
+    d: Declaration,
+    path: var seq[PathSegment],
+    n: SchemaNode,
+) =
+  ## [SPEC COMMITMENT §4] The identity of every node below `n`, at `path`.
+  let id =
+    if path.len == 0:
+      declarationRoot(m, d) # [IMPL-DECISION G152] also for leaf bodies
+    elif n.isLeaf:
+      digestOf(dSchemaLeaf, leafPayload(m.modelId, d, path, n))
+    else:
+      digestOf(dSchemaNode, structuralPayload(m.modelId, d, path, n))
+  let k = (doc, cast[pointer](n))
+  if k notin p.shared:
+    let known = p.ids.getOrDefault(k, (SchemaNode(nil), default(Digest)))
+    if known[0].isNil:
+      p.ids[k] = (n, id)
+    elif known[1] != id:
+      p.ids.del(k)
+      p.shared.incl(k)
+  case n.kind
+  of snMap:
+    for f in n.fields:
+      path.add(PathSegment(kind: psField, field: f.name))
+      p.addIds(doc, m, d, path, f.node)
+      path.setLen(path.len - 1)
+  of snList:
+    path.add(PathSegment(kind: psListElement))
+    p.addIds(doc, m, d, path, n.element)
+    path.setLen(path.len - 1)
+  of snTuple:
+    for i, x in n.items:
+      path.add(PathSegment(kind: psTuplePosition, index: uint64(i)))
+      p.addIds(doc, m, d, path, x)
+      path.setLen(path.len - 1)
+  of snChoice:
+    for i, x in n.arms:
+      path.add(PathSegment(kind: psChoiceArm, index: uint64(i)))
+      p.addIds(doc, m, d, path, x)
+      path.setLen(path.len - 1)
+  else:
+    discard
+
 func planned*(s: SchemaSet): PlannedSet =
   ## [IMPL] (DECISIONS I101, G1073) `s` prepared: the selector of every choice
   ## in the bodies of its documents' type, request, response and event
   ## declarations (every choice a value can reach, since references lead only to
-  ## declarations of the set). A choice no plan separates gets a selector that
+  ## declarations of the set), each document's schema root, and the identity of
+  ## every node of those bodies. A choice no plan separates gets a selector that
   ## rejects every value at it, as validation does.
   result.base = s
   var a = initAnalyzer()
   var work = 0
   for d in 0 ..< s.docs.len:
-    for decl in s.docs[d].declarations:
+    let m = s.docs[d]
+    result.roots.add(schemaRoot(m))
+    for decl in m.declarations:
       if decl.kind != dkMethod:
         result.addChoices(a, d, decl.body, work)
+        var path: seq[PathSegment]
+        result.addIds(d, m, decl, path, decl.body)
 
 func schemaSet*(p: PlannedSet): lent SchemaSet =
   ## The set `p` was built from.
@@ -73,6 +137,20 @@ func selectorOf*(p: PlannedSet, doc: int, n: SchemaNode): Opt[Selector] =
   if node.isNil or cast[pointer](node) != cast[pointer](n):
     return Opt.none(Selector)
   Opt.some(sel)
+
+func schemaRootOf*(p: PlannedSet, doc: int): Digest =
+  ## [SPEC COMMITMENT §9.1] The schema root of `p.schemaSet.docs[doc]`, as
+  ## `schemaRoot` computes it.
+  p.roots[doc]
+
+func identityAt*(p: PlannedSet, doc: int, n: SchemaNode): Opt[Digest] =
+  ## [SPEC COMMITMENT §4] The schema identity `planned` computed for the node
+  ## `n` of `p.schemaSet.docs[doc]`; none for a node it did not reach, or one met
+  ## at more than one path.
+  let (node, id) = p.ids.getOrDefault((doc, cast[pointer](n)))
+  if node.isNil or cast[pointer](node) != cast[pointer](n):
+    return Opt.none(Digest)
+  Opt.some(id)
 
 func selectorIn*(
     p: ptr PlannedSet, s: SchemaSet, cache: var WalkCache, doc: int, n: SchemaNode

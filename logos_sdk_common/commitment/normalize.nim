@@ -26,9 +26,11 @@ type
 
   Normalizer = object
     set: ptr SchemaSet
+    prepared: ptr PlannedSet
+      ## [IMPL] (DECISIONS I101, G1073) the identities and selectors built once,
+      ## or nil: then each is computed once per value
     ids: Table[string, Digest]
     walk: WalkCache
-      ## [IMPL] (DECISIONS G1073) the selectors this value's choices needed
 
 func siteKey(s: Site): string =
   let b = encodeCbor(toCbor(s.path))
@@ -104,6 +106,10 @@ func scalarOf(kind: ScalarKind, v: CborValue): ScalarData =
     bytesScalar(v.bytes)
 
 func id(n: var Normalizer, site: Site): Digest =
+  if not n.prepared.isNil:
+    let known = n.prepared[].identityAt(site.doc, site.node)
+    if known.isSome:
+      return known.get
   let k = siteKey(site)
   if k notin n.ids:
     n.ids[k] = n.set[].identityOf(site)
@@ -166,7 +172,7 @@ func enter(
     if site.node.kind == snImportedRef:
       site = ?n.set[].throughLocal(?n.set[].importedSite(site))
     else:
-      let sel = selectorIn(nil, n.set[], n.walk, site.doc, site.node)
+      let sel = selectorIn(n.prepared, n.set[], n.walk, site.doc, site.node)
       if sel.verdict != vValid:
         return err("the choice has no selection plan")
       let arm = sel.select(v, n.walk)
@@ -298,12 +304,11 @@ func value(
     if not started:
       produced = n.finish(stack.pop())
 
-func normalizeAt*(s: SchemaSet, site: Site, v: CborValue): Result[ValueNode, string] =
-  ## The value node of `v` at `site` (a declaration body or any node below one).
-  ## A failure in the marked scope wipes the members built so far
-  ## [DECISIONS G276].
+func normalizeWith(
+    s: SchemaSet, prepared: ptr PlannedSet, site: Site, v: CborValue
+): Result[ValueNode, string] =
   var
-    n = Normalizer(set: addr s, walk: initWalkCache())
+    n = Normalizer(set: addr s, prepared: prepared, walk: initWalkCache())
     stack: seq[Frame]
   result = n.value(stack, site, v, 0)
   if result.isErr and inMarkedScope():
@@ -312,6 +317,17 @@ func normalizeAt*(s: SchemaSet, site: Site, v: CborValue): Result[ValueNode, str
         wipe(m)
       for (_, m) in f.positions:
         wipe(m)
+
+func normalizeAt*(s: SchemaSet, site: Site, v: CborValue): Result[ValueNode, string] =
+  ## The value node of `v` at `site` (a declaration body or any node below one).
+  ## A failure in the marked scope wipes the members built so far
+  ## [DECISIONS G276].
+  s.normalizeWith(nil, site, v)
+
+func normalizeAt*(p: PlannedSet, site: Site, v: CborValue): Result[ValueNode, string] =
+  ## As `normalizeAt` over `p.schemaSet`, with the identities and selectors
+  ## `planned` built [IMPL] (DECISIONS I101, G1073): the same node.
+  p.schemaSet.normalizeWith(addr p, site, v)
 
 func normalize*(
     s: SchemaSet, doc: int, declaration: string, v: CborValue
@@ -332,6 +348,38 @@ func normalize*(
     )
   )
 
+func subtreeRoot*(p: PlannedSet, doc: int, declaration: string): Opt[Digest] =
+  ## [SPEC COMMITMENT §4] The subtree root of the named type, request, response
+  ## or event declaration of `p.schemaSet.docs[doc]`, as `planned` computed it.
+  let d = p.schemaSet.docs[doc].find(declaration)
+  if d.isNone or d.get.kind == dkMethod:
+    return Opt.none(Digest)
+  let known = p.identityAt(doc, d.get.body)
+  if known.isSome:
+    return known
+  Opt.some(declarationRoot(p.schemaSet.docs[doc], d.get))
+
+func normalize*(
+    p: PlannedSet, doc: int, declaration: string, v: CborValue
+): Result[ValueRoot, string] =
+  ## As `normalize` over `p.schemaSet`, with the schema root, subtree roots,
+  ## identities and selectors `planned` built [IMPL] (DECISIONS I101, G1073):
+  ## the same root, without hashing the schema for each value.
+  let s = p.schemaSet
+  let d = s.docs[doc].find(declaration)
+  if d.isNone or d.get.kind == dkMethod:
+    return err(declaration & " is not a type, request, response or event declaration")
+  let m = s.docs[doc]
+  let node = ?p.normalizeAt(declSite(doc, d.get), v)
+  ok(
+    ValueRoot(
+      modelId: m.modelId,
+      schemaRoot: p.schemaRootOf(doc),
+      subtreeRoot: p.subtreeRoot(doc, declaration).get,
+      node: node,
+    )
+  )
+
 func normalizeBytes*(
     s: SchemaSet, doc: int, declaration: string, data: openArray[byte]
 ): Result[ValueRoot, string] =
@@ -339,3 +387,11 @@ func normalizeBytes*(
   let v = decodeCbor(data).valueOr:
     return err("not Logos deterministic CBOR: " & $error)
   s.normalize(doc, declaration, v)
+
+func normalizeBytes*(
+    p: PlannedSet, doc: int, declaration: string, data: openArray[byte]
+): Result[ValueRoot, string] =
+  ## As `normalizeBytes` over the prepared set.
+  let v = decodeCbor(data).valueOr:
+    return err("not Logos deterministic CBOR: " & $error)
+  p.normalize(doc, declaration, v)

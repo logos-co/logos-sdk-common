@@ -39,14 +39,16 @@ type
       ## `doc` indexes
     surface*: CallSurface
     maxDepth*: int ## [SPEC INTERFACE §4.5.1] the payload depth limit, >= 128
-    sets: seq[SchemaSet] ## one per `documents` entry
+    sets: seq[PlannedSet]
+      ## one per `documents` entry, prepared once: the selectors of its
+      ## choices, its roots and its identities (DECISIONS I101, G1073)
 
 func newValidator(
     docs: seq[Contract], surface: CallSurface, ctx: SchemaContext, maxDepth: int
 ): ContractValidator =
   var v = ContractValidator(documents: docs, surface: surface, maxDepth: maxDepth)
   for c in docs:
-    v.sets.add(schemaSetFor(c.model, ctx))
+    v.sets.add(planned(schemaSetFor(c.model, ctx)))
   v
 
 func newValidator(s: ContractSet, maxDepth: int): ContractValidator =
@@ -110,11 +112,12 @@ func decodePayload*(
 func validateAgainst(
     v: ContractValidator, doc: int, declaration: string, x: CborValue, code: ErrorCode
 ): Result[void, PayloadError] =
-  let set = v.sets[doc]
-  let d = set.docs[0].find(declaration)
+  # [IMPL] (DECISIONS I101, G1073) Over the set prepared with the validator:
+  # no choice is prepared again for a value.
+  let d = v.sets[doc].schemaSet.docs[0].find(declaration)
   if d.isNone:
     return err(PayloadError(code: code, msg: declaration & " is not declared"))
-  set.validatePath(0, d.get.body, x).isOkOr:
+  v.sets[doc].validatePath(0, d.get.body, x).isOkOr:
     return err(
       PayloadError(
         code: code,
