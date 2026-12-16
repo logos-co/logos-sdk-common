@@ -66,6 +66,21 @@ func rareShape(perGroup: int): string =
     else:
       result.add(line & "\n")
 
+func workArm(fields: string, at = -1, value = 0): string =
+  ## An arm of `workShape`: the twelve fields, `uint8` except `at`, which holds
+  ## the literal `value`, then `fields`.
+  result = "{"
+  for f in 0 ..< 12:
+    result.add(" a" & intToStr(f, 2) & ": ")
+    result.add(
+      if f == at:
+        $value
+      else:
+        "uint8"
+    )
+    result.add(",")
+  result.add(fields & " }")
+
 func workShape(textArms: int): string =
   ## Fable's shape (the review of G1073, §2.2), every field required:
   ## - twelve fields `a00` .. `a11`, `uint8` in every arm except as below;
@@ -76,32 +91,19 @@ func workShape(textArms: int): string =
   ## - `textArms` arms, each with its own text literal in `z00`.
   ## The twelve fields come first and give 3^12 arm sets, each holding the
   ## rare pair, and a step on one tests every text literal on every arm.
-  func arm(fields: string, at = -1, value = 0): string =
-    result = "{"
-    for f in 0 ..< 12:
-      result.add(" a" & intToStr(f, 2) & ": ")
-      result.add(
-        if f == at:
-          $value
-        else:
-          "uint8"
-      )
-      result.add(",")
-    result.add(fields & " }")
-
   var arms = @[
-    arm(" z00: bool, z01: uint8"),
-    arm(" z00: tstr, z01: uint8"),
-    arm(" z00: true"),
-    arm(" z00: false"),
+    workArm(" z00: bool, z01: uint8"),
+    workArm(" z00: tstr, z01: uint8"),
+    workArm(" z00: true"),
+    workArm(" z00: false"),
   ]
   for f in 0 ..< 12:
     for v in 1 .. 2:
-      arms.add(arm(" z02: \"l" & $(2 * f + v) & "\"", f, v))
+      arms.add(workArm(" z02: \"l" & $(2 * f + v) & "\"", f, v))
   for t in 0 ..< textArms:
-    arms.add(arm(" z00: \"t" & $t & "\""))
-  result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\ndemo.go_request =\n"
-  result.add("  " & arms.join("\n  / ") & "\n")
+    arms.add(workArm(" z00: \"t" & $t & "\""))
+  "_module = \"demo_module\"\n\ndemo.go_response = {}\n\ndemo.go_request =\n  " &
+    arms.join("\n  / ") & "\n"
 
 func scanValue(groups, perGroup, group, arm: int): CborValue =
   ## A value of arm `arm` of group `group`: its required fields only.
