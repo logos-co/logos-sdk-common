@@ -521,11 +521,24 @@ func pick(
     records: CborValue,
     leaf: CborValue,
     k: Opt[uint64],
+    baseCount: uint64,
     parent: NodeKind,
     parentSchema: Digest,
 ): Result[Expect, ViewError] =
-  ## The one record labelled `leaf`, through the branches covering base record `k`.
+  ## The one record labelled `leaf`, through the branches covering base record
+  ## `k` of the collection's `baseCount`.
+  ## [SPEC HASH §5; §8 l.1054] The branches are taken level by level: a
+  ## payload cannot show its level, but the walk knows it. Below a branch of
+  ## 256^j base records come the branches of 256^(j-1), or base records when
+  ## j is 1, so no step is skipped or repeated.
   var recs = records.items
+  # The size of the branches at this level: the top level's when the
+  # collection has more than 256 base records; below 256, none.
+  var size =
+    if baseCount > uint64(Fanout):
+      branchSize(baseCount)
+    else:
+      0'u64
   while true:
     var found: seq[Expect]
     for x in recs:
@@ -540,12 +553,27 @@ func pick(
     let e = found[0]
     if e.kind != nkBranch:
       return ok(e)
+    if size < uint64(Fanout):
+      return fail[Expect](veProof, "a branch record where base records belong")
     let f = ?rp.take(e)
     let l = parseLabel(e.label).get
     if f[3] != cbor($parent) or f[4] != cbor(l.a) or f[5] != cbor(l.b) or
         e.schema != parentSchema:
       return fail[Expect](veProof, "a branch does not match its record")
     recs = f[6].items
+    size = size div uint64(Fanout)
+    var below: seq[ParsedRecord]
+    for x in recs:
+      below.add(parseChildRecord(x).get) # `take` checked the payload
+    if size == 1:
+      for r in below:
+        if r.kind == nkBranch:
+          return fail[Expect](veProof, "a branch of 256 base records holds a branch")
+    else:
+      checkBranchRanges(below, l.a, l.b, size, parentSchema).isOkOr:
+        return fail[Expect](
+          veProof, "a branch's children are not the next level's branches: " & $error
+        )
 
 func finish(rp: Replay): Result[void, ViewError] =
   if rp.next != rp.steps.len:
@@ -696,7 +724,7 @@ func verifyAgainst(
       let f = ?rp.take(e)
       if has and f[3] != cbor(uint64(vsite.node.fields.len)):
         return fail[void](veSchema, "the map's field count differs from its schema")
-      let rec = ?rp.pick(f[4], fieldLabel(seg.field), k, nkMap, e.schema)
+      let rec = ?rp.pick(f[4], fieldLabel(seg.field), k, f[3].uint, nkMap, e.schema)
       ?rp.needSchema(rec.schema, fsite, "a field")
       case rec.kind
       of nkAbsent:
@@ -741,14 +769,20 @@ func verifyAgainst(
         ?rp.needSchema(toDigest(f[3]).get, esite, "the list element schema")
       var rec: Expect
       if n <= ListChunk:
-        rec = ?rp.pick(f[5], indexLabel(idx), Opt.none(uint64), nkList, e.schema)
+        rec = ?rp.pick(f[5], indexLabel(idx), Opt.none(uint64), n, nkList, e.schema)
       else:
         let
           ci = idx div ListChunk
           start = ci * ListChunk
           count = min(ListChunk.uint64, n - start)
-        let chunk =
-          ?rp.pick(f[5], indexRangeLabel(start, count), Opt.some(ci), nkList, e.schema)
+        let chunk = ?rp.pick(
+          f[5],
+          indexRangeLabel(start, count),
+          Opt.some(ci),
+          ceilDiv(n, uint64(ListChunk)),
+          nkList,
+          e.schema,
+        )
         if chunk.kind == nkPackedChunk:
           if has and pack.isNone:
             return fail[void](veSchema, "the schema's list does not pack")
@@ -784,7 +818,9 @@ func verifyAgainst(
         let g = ?rp.take(chunk)
         if g[3] != f[3] or g[4] != cbor(start) or g[5] != cbor(count):
           return fail[void](veProof, "the list chunk does not match its list")
-        rec = ?rp.pick(g[6], indexLabel(idx), Opt.none(uint64), nkListChunk, e.schema)
+        rec = ?rp.pick(
+          g[6], indexLabel(idx), Opt.none(uint64), count, nkListChunk, e.schema
+        )
       e = rec
       e.label = nil
       site = esite
@@ -802,8 +838,9 @@ func verifyAgainst(
           PathSegment(kind: psTuplePosition, index: seg.index),
           vsite.node.items[int(seg.index)],
         )
-      let rec =
-        ?rp.pick(f[4], tupleLabel(seg.index), Opt.some(seg.index), nkTuple, e.schema)
+      let rec = ?rp.pick(
+        f[4], tupleLabel(seg.index), Opt.some(seg.index), f[3].uint, nkTuple, e.schema
+      )
       if rec.kind != nkTupleElement:
         return fail[void](veProof, "a tuple record is a " & $rec.kind)
       ?rp.needSchema(rec.schema, psite, "a tuple position")
@@ -874,8 +911,14 @@ func verifyAgainst(
         let cn = min(StringChunk.uint64, total - cs)
         if seg.start + seg.length > cs + cn:
           return fail[void](vePath, "the range crosses a 4096-byte chunk boundary")
-        let chunk =
-          ?rp.pick(f[4], byteRangeLabel(cs, cn), Opt.some(ci), e.kind, e.schema)
+        let chunk = ?rp.pick(
+          f[4],
+          byteRangeLabel(cs, cn),
+          Opt.some(ci),
+          ceilDiv(total, uint64(StringChunk)),
+          e.kind,
+          e.schema,
+        )
         let g = ?rp.take(chunk)
         if g[3] != cbor(total) or g[4] != cbor(cs) or g[5] != cbor(cn):
           return fail[void](veProof, "the string chunk does not match its string")

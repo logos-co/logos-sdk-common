@@ -165,7 +165,7 @@ const ValueNodeKinds* = {
   ## Node kinds that can carry a whole value: the child of a field, tuple
   ## element, choice arm, reference, value root, or a list element.
 
-func ceilDiv(a, b: uint64): uint64 =
+func ceilDiv*(a, b: uint64): uint64 =
   ## `a / b` rounded up, for `b > 0`, without the wrap of `(a + b - 1) div b`
   ## near 2^64 (A430-CM-08).
   if a == 0:
@@ -253,7 +253,7 @@ func checkBase(
     raiseAssert "not a collection kind"
   ok()
 
-func branchSize(baseCount: uint64): uint64 =
+func branchSize*(baseCount: uint64): uint64 =
   ## [SPEC HASH §5] The base records each top-level branch represents: the
   ## smallest 256^k that leaves at most 256 branches. Any count of a uint64
   ## needs at most 256^7.
@@ -262,7 +262,7 @@ func branchSize(baseCount: uint64): uint64 =
     size *= uint64(Fanout)
   size
 
-func checkBranchRanges(
+func checkBranchRanges*(
     records: seq[ParsedRecord], start, count, size: uint64, schema: Digest
 ): Result[void, HashError] =
   ## Branch records covering `count` base records from `start`, `size` each

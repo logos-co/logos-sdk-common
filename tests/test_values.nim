@@ -1515,6 +1515,41 @@ suite "hash: forged chunks (A430-CM-03, CM-04)":
     check checkValuePayload(dListChunk, cut).isOk
     check failure(wire(forged(v, cut))) == Opt.some(veProof)
 
+  test "[HSH-0159] a proof takes every branch level once: none skipped, none repeated (HASH §8 l.1054)":
+    # 65,537 elements: the top level's second branch, (65536, 1), holds one
+    # branch (65536, 1) of 256, which holds the element's record.
+    let v = viewAt(generated("uint8-tuple", 65_537), [tuplePosition(65_536)])
+    check v.domains == @[dTupleElement, dBranch, dBranch, dTuple, dValueRoot]
+    check accepted(wire(v))
+    proc digest(s: ProofStep): Digest =
+      digestOf(s.domain, s.payload)
+
+    proc topped(below: seq[ProofStep]): VerifiedView =
+      ## `v` with `below` (bottom-up) under its tuple, the tuple's record of
+      ## its top step and the value root computed again.
+      result = v
+      let (tup, root) = (v.proof[3], v.proof[4])
+      var t = tup
+      t.payload = swapBytes(tup.payload, digest(v.proof[2]), digest(below[^1]))
+      var r = root
+      r.payload = swapBytes(root.payload, digest(tup), digest(t))
+      result.proof = below & @[t, r]
+      result.valueRoot = digest(r)
+
+    let (element, lower, upper) = (v.proof[0], v.proof[1], v.proof[2])
+    # Each branch payload is canonical on its own; only the level is wrong.
+    check checkValuePayload(dBranch, lower.payload).isOk
+    check checkValuePayload(dBranch, upper.payload).isOk
+    # The one-child level skipped: the top record names the branch of 256.
+    let skipped = topped(@[element, lower])
+    check failure(wire(skipped)) == Opt.some(veProof)
+    # The one-child level repeated: a second one-child branch above it.
+    var again = upper
+    again.payload = swapBytes(upper.payload, digest(lower), digest(upper))
+    check checkValuePayload(dBranch, again.payload).isOk
+    let repeated = topped(@[element, lower, upper, again])
+    check failure(wire(repeated)) == Opt.some(veProof)
+
   test "a step that does not hash to its record is refused before its shape is read":
     let v = viewAt(generated("packed-uint8-list", 300), [listIndex(260)])
     var bad = v
