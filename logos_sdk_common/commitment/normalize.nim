@@ -68,6 +68,16 @@ func throughLocal*(s: SchemaSet, site: Site): Result[Site, string] =
     cur = declSite(cur.doc, d.get)
   err("local references form a cycle without structure")
 
+func throughLocal(n: Normalizer, site: Site): Result[Site, string] =
+  ## As `throughLocal` over the set, with the end of the chain of aliases
+  ## `planned` found [IMPL] (DECISIONS G1073): one lookup, not a step per alias
+  ## for every node committed.
+  if not n.prepared.isNil and site.node.kind == snLocalRef:
+    let e = n.prepared[].aliasEnd(site.doc, site.node)
+    if e.isSome:
+      return ok(declSite(site.doc, n.set[].docs[site.doc].declarations[e.get]))
+  n.set[].throughLocal(site)
+
 func importedSite*(s: SchemaSet, site: Site): Result[Site, string] =
   ## The declaration an imported reference at `site` names.
   let t = s.resolveImport(site.node.imported)
@@ -161,7 +171,7 @@ func enter(
   ## is pushed and the result is nil. Imported references and choice arms are
   ## followed here and wrapped when the inner node is built.
   var
-    site = ?n.set[].throughLocal(at)
+    site = ?n.throughLocal(at)
     wrappers: seq[Wrapper]
   while site.node.kind in {snImportedRef, snChoice}:
     for w in wrappers:
@@ -170,7 +180,7 @@ func enter(
         return err("references and choice arms form a cycle without structure")
     var w = Wrapper(site: site, id: n.id(site), arm: -1)
     if site.node.kind == snImportedRef:
-      site = ?n.set[].throughLocal(?n.set[].importedSite(site))
+      site = ?n.throughLocal(?n.set[].importedSite(site))
     else:
       let sel = selectorIn(n.prepared, n.set[], n.walk, site.doc, site.node)
       if sel.verdict != vValid:
@@ -183,7 +193,7 @@ func enter(
       )
       w.arm = arm.get
       w.armId = n.id(arms)
-      site = ?n.set[].throughLocal(arms)
+      site = ?n.throughLocal(arms)
     wrappers.add(w)
 
   let id = n.id(site)

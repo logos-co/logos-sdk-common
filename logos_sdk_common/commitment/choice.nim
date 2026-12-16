@@ -33,6 +33,8 @@ type
     shared: HashSet[(int, pointer)]
       ## nodes met at more than one path, whose identity depends on the path:
       ## computed per call
+    ends: Table[(int, pointer), (SchemaNode, int)]
+      ## a local reference -> the declaration its chain of aliases ends at
 
   PlannedSet* = object
     ## [IMPL] (DECISIONS I101, G1073) The prepared set: a schema set with what
@@ -42,7 +44,9 @@ type
     ## - each document's schema root;
     ## - the schema identity of every node of every declaration body
     ##   (COMMITMENT §4): the declaration's subtree root at the body, a leaf
-    ##   hash or a structural subtree root below it.
+    ##   hash or a structural subtree root below it;
+    ## - for every local reference, the declaration its chain of aliases ends
+    ##   at: the first whose body is not a local reference.
     ## The set is a copy the object owns and never changes, and what was built
     ## depends on that set (its documents and imports), not on a node alone: it
     ## is only ever used with the set it was built from, and goes when it goes.
@@ -123,24 +127,100 @@ func addIds(
   else:
     discard
 
+func declIndex(m: SchemaModel, name: string): int =
+  ## The index of the declaration named `name` in `m.declarations`, or -1.
+  var (lo, hi) = (0, m.declarations.high)
+  while lo <= hi:
+    let mid = (lo + hi) div 2
+    let c = cmp(m.declarations[mid].name, name)
+    if c == 0:
+      return mid
+    if c < 0:
+      lo = mid + 1
+    else:
+      hi = mid - 1
+  -1
+
+func aliasEnds(m: SchemaModel): seq[int] =
+  ## For each declaration of `m`, the declaration its chain of aliases ends at:
+  ## itself unless its body is a local reference, else the end of the chain
+  ## from the type it names. -1 when the chain names nothing, a method, or
+  ## cycles: validation and normalization then follow it step by step and
+  ## fail as before. Each declaration is looked at once.
+  const
+    unknown = -2
+    onPath = -3
+  result = newSeqWith(m.declarations.len, unknown)
+  for start in 0 ..< m.declarations.len:
+    if result[start] != unknown:
+      continue
+    var path: seq[int]
+    var at = start
+    var found = -1
+    while true:
+      if result[at] >= -1:
+        found = result[at]
+        break
+      if result[at] == onPath:
+        break # a cycle: -1
+      if m.declarations[at].kind == dkMethod:
+        result[at] = -1
+        break
+      let body = m.declarations[at].body
+      if body.kind != snLocalRef:
+        result[at] = at
+        found = at
+        break
+      result[at] = onPath
+      path.add(at)
+      at = m.declIndex(body.target)
+      if at < 0:
+        break
+    for i in path:
+      result[i] = found
+
+func addEnds(p: var Prepared, doc: int, m: SchemaModel, ends: seq[int], n: SchemaNode) =
+  ## Records the end of the alias chain of every local reference below `n`.
+  case n.kind
+  of snLocalRef:
+    let t = m.declIndex(n.target)
+    if t >= 0 and ends[t] >= 0:
+      p.ends[(doc, cast[pointer](n))] = (n, ends[t])
+  of snMap:
+    for f in n.fields:
+      p.addEnds(doc, m, ends, f.node)
+  of snList:
+    p.addEnds(doc, m, ends, n.element)
+  of snTuple:
+    for x in n.items:
+      p.addEnds(doc, m, ends, x)
+  of snChoice:
+    for x in n.arms:
+      p.addEnds(doc, m, ends, x)
+  else:
+    discard
+
 func planned*(s: SchemaSet): PlannedSet =
   ## [IMPL] (DECISIONS I101, G1073) `s` prepared: the selector of every choice
   ## in the bodies of its documents' type, request, response and event
   ## declarations (every choice a value can reach, since references lead only to
-  ## declarations of the set), each document's schema root, and the identity of
-  ## every node of those bodies. A choice no plan separates gets a selector that
-  ## rejects every value at it, as validation does.
+  ## declarations of the set), each document's schema root, the identity of
+  ## every node of those bodies, and where each local reference's chain of
+  ## aliases ends. A choice no plan separates gets a selector that rejects every
+  ## value at it, as validation does.
   let p = (ref Prepared)(base: s)
   var a = initAnalyzer()
   var work = 0
   for d in 0 ..< s.docs.len:
     let m = s.docs[d]
     p.roots.add(schemaRoot(m))
+    let ends = aliasEnds(m)
     for decl in m.declarations:
       if decl.kind != dkMethod:
         p[].addChoices(a, d, decl.body, work)
         var path: seq[PathSegment]
         p[].addIds(d, m, decl, path, decl.body)
+        p[].addEnds(d, m, ends, decl.body)
   PlannedSet(data: p)
 
 func schemaSet*(p: PlannedSet): lent SchemaSet =
@@ -168,6 +248,16 @@ func identityAt*(p: PlannedSet, doc: int, n: SchemaNode): Opt[Digest] =
   if node.isNil or cast[pointer](node) != cast[pointer](n):
     return Opt.none(Digest)
   Opt.some(id)
+
+func aliasEnd*(p: PlannedSet, doc: int, n: SchemaNode): Opt[int] =
+  ## [IMPL] (DECISIONS G1073) The index in `p.schemaSet.docs[doc].declarations`
+  ## of the declaration the local reference `n`'s chain of aliases ends at, as
+  ## `planned` found it: the first whose body is not a local reference. None
+  ## for a node it did not reach, or a chain that names nothing or cycles.
+  let (node, at) = p.data.ends.getOrDefault((doc, cast[pointer](n)), (nil, -1))
+  if node.isNil or cast[pointer](node) != cast[pointer](n):
+    return Opt.none(int)
+  Opt.some(at)
 
 func selectorIn*(
     p: ptr PlannedSet, s: SchemaSet, cache: var WalkCache, doc: int, n: SchemaNode
@@ -307,6 +397,15 @@ func enterValidate(
         return eFailed
       n = n.arms[arm.get]
     else:
+      if n.kind == snLocalRef and not plans.isNil:
+        # [IMPL] (DECISIONS G1073) The end of its chain of aliases, as
+        # `planned` found it: one lookup, not a step and a comparison with
+        # every earlier node per alias. The aliases skipped are references
+        # only, so a cycle through one still meets its end again.
+        let e = plans[].aliasEnd(doc, n)
+        if e.isSome:
+          n = s.docs[doc].declarations[e.get].body
+          continue
       let t = s.resolveRef(doc, n)
       if t.isNone:
         return eFailed

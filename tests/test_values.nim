@@ -1581,6 +1581,59 @@ suite "hash: forged chunks (A430-CM-03, CM-04)":
     check "does not hash to its record" in $r.error
 
 suite "commitment: the prepared set (DECISIONS I101, G1073)":
+  test "[IMPL-DECISION G1073] where each local reference's aliases end: one lookup, the same results":
+    # Built by hand: acceptance refuses the cycle, the missing name and the
+    # method, which the prepared set must still leave to the step-by-step walk.
+    func r(target: string): SchemaNode =
+      SchemaNode(kind: snLocalRef, target: target)
+
+    func ty(name: string, body: SchemaNode): Declaration =
+      Declaration(name: name, kind: dkType, body: body)
+
+    let u8 = SchemaNode(kind: snPrimitive, scalar: skUint8)
+    let c = SchemaNode(kind: snMap, fields: @[SchemaField(name: "v", node: u8)])
+    let x = r("demo.a")
+    let m = SchemaModel(
+      modelId: CommitmentModelId,
+      role: srSupporting,
+      namespace: "demo",
+      declarations: @[
+        ty("demo.a", r("demo.b")),
+        ty("demo.b", r("demo.c")),
+        ty("demo.c", c),
+        ty("demo.d", r("demo.missing")),
+        ty("demo.e", r("demo.f")),
+        ty("demo.f", r("demo.e")),
+        ty("demo.g", r("demo.m")),
+        ty(
+          "demo.h", SchemaNode(kind: snMap, fields: @[SchemaField(name: "x", node: x)])
+        ),
+        Declaration(
+          name: "demo.m", kind: dkMethod, request: "demo.a", response: "demo.a"
+        ),
+      ],
+    )
+    let s = schemaSet(m)
+    let p = planned(s)
+    func body(name: string): SchemaNode =
+      m.find(name).get.body
+
+    check p.aliasEnd(0, body("demo.a")) == Opt.some(2)
+    check p.aliasEnd(0, body("demo.b")) == Opt.some(2)
+    check p.aliasEnd(0, x) == Opt.some(2)
+    check p.aliasEnd(0, body("demo.c")).isNone # not a reference
+    for name in ["demo.d", "demo.e", "demo.f", "demo.g"]:
+      check p.aliasEnd(0, body(name)).isNone
+    # Validation and commitment over both sets: the same outcome everywhere.
+    for name in ["demo.a", "demo.b", "demo.c", "demo.d", "demo.e", "demo.g", "demo.h"]:
+      for v in [diag("{\"v\": 1}"), diag("{\"x\": {\"v\": 2}}"), diag("1")]:
+        check s.validatePath(0, body(name), v).isOk ==
+          p.validatePath(0, body(name), v).isOk
+        samePrepared(s.normalize(0, name, v), p.normalize(0, name, v), name, v)
+    check p.validatePath(0, body("demo.a"), diag("{\"v\": 1}")).isOk
+    check p.validatePath(0, body("demo.h"), diag("{\"x\": {\"v\": 2}}")).isOk
+    check not p.validatePath(0, body("demo.e"), diag("{\"v\": 1}")).isOk
+
   test "[IMPL-DECISION I101] [IMPL-DECISION G1073] its schema roots, subtree roots and node identities are those of its set (A430-CM-01)":
     var nodes = 0
     for (m, ctx) in [

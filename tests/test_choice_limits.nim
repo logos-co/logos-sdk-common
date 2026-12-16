@@ -147,6 +147,20 @@ func chainShape(n: int): string =
     result.add(if i == 0: "  {" else: "  / {")
     result.add(" f" & intToStr(i, 5) & ": uint8 }\n")
 
+func aliasShape(n: int): string =
+  ## Fable's shape (the review of G1073, §4 item 6): a list of `demo.a0`, and
+  ## `n` aliases `demo.a0 = demo.a1`, ... ending at `uint32`.
+  result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\n"
+  result.add("demo.go_request = { v: [* demo.a0] }\n\n")
+  for i in 0 ..< n:
+    result.add("demo.a" & base36(i) & " = ")
+    result.add(
+      if i + 1 < n:
+        "demo.a" & base36(i + 1) & "\n"
+      else:
+        "uint32\n"
+    )
+
 func deterministic(v: CborValue): seq[byte] =
   ## `v` with its map keys in deterministic order (RFC 8949 §4.2.1).
   if v.kind != ckMap:
@@ -337,3 +351,36 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     check capped.keptArms <= MaxKeptArms
     check open.keptArms > MaxKeptArms
     check elapsed < 60.0
+
+  test "[IMPL-DECISION G1073] a list of 1,000 values through a chain of 40,000 aliases":
+    # Validation compared each reference with every earlier one since the
+    # last container, and commitment followed the chain for every node: on
+    # the Mac in release, 10 values took 5.3 s to validate (Fable §4 item 6).
+    # The prepared set records where each chain ends.
+    let source = aliasShape(40_000)
+    check source.len <= MaxDocumentBytes
+    let set = acceptContractSet(source)
+    if set.isErr:
+      checkpoint set.error
+    require set.isOk
+    check set.get.primary.model.nodesOf.len <= MaxNodes
+    let v = set.get.validator
+    let p = planned(schemaSet(set.get))
+    var items: seq[CborValue]
+    for i in 0 ..< 1_000:
+      items.add(cbor(uint64(i)))
+    let x = encodeCbor(cborMap(@[(cbor("v"), cborArray(items))]))
+    let t0 = getMonoTime()
+    check v.checkParams("go", x).isOk
+    let validated = seconds(t0)
+    let t1 = getMonoTime()
+    check p.normalizeBytes(0, "demo.go_request", x).isOk
+    let committed = seconds(t1)
+    echo "  ",
+      source.len,
+      " bytes: 1,000 values validated in ",
+      validated.formatFloat(ffDecimal, 3),
+      " s, committed in ",
+      committed.formatFloat(ffDecimal, 3),
+      " s"
+    check validated + committed < 10.0
