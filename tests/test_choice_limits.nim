@@ -264,6 +264,36 @@ func openArmShape(chain, arms, lits: int): string =
     result.add("  / { b: demo.e, f" & intToStr(i, 5) & ": uint8 }\n")
   result.add("\n" & enumeration("demo.e", lits))
 
+func primitiveShape(lits, maps, arms: int): string =
+  ## Fable's second addendum B4: `demo.e`, `lits` text literals, declared
+  ## first; `demo.x`, `maps` maps `{ k: "kNNNN", a0 .. a4: tstr .size N }`
+  ## with N their own, and one more with `k: "xlast"`, `demo.e`'s last
+  ## literal in `a0` .. `a3`, another size in `a4` and `arms` optional fields
+  ## `gNNNN: bool`; `demo.c`, `demo.x` and `arms` arms `{ a0 .. a4: demo.e,
+  ## gNNNN: bool, ? k: tstr }`. Each pair of `demo.x` and another arm tries
+  ## `maps` primitives for each literal of five fields.
+  let last = "\"e" & intToStr(lits - 1, 4) & "\""
+  result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\ndemo.e =\n"
+  for i in 0 ..< lits:
+    result.add((if i == 0: "  " else: "  / ") & "\"e" & intToStr(i, 4) & "\"\n")
+  result.add("\ndemo.go_request = { v: demo.c }\n\ndemo.c =\n  demo.x\n")
+  for i in 0 ..< arms:
+    result.add("  / { a0: demo.e, a1: demo.e, a2: demo.e, a3: demo.e, a4: demo.e, g")
+    result.add(intToStr(i, 4) & ": bool, ? k: tstr }\n")
+  result.add("\ndemo.x =\n")
+  for i in 0 ..< maps:
+    let t = "tstr .size " & $(6 + i)
+    result.add(if i == 0: "  {" else: "  / {")
+    result.add(
+      " k: \"k" & intToStr(i, 4) & "\", a0: " & t & ", a1: " & t & ", a2: " & t
+    )
+    result.add(", a3: " & t & ", a4: " & t & " }\n")
+  result.add("  / { k: \"xlast\", a0: " & last & ", a1: " & last & ", a2: " & last)
+  result.add(", a3: " & last & ", a4: tstr .size " & $(6 + maps))
+  for i in 0 ..< arms:
+    result.add(", ? g" & intToStr(i, 4) & ": bool")
+  result.add(" }\n")
+
 func deterministic(v: CborValue): seq[byte] =
   ## `v` with its map keys in deterministic order (RFC 8949 §4.2.1).
   if v.kind != ckMap:
@@ -868,3 +898,17 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       (cborMap(@[(cbor("b"), cbor(33_500'u64)), (cbor("f00489"), cbor(1'u64))]), false),
     ]:
       check p.validates(0, body, cborMap(@[(cbor("v"), cborArray(@[v]))])) == ok
+
+  test "[IMPL-DECISION G1073] 1,300 maps with their own text sizes against 4,500 text literals: refused within the budget":
+    # The budget counted the literals two arms' values were asked about, not
+    # the primitives each was tried against: this 443 KB document was
+    # accepted within it after 6.4 x 10^10 checks, 440 s on the Mac in
+    # release (Fable's second addendum B4). Each literal now counts one unit
+    # for each primitive too.
+    let source = primitiveShape(4_500, 1_299, 2_200)
+    check source.len <= MaxDocumentBytes
+    let before = getTotalMem()
+    refusedWithin(source, "needs more than " & searchBounds, 60.0)
+    let grown = getTotalMem() - before
+    echo "  memory grew by ", grown div 1024, " KiB"
+    check grown < 512 * 1024 * 1024

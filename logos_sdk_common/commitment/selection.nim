@@ -629,6 +629,14 @@ func len*(an: Analysis): int =
 
 # Separating two arms -----------------------------------------------------------------
 
+func primWork(lits: int, x: Closure, y: Closure = nil): int =
+  ## The work of asking `lits` literals of `x` and `y`: one unit a literal,
+  ## and one for each primitive it is tried against (`isAcc`, `othAcc`). An
+  ## arm that is a union of many maps can have a primitive for each: a
+  ## 443 KB document within the budget made 6.4 x 10^10 checks, 440 s on
+  ## the Mac in release (Fable's second addendum B4).
+  lits * (1 + x.prims.len + (if y.isNil: 0 else: y.prims.len))
+
 func scalarSplits(t: LitTable, x, y: Closure, ls: openArray[int]): bool =
   ## The scalar-literal test, with outcomes for `ls`, drops `x` or `y` under
   ## every outcome.
@@ -665,7 +673,17 @@ func fieldSplits(
     # One arm has no map node with the field: it keeps no present outcome.
     return true
   let (va, vb) = (a.fields[ia].value, b.fields[ib].value)
-  an.budget.spend(work = (if pairFacts: va.lits.len + vb.lits.len else: ls.len))
+  # `isAcc` and `valueOth` try each primitive for each literal (`primWork`).
+  an.budget.spend(
+    work = primWork(
+      if pairFacts:
+        va.lits.len + vb.lits.len
+      else:
+        ls.len,
+      va,
+      vb,
+    )
+  )
   let own = (if pairFacts: mergeIds(va.lits, vb.lits) else: @ls)
   if an.lits.valueOth(va, own) and an.lits.valueOth(vb, own):
     return false
@@ -684,9 +702,10 @@ func splits(an: Analysis, i, j: int, pairFacts: bool): bool =
   an.budget.spend(
     work =
       if pairFacts:
-        a.top.lits.len + b.top.lits.len + a.top.lens.len + b.top.lens.len
+        primWork(a.top.lits.len + b.top.lits.len, a.top, b.top) + a.top.lens.len +
+          b.top.lens.len
       else:
-        an.allLits.len + an.allLens.len
+        primWork(an.allLits.len, a.top, b.top) + an.allLens.len
   )
   let ls =
     if pairFacts:
@@ -817,6 +836,7 @@ func scalarKeys(an: Analysis, i: int): Keys =
   for id in c.lits:
     result.items.add((kkLit, uint64(id)))
   result.literal = c.lits.len > 0
+  an.budget.spend(work = primWork(c.lits.len, c) - c.lits.len)
   result.other = an.lits.othAcc(c, c.lits)
 
 func tupleKeys(an: Analysis, i: int): Keys =
@@ -847,6 +867,7 @@ func fieldKeys(an: Analysis, i, f: int, values = true): Keys =
     for id in v.lits:
       result.items.add((kkLit, uint64(id)))
     result.literal = v.lits.len > 0
+    an.budget.spend(work = primWork(v.lits.len, v) - v.lits.len)
     result.other = an.lits.valueOth(v, v.lits)
 
 type
@@ -1121,7 +1142,7 @@ func stepAt*(
         for p, id in ls:
           if an.lits.isAcc(c, id):
             byLit[p].add(i)
-        work += ls.len
+        work += primWork(ls.len, c)
         if an.lits.othAcc(c, sorted):
           other.add(i)
     work += n
@@ -1207,12 +1228,15 @@ func stepAt*(
     if withMaps - present.len + absentPresent == n:
       continue
     var ls: seq[int]
+    var prims = 0 ## the present arms' values' primitives, each tried per literal
     if present.len == n:
       # Every arm has the field: a literal or other outcome may keep them all.
       var seen: HashSet[int]
       for i in present:
         let a = an.arms[i]
-        for id in a.fields[a.fieldIndex(f)].value.lits:
+        let v = a.fields[a.fieldIndex(f)].value
+        prims += v.prims.len
+        for id in v.lits:
           if not seen.containsOrIncl(id):
             ls.add(id)
       var sorted = ls
@@ -1236,14 +1260,16 @@ func stepAt*(
         if every:
           blocked = true
           break
-      work += n * (ls.len + 1)
+      work += (n + prims) * (ls.len + 1)
       if blocked:
         continue
     else:
       var seen: HashSet[int]
       for i in present:
         let a = an.arms[i]
-        for id in a.fields[a.fieldIndex(f)].value.lits:
+        let v = a.fields[a.fieldIndex(f)].value
+        prims += v.prims.len
+        for id in v.lits:
           if not seen.containsOrIncl(id):
             ls.add(id)
     # Progress: build the outcomes.
@@ -1271,7 +1297,7 @@ func stepAt*(
             byLit[p].add(i)
         if an.lits.valueOth(v, sorted):
           other.add(i)
-    work += n * (ls.len + 2)
+    work += (n + prims) * (ls.len + 2)
     s.outcomes.add(Outcome(kind: ocAbsent))
     s.kept.add(absent)
     for p, id in ls:
