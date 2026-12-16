@@ -533,15 +533,12 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
 
   test "[IMPL-DECISION G1073] 16,000 arms with a field of 33,500 literals each: accepted, and a list walks it once":
     # Every field's literals over every arm were built ahead (5.4 x 10^8 ids):
-    # on the Mac in release, acceptance took 48.8 s and 6.2 GB. They are built
+    # on the Mac in release, acceptance took 48.8 s and 6.0 GiB. They are built
     # now only when a rare pair asks, and refinement reads a field's literals
     # only where two arms have it. Each element of a list paid for the
     # enumeration at every step of its path; the path's steps now keep no
-    # literals, so the call keeps the path once.
-    #
-    # The document and its prepared set: a contract set's C mapping copies
-    # the enumeration's definition for each arm that names it (36 s in
-    # release), a cost of its own.
+    # literals, so the call keeps the path once. The C mapping is the next
+    # test's.
     let source = enumFieldShape(16_000, 33_500)
     check source.len <= MaxDocumentBytes
     let ctx = pinnedContext()
@@ -585,6 +582,31 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       @[(cbor("v"), cborArray(@[cborMap(@[(cbor("f00009"), cbor(40_000'u64))])]))]
     )
     check not p.validates(0, body, bad)
+
+  test "[IMPL-DECISION G1073] the same 16,000 arms as a contract set, its C mapping included: accepted":
+    # Found with Fable's addendum A3.1's first shape, older than G1073: the C
+    # mapping's ordering copied a definition for each member that names it,
+    # and each of the 16,000 arms names the 33,500-literal choice. On the Mac
+    # in release a contract set took 45 s to accept; the ordering now reads
+    # which definitions have forward typedefs from a set built once.
+    let source = enumFieldShape(16_000, 33_500)
+    let before = getTotalMem()
+    let t0 = getMonoTime()
+    let c = acceptContractSet(source)
+    let accepted = seconds(t0)
+    let grown = getTotalMem() - before
+    if c.isErr:
+      checkpoint c.error
+    require c.isOk
+    echo "  ",
+      source.len,
+      " bytes accepted with the C mapping in ",
+      accepted.formatFloat(ffDecimal, 3),
+      " s, memory grew by ",
+      grown div 1024,
+      " KiB"
+    check accepted < 20.0
+    check grown < 512 * 1024 * 1024
 
   test "[IMPL-DECISION G1073] 10,900 arms that share a 21,900-literal enumeration: refused within the budget":
     # 5.9 x 10^7 pairs each merged the enumeration's list, and refinement held

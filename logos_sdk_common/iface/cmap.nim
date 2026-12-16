@@ -141,7 +141,9 @@ type
     errors: seq[string]
 
 func at[K, V](t: Table[K, V], k: K): V =
-  ## A read of a key the caller knows is present.
+  ## A read of a key the caller knows is present. It returns a copy: a
+  ## definition, which lists every arm of a choice, is read in place instead
+  ## (`withValue`, or a set built once), never once per member that names it.
   t.getOrDefault(k)
 
 func documents*(s: CSchemaSet): seq[CDocument] =
@@ -953,15 +955,14 @@ proc resolveGraph(g: var Gen) =
     byValue, all: Table[string, seq[string]]
   nodes.sort()
   for k in nodes:
-    let d = g.defs.at(k)
-    if d.kind == dAlias:
-      continue
-    for m in d.members:
-      if m.target in g.defs:
-        byValue.mgetOrPut(k, @[]).add(m.target)
-        all.mgetOrPut(k, @[]).add(m.target)
-      if m.listTarget in g.defs:
-        all.mgetOrPut(k, @[]).add(m.listTarget)
+    g.defs.withValue(k, d):
+      if d.kind != dAlias:
+        for m in d.members:
+          if m.target in g.defs:
+            byValue.mgetOrPut(k, @[]).add(m.target)
+            all.mgetOrPut(k, @[]).add(m.target)
+          if m.listTarget in g.defs:
+            all.mgetOrPut(k, @[]).add(m.listTarget)
   let bv = sccs(nodes, byValue)
   let al = sccs(nodes, all)
   var bvSize, alSize: Table[int, int]
@@ -972,16 +973,14 @@ proc resolveGraph(g: var Gen) =
     c.at(a) == c.at(b) and (size.at(c.at(a)) > 1 or a == b)
   var forward: HashSet[string]
   for k in nodes:
-    var d = g.defs.at(k)
-    if d.kind == dAlias:
-      continue
-    for m in d.members.mitems:
-      if m.target in g.defs and onCycle(bv, bvSize, k, m.target):
-        m.recursive = true
-        forward.incl(m.target)
-      if m.listTarget in g.defs and onCycle(al, alSize, k, m.listTarget):
-        forward.incl(m.listTarget)
-    g.defs[k] = d
+    g.defs.withValue(k, d):
+      if d.kind != dAlias:
+        for m in d.members.mitems:
+          if m.target in g.defs and onCycle(bv, bvSize, k, m.target):
+            m.recursive = true
+            forward.incl(m.target)
+          if m.listTarget in g.defs and onCycle(al, alSize, k, m.listTarget):
+            forward.incl(m.listTarget)
   for k in forward:
     g.defs.withValue(k, d):
       d.forward = true
@@ -994,9 +993,16 @@ proc ordered(g: Gen): Result[seq[CDef], string] =
   ## it waits for), then by qualified schema name. A definition waits for every
   ## aggregate it embeds by value and for every typedef name it spells that no
   ## forward typedef supplies.
-  var byType: Table[string, string]
+  var
+    byType: Table[string, string]
+    forwards: HashSet[string]
+      ## the definitions a forward typedef supplies, read once: copied for each
+      ## member that names one, 16,000 arms naming one 33,500-literal choice
+      ## copied its definition 16,000 times
   for k, d in g.defs:
     byType[d.typeName] = k
+    if d.forward:
+      forwards.incl(k)
   var
     indegree: Table[string, int]
     dependents: Table[string, seq[string]]
@@ -1004,7 +1010,7 @@ proc ordered(g: Gen): Result[seq[CDef], string] =
     var deps: HashSet[string]
     template need(name: string) =
       let n = name
-      if n.len > 0 and n != k and n in g.defs and not g.defs.at(n).forward:
+      if n.len > 0 and n != k and n in g.defs and n notin forwards:
         deps.incl(n)
 
     for n in d.needs:
