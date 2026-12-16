@@ -71,6 +71,12 @@ proc validator*(b: ModuleBinding): ContractValidator =
   ## its calls with it (DECISIONS G339).
   newValidator(b.documents, b.callSurface, b.context, DefaultMaxDepth)
 
+func plannedSets*(v: ContractValidator): lent seq[PlannedSet] =
+  ## [IMPL] (DECISIONS I101, G1073) The prepared set of each `documents` entry,
+  ## for a check that reads the same contract set (core's transport boundary
+  ## takes them rather than preparing its own). A copy shares the tables.
+  v.sets
+
 func marked*(v: ContractValidator, methodName: string): tuple[request, response: bool] =
   ## [SPEC INTERFACE §1.2.1] Which payloads of the bare method `methodName`
   ## `_sensitive` marks; none for a name the set does not expose.

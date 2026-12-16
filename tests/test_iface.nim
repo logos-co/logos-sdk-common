@@ -1079,6 +1079,13 @@ suite "iface: payload validation (INTERFACE §4.4, §4.5)":
     check e.reason == Opt.some(iprSchemaMismatch)
     check e.path == @[cbor("cid")]
 
+  test "[IMPL-DECISION I101] [IMPL-DECISION G1073] a validator's prepared sets: one per document, for another check to share":
+    let s = accepted(mirror("IFC/1.8.module.cddl"))
+    let v = s.validator
+    check v.plannedSets.len == s.documents.len and s.documents.len > 0
+    for i, p in v.plannedSets:
+      check p.schemaRootOf(0) == s.documents[i].root
+
   test "[IMPL-DECISION G1074] [IMPL-DECISION G278] an unknown key enters the path only as UTF-8 text without U+0000: the detail bytes the Rust SDK writes":
     # The request, a closed map with a `reason` field, as the Rust SDK's test
     # sends logos.invalid_params_detail: {"reason": "schema-mismatch", <key>: 0}.
