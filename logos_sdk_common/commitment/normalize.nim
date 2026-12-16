@@ -13,7 +13,7 @@
 import std/tables
 import ../cbor
 import ../hash/hashinput
-import ./[schema, choice]
+import ./[schema, choice, selection]
 
 export choice
 

@@ -15,7 +15,14 @@ import ../cbor
 import ../hash/hashinput
 import ./[schema, schemaset, selection]
 
-export schemaset, selection
+# [IMPL] What `commitment` users had from this module before G1073: the
+# selection's own types (its analysis, steps, dispatcher, selector and walk
+# cache) keep their short names out of every importer's scope, where they would
+# collide with names of their own (logos_sdk's `Dispatcher`, core's `Step`).
+# The few modules that use them import `commitment/selection`.
+export schemaset except MaxCapacity
+export selection except
+  Analysis, Analyzer, Dispatcher, Selector, Step, StepFrom, Verdict, WalkCache
 
 type
   Prepared = object
