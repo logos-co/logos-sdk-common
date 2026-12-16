@@ -66,6 +66,43 @@ func rareShape(perGroup: int): string =
     else:
       result.add(line & "\n")
 
+func workShape(textArms: int): string =
+  ## Fable's shape (the review of G1073, §2.2), every field required:
+  ## - twelve fields `a00` .. `a11`, `uint8` in every arm except as below;
+  ## - four arms for the rare shape: `z00: bool` and `z00: tstr`, each with
+  ##   `z01: uint8`, then `z00: true` and `z00: false`;
+  ## - for each `aNN`, two arms with the literals 1 and 2 there, each with its
+  ##   own text literal in `z02`;
+  ## - `textArms` arms, each with its own text literal in `z00`.
+  ## The twelve fields come first and give 3^12 arm sets, each holding the
+  ## rare pair, and a step on one tests every text literal on every arm.
+  func arm(fields: string, at = -1, value = 0): string =
+    result = "{"
+    for f in 0 ..< 12:
+      result.add(" a" & intToStr(f, 2) & ": ")
+      result.add(
+        if f == at:
+          $value
+        else:
+          "uint8"
+      )
+      result.add(",")
+    result.add(fields & " }")
+
+  var arms = @[
+    arm(" z00: bool, z01: uint8"),
+    arm(" z00: tstr, z01: uint8"),
+    arm(" z00: true"),
+    arm(" z00: false"),
+  ]
+  for f in 0 ..< 12:
+    for v in 1 .. 2:
+      arms.add(arm(" z02: \"l" & $(2 * f + v) & "\"", f, v))
+  for t in 0 ..< textArms:
+    arms.add(arm(" z00: \"t" & $t & "\""))
+  result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\ndemo.go_request =\n"
+  result.add("  " & arms.join("\n  / ") & "\n")
+
 func scanValue(groups, perGroup, group, arm: int): CborValue =
   ## A value of arm `arm` of group `group`: its required fields only.
   var es: seq[CborEntry]
@@ -205,9 +242,15 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     )
 
   test "[IMPL-DECISION G1073] the rare shape in audit 430's CM-02 contract: refused past 65,536 arm sets":
-    refusedWithin(rareShape(50), "needs more than 65536 arm sets", 60.0)
+    refusedWithin(rareShape(50), "needs more than " & searchBounds, 60.0)
     # Without the rare shape the same order of tests is decided pair by pair.
     let plain = acceptContractSet(scanShape(1, 51, paired = true))
     if plain.isErr:
       checkpoint plain.error
     check plain.isOk
+
+  test "[IMPL-DECISION G1073] a rare shape whose every step is costly: refused past 2^27 units of search work":
+    let source = workShape(4_600)
+    # Within the §5.3 limits: a node per field and per map, and the choice.
+    check source.count(':') + source.count('{') + 1 < MaxNodes
+    refusedWithin(source, "needs more than " & searchBounds, 60.0)

@@ -24,7 +24,8 @@
 ##   and the choice is invalid. Otherwise (the rare shape: two arms that only
 ##   other arms' literals separate) the construction is followed from the root,
 ##   only into the branches that hold such a pair, remembering each arm set's
-##   answer; past `MaxArmSets` arm sets the choice is refused.
+##   answer; past `MaxArmSets` arm sets, or `MaxSearchWork` units of step
+##   work, the choice is refused.
 ## - **Selection.** The construction is walked for the value at hand: the first
 ##   test that makes progress on the current arms, the one outcome the value
 ##   has, and again. That is the path the tree would take, so it gives the same
@@ -94,6 +95,10 @@ const
   MaxArmSets* = 65_536
     ## [IMPL-DECISION G1073] The arm sets the rare shape's search may decide
     ## before the choice is refused.
+  MaxSearchWork* = 134_217_728
+    ## [IMPL-DECISION G1073] The step work (2^27 units, as `stepAt` counts
+    ## them) the rare shape's search may spend before the choice is refused: a
+    ## step can cost arms × literals, so the arm sets alone do not bound it.
   MaxPlanNodes* = 4_096
     ## [IMPL-DECISION G1073] The nodes a described selection plan may have
     ## (`planTree`, the description format's limit).
@@ -1088,7 +1093,13 @@ func stepAt*(
 type Verdict* = enum
   vValid ## a selection plan separates the arms
   vInseparable ## no selection plan separates them
-  vTooManySets ## [IMPL-DECISION G1073] deciding needs more than `MaxArmSets` arm sets
+  vTooManySets
+    ## [IMPL-DECISION G1073] deciding needs more than `MaxArmSets` arm sets or
+    ## `MaxSearchWork` units of work
+
+const searchBounds* =
+  $MaxArmSets & " arm sets or " & $MaxSearchWork & " units of search work"
+  ## The two bounds of the rare shape's search, as refusals name them.
 
 func setKey(cands: openArray[int]): string =
   result = newStringOfCap(cands.len * 4)
@@ -1096,7 +1107,7 @@ func setKey(cands: openArray[int]): string =
     for shift in [24, 16, 8, 0]:
       result.add(char((i shr shift) and 0xff))
 
-func verdict*(an: Analysis, maxSets = MaxArmSets): Verdict =
+func verdict*(an: Analysis, maxSets = MaxArmSets, maxWork = MaxSearchWork): Verdict =
   ## [SPEC COMMITMENT §3.1] Whether the plan construction succeeds, without
   ## building the plan (G1073).
   let n = an.arms.len
@@ -1138,7 +1149,7 @@ func verdict*(an: Analysis, maxSets = MaxArmSets): Verdict =
     let key = setKey(cands)
     if decided.containsOrIncl(key):
       continue
-    if decided.len > maxSets:
+    if decided.len > maxSets or work > maxWork:
       return vTooManySets
     let step = an.stepAt(cands, work, start)
     if step.isNone:
@@ -1194,8 +1205,7 @@ func planTree*(an: Analysis, maxNodes = MaxPlanNodes): Result[SelectionPlan, str
   of vInseparable:
     return err("no structural selection plan separates its arms")
   of vTooManySets:
-    return
-      err("deciding it needs more than " & $MaxArmSets & " arm sets (DECISIONS G1073)")
+    return err("deciding it needs more than " & searchBounds & " (DECISIONS G1073)")
   of vValid:
     discard
   var all: seq[int]

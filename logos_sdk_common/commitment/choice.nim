@@ -471,7 +471,7 @@ func walk(
     of vTooManySets:
       return err(
         "deciding the choice at " & at & " " & toDiag(toCbor(path)) & " needs more than " &
-          $MaxArmSets & " arm sets (DECISIONS G1073)"
+          searchBounds & " (DECISIONS G1073)"
       )
     for i, x in n.arms:
       path.add(PathSegment(kind: psChoiceArm, index: uint64(i)))
