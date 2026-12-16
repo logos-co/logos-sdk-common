@@ -128,6 +128,80 @@ proc value(g: var Gen, depth: int): CborValue =
       xs.add(g.value(depth - 1))
     cborArray(xs)
 
+# Arms that share enumerations ------------------------------------------------------
+#
+# Fable's addendum A2.1: one to three fields whose literals most arms share, so
+# that many values leave one kept path at the same step by different outcomes.
+
+const SharedTexts = ["t0", "t1", "t2", "t3", "t4"]
+
+type Shared = object
+  fields: seq[string]
+  enums: seq[seq[SchemaNode]] ## each field's literals
+
+proc sharedChoice(g: var Gen, sh: var Shared): SchemaNode =
+  ## Arms over two to four fields, often all of one enumeration, often
+  ## optional: values that have few of the fields leave one kept path at
+  ## different steps by the same outcome, and at one step by different ones.
+  var names = Fields.toSeq
+  g.r.shuffle(names)
+  sh.fields = names[0 .. 1 + g.r.rand(2)].sorted
+  sh.enums.setLen(0)
+  let one = g.r.rand(1) == 0 # every field of one enumeration
+  for x in 0 ..< sh.fields.len:
+    if one and x > 0:
+      sh.enums.add(sh.enums[0])
+      continue
+    var e: seq[SchemaNode]
+    let text = one or g.r.rand(1) == 0
+    for k in 0 ..< 2 + g.r.rand(3):
+      let lit =
+        if text:
+          textScalar(SharedTexts[k])
+        else:
+          uintScalar(skUint64, uint64(k))
+      e.add(SchemaNode(kind: snLiteral, literal: lit))
+    sh.enums.add(e)
+  result = SchemaNode(kind: snChoice)
+  for _ in 0 ..< 3 + g.r.rand(5):
+    var m = SchemaNode(kind: snMap)
+    for x, f in sh.fields:
+      if g.r.rand(4) == 0:
+        continue # this arm lacks the field
+      let e = sh.enums[x]
+      var node: SchemaNode
+      case g.r.rand(5)
+      of 0:
+        node = g.prim()
+      of 1, 2:
+        node = e[g.r.rand(e.high)]
+      else:
+        var c = SchemaNode(kind: snChoice)
+        for lit in e:
+          if g.r.rand(1) == 0:
+            c.arms.add(lit)
+        if c.arms.len == 0:
+          c.arms.add(e[0])
+        node = (if c.arms.len == 1: c.arms[0] else: c)
+      m.fields.add(SchemaField(name: f, optional: g.r.rand(1) == 0, node: node))
+    result.arms.add(m)
+
+proc sharedValue(g: var Gen, sh: Shared): CborValue =
+  if g.r.rand(9) == 0:
+    return cbor(uint64(g.r.rand(4))) # not a map
+  let skip = 1 + g.r.rand(2) # out of 4: values with few of the fields
+  var es: seq[CborEntry]
+  for x, f in sh.fields:
+    if g.r.rand(3) < skip:
+      continue
+    let v =
+      if g.r.rand(4) == 0:
+        cbor(uint64(9)) # none of the literals
+      else:
+        literalValue(sh.enums[x][g.r.rand(sh.enums[x].high)].literal)
+    es.add((cbor(f), v))
+  cborMap(es)
+
 suite "commitment: choices accepted and selected without the plan tree (DECISIONS G1073)":
   test "[IMPL-DECISION G1073] random choices with references and cycles: the same verdict, tree and arms as the reference":
     var g = Gen(r: initRand(1073))
@@ -161,6 +235,35 @@ suite "commitment: choices accepted and selected without the plan tree (DECISION
     echo "  valid ", valid, ", invalid ", invalid, ", of the rare shape ", rare
     check valid > 300
     check invalid > 300
+
+  test "[IMPL-DECISION G1073] random choices whose arms share enumerations: the same verdict, tree and arms as the reference":
+    # Values leave the kept paths (spines) at one step by different outcomes
+    # and at different steps by the same outcome, so a spine key without its
+    # spine, step or outcome selects a wrong arm here (Fable's addendum A2.1).
+    var g = Gen(r: initRand(2026))
+    var sh: Shared
+    var (valid, invalid) = (0, 0)
+    for round in 0 ..< 6000:
+      g.decls = 0
+      let c = g.sharedChoice(sh)
+      let m = g.model(c)
+      let s = schemaSetFor(m, pinnedContext())
+      var values: seq[CborValue]
+      for _ in 0 ..< 60:
+        values.add(g.sharedValue(sh))
+      let (same, why) = agree(s, 0, c, values)
+      if not same:
+        checkpoint "round " & $round & ": " & why
+        checkpoint "demo.u = " & toDiag(toCbor(c))
+      check same
+      if not same:
+        break
+      if s.referencePlan(0, c).isSome:
+        inc valid
+      else:
+        inc invalid
+    echo "  valid ", valid, ", invalid ", invalid
+    check valid > 300
 
   test "[IMPL-DECISION G1073] the rare shape: arms only other arms' literals separate":
     # Arms like `{ a: tstr .size(0) }` and `{ a: tstr .size(1) }`, which only
