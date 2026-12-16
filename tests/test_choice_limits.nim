@@ -147,6 +147,14 @@ func chainShape(n: int): string =
     result.add(if i == 0: "  {" else: "  / {")
     result.add(" f" & intToStr(i, 5) & ": uint8 }\n")
 
+func chainListShape(n: int): string =
+  ## A list of `chainShape(n)`'s choice: `{ v: [* demo.c] }`.
+  result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\n"
+  result.add("demo.go_request = { v: [* demo.c] }\n\ndemo.c =\n")
+  for i in 0 ..< n:
+    result.add(if i == 0: "  {" else: "  / {")
+    result.add(" f" & intToStr(i, 5) & ": uint8 }\n")
+
 func aliasShape(n: int): string =
   ## Fable's shape (the review of G1073, §4 item 6): a list of `demo.a0`, and
   ## `n` aliases `demo.a0 = demo.a1`, ... ending at `uint32`.
@@ -323,9 +331,12 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     check walked < 10.0
     check grown < 64 * 1024 * 1024
 
-  test "[IMPL-DECISION G1073] a list whose elements take different paths: the steps a call keeps stay within MaxKeptArms":
-    # Each element past the steps built ahead builds one step of some 6,000
-    # arms: a thousand of them would keep about six million (Fable §4 item 2).
+  test "[IMPL-DECISION G1073] a list whose elements take different paths: what a call keeps stays within its limit":
+    # Each element past the steps built ahead built one step of some 6,000
+    # arms: a thousand of them kept about seven million (Fable §4 item 2).
+    # A call now keeps a path of map-field steps once, as a spine; whatever it
+    # keeps, steps or spines, stays within its limit, and past the limit the
+    # walk keeps nothing.
     let source = chainShape(8_000)
     let ctx = pinnedContext()
     let c = acceptDocument(source, ctx)
@@ -340,24 +351,84 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     for k in 0 ..< 1_000:
       let arm = 7_999 - k
       values.add((cborMap(@[(cbor("f" & intToStr(arm, 5)), cbor(7'u64))]), arm))
-    var capped = initWalkCache()
-    var open = initWalkCache(maxKept = high(int))
+    var kept = initWalkCache()
+    var small = initWalkCache(maxKept = 1_000)
+    var none = initWalkCache(maxKept = 0)
     let t0 = getMonoTime()
     for (x, arm) in values:
-      check sel.get.select(x, capped) == Opt.some(arm)
+      check sel.get.select(x, kept) == Opt.some(arm)
     let elapsed = seconds(t0)
-    for (x, arm) in values:
-      check sel.get.select(x, open) == Opt.some(arm)
+    for (x, arm) in values[0 ..< 100]:
+      check sel.get.select(x, small) == Opt.some(arm)
+      check sel.get.select(x, none) == Opt.some(arm)
     echo "  1,000 elements in ",
       elapsed.formatFloat(ffDecimal, 3),
       " s, ",
-      capped.keptArms,
-      " arms kept; ",
-      open.keptArms,
-      " without the limit"
-    check capped.keptArms <= MaxKeptArms
-    check open.keptArms > MaxKeptArms
+      kept.keptArms,
+      " kept; ",
+      small.keptArms,
+      " and ",
+      none.keptArms,
+      " under limits of 1,000 and 0"
+    check kept.keptArms > 0
+    check kept.keptArms <= MaxKeptArms
+    check small.keptArms <= 1_000
+    check none.keptArms == 0
     check elapsed < 60.0
+
+  test "[IMPL-DECISION G1073] a list whose elements each walk the 32,000-arm chain: the path is built once per call":
+    # Each element past the steps built ahead walked the rest of the chain
+    # again: on the Mac in release, some 7.6 ms an element, so a 10 KB request
+    # took seconds and a 100 KB one more than a minute. A call now keeps the
+    # path a map without the fields takes (a spine), and each element leaves
+    # it at its own field.
+    let source = chainListShape(32_000)
+    check source.len <= MaxDocumentBytes
+    let set = acceptContractSet(source)
+    if set.isErr:
+      checkpoint set.error
+    require set.isOk
+    let v = set.get.validator
+    let p = planned(schemaSet(set.get))
+    for count in [1_100, 11_000]:
+      var items: seq[CborValue]
+      for i in 0 ..< count:
+        items.add(cborMap(@[(cbor("f" & intToStr(31_999 - i, 5)), cbor(7'u64))]))
+      let x = encodeCbor(cborMap(@[(cbor("v"), cborArray(items))]))
+      let before = getTotalMem()
+      let t0 = getMonoTime()
+      check v.checkParams("go", x).isOk
+      let validated = seconds(t0)
+      let t1 = getMonoTime()
+      check p.normalizeBytes(0, "demo.go_request", x).isOk
+      let committed = seconds(t1)
+      let grown = getTotalMem() - before
+      echo "  ",
+        count,
+        " elements, ",
+        x.len,
+        " bytes: validated in ",
+        validated.formatFloat(ffDecimal, 3),
+        " s, committed in ",
+        committed.formatFloat(ffDecimal, 3),
+        " s, memory grew by ",
+        grown div 1024,
+        " KiB"
+      check validated + committed < 5.0 * float(count) / 1_100
+      check grown < 64 * 1024 * 1024
+    # Off the path: a field no arm has leads to the last arm, which refuses
+    # it; a value not a map is refused at the first step.
+    for bad in [
+      cborMap(@[(cbor("f99999"), cbor(7'u64))]),
+      cbor(7'u64),
+      cborMap(@[(cbor("f00007"), cbor("seven"))]),
+    ]:
+      let x = encodeCbor(
+        cborMap(
+          @[(cbor("v"), cborArray(@[cborMap(@[(cbor("f00003"), cbor(7'u64))]), bad]))]
+        )
+      )
+      check v.checkParams("go", x).isErr
 
   test "[IMPL-DECISION G1073] a list of 1,000 values through a chain of 40,000 aliases":
     # Validation compared each reference with every earlier one since the

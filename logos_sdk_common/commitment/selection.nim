@@ -1318,21 +1318,43 @@ type
     root: Dispatcher ## nil for a choice of one arm or an invalid one
     an: ref Analysis ## the choice's arms, for the steps past those built ahead
 
+  Spine = ref object
+    ## [IMPL] (DECISIONS G1073) The map-field steps from a set of candidate
+    ## arms for a map that has none of their fields: the path every map value
+    ## takes until the first step whose field it has. Step `j` is at field
+    ## `fields[j]`; its present arms are `arms[starts[j] ..< starts[j + 1]]`,
+    ## with their field indices in `armAt`, and its literals
+    ## `lits[litStarts[j] ..< litStarts[j + 1]]`, ascending.
+    fields, starts, arms, armAt, litStarts, lits: seq[int]
+    firstAt: Table[int, int] ## a field id -> its first step
+    notMaps: seq[int] ## the arms the first step keeps for a value not a map
+    last: int ## the arm the path ends at; -1 when it keeps none
+    room: int ## the size past which recording stops
+    over: bool ## recording stopped
+
   WalkCache* = object
     ## Steps built during one validation or normalization: the one each value
     ## builds past the steps built ahead (a later value on the same path
-    ## follows it), and the selectors of choices no planned set prepared. Local
-    ## to the call; nothing shared changes. The kept steps list at most
-    ## `maxKept` arms; past that, steps are built and not kept. The selectors
-    ## are one per choice of the schema, so the schema bounds them.
+    ## follows it), the spines of the map-field steps (built once per path,
+    ## followed by every later value), and the selectors of choices no planned
+    ## set prepared. Local to the call; nothing shared changes. The kept steps
+    ## and spines list at most `maxKept` arms, fields and literals; past that,
+    ## they are built and not kept. The selectors are one per choice of the
+    ## schema, so the schema bounds them.
     analyzer: Analyzer
     steps: Table[(pointer, int), Dispatcher]
+    spines: Table[(pointer, int, int), Spine]
+      ## by the step and outcome the map-field steps start at, or by the spine,
+      ## step and outcome a value left it at
     selectors: Table[(int, pointer), Selector]
-    kept: int ## the arms the kept steps list
+    kept: int ## the arms (and spines' fields and literals) kept
     maxKept: int
 
 func initWalkCache*(maxKept = MaxKeptArms): WalkCache =
   WalkCache(analyzer: initAnalyzer(), maxKept: maxKept)
+
+func size(p: Spine): int =
+  p.fields.len + p.arms.len + p.lits.len + p.notMaps.len
 
 func keptArms*(c: WalkCache): int =
   ## The arms the steps `c` keeps list, over all their outcomes.
@@ -1390,7 +1412,7 @@ func liveArm(mark: openArray[int], gen: int, cands: openArray[int]): int =
   -1
 
 func fieldWalk(
-    an: Analysis, cands: openArray[int], first: int, v: CborValue
+    an: Analysis, cands: openArray[int], first: int, v: CborValue, spine: Spine = nil
 ): Opt[int] =
   ## [IMPL] (DECISIONS G1073) The map-field steps of the construction from the
   ## candidate arms `cands` (ascending, at least two), starting at field id
@@ -1407,6 +1429,10 @@ func fieldWalk(
   ## The next step after a map-field step starts at the same field
   ## (`StepFrom`), so after progress the field is looked at again with the arms
   ## left, as `stepAt` would; only then does the queue move on.
+  ##
+  ## With `spine`, `v` is not read: the walk is a map's with none of the
+  ## fields, and each step is recorded in `spine` (`spineWalk`), until it
+  ## passes `spine.room`.
   var
     mark = newSeq[int](an.arms.len) ## `gen`: a live candidate
     gen = 1
@@ -1448,9 +1474,9 @@ func fieldWalk(
     if at < a.fields.len:
       next.push((a.fields[at].field, i, at))
   # The value's fields by id; the last of a repeated key, as `outcomeOf`.
-  let isMap = v.kind == ckMap
+  let isMap = not spine.isNil or v.kind == ckMap
   var given: Table[int, CborValue]
-  if isMap:
+  if spine.isNil and isMap:
     for (k, x) in v.entries:
       if k.kind == ckText:
         let f = an.fieldNames.binarySearch(k.text)
@@ -1507,6 +1533,21 @@ func fieldWalk(
             break
         if blocked:
           break # a literal outcome keeps every arm
+      if not spine.isNil:
+        if spine.fields.len == 0:
+          for i in cands:
+            if an.arms[i].top.nm:
+              spine.notMaps.add(i)
+        discard spine.firstAt.hasKeyOrPut(f, spine.fields.len)
+        spine.fields.add(f)
+        spine.starts.add(spine.arms.len)
+        spine.arms.add(present)
+        spine.armAt.add(presentAt)
+        spine.litStarts.add(spine.lits.len)
+        spine.lits.add(sorted)
+        if spine.size > spine.room:
+          spine.over = true
+          return Opt.none(int)
       # Progress: the outcome `v` takes, and the arms it keeps.
       var one = -1 ## the arm left, when the kept arms are listed
       if not isMap:
@@ -1545,15 +1586,19 @@ func fieldWalk(
         keepOnly(ks)
         if ks.len > 0:
           one = ks[0]
-      if n == 0:
-        return Opt.none(int)
-      if n == 1:
-        return Opt.some(
-          if one >= 0:
+      if n <= 1:
+        let arm =
+          if n == 0:
+            -1
+          elif one >= 0:
             one
           else:
             liveArm(mark, gen, cands)
-        )
+        if not spine.isNil:
+          spine.starts.add(spine.arms.len)
+          spine.litStarts.add(spine.lits.len)
+          spine.last = arm
+        return (if arm < 0: Opt.none(int) else: Opt.some(arm))
       doAssert notMaps != n, "a valid choice has a step at every node"
       var kept = 0
       for j in 0 ..< present.len:
@@ -1586,6 +1631,99 @@ func walk(an: Analysis, cands: seq[int], start: StepFrom, v: CborValue): Opt[int
     start = s.get.at
   an.fieldWalk(cands, start.field, v)
 
+func keptAt(an: Analysis, p: Spine, j: int, x: CborValue): (seq[int], int) =
+  ## The arms step `j` of `p` keeps for a map whose field there is `x`, as
+  ## `fieldWalk` decides them, and the outcome: `x`'s literal id among the
+  ## step's literals, else -1 (another value).
+  template sorted(): untyped =
+    p.lits.toOpenArray(p.litStarts[j], p.litStarts[j + 1] - 1)
+
+  var id = -1
+  if x.isScalar:
+    # In the marked scope the encoding is zeroed after the lookup [DECISIONS G276].
+    var mine = encodedKey(x)
+    id = an.lits.ids.getOrDefault(mine, -1)
+    wipeIfMarked(mine)
+    if id >= 0 and sorted.binarySearch(id) < 0:
+      id = -1 # not one of the step's literals: the other outcome
+  var kept: seq[int]
+  for q in p.starts[j] ..< p.starts[j + 1]:
+    let value = an.arms[p.arms[q]].fields[p.armAt[q]].value
+    if (id >= 0 and an.lits.isAcc(value, id)) or
+        (id < 0 and an.lits.valueOth(value, sorted)):
+      kept.add(p.arms[q])
+  (kept, id)
+
+func spineOf(
+    an: Analysis,
+    cache: var WalkCache,
+    key: (pointer, int, int),
+    cands: openArray[int],
+    first: int,
+): Spine =
+  ## The spine from `cands` at field `first` this call keeps under `key`,
+  ## built now if the cache has room for it; else nil.
+  result = cache.spines.getOrDefault(key)
+  if result.isNil and cache.kept < cache.maxKept:
+    let p = Spine(room: cache.maxKept - cache.kept)
+    discard an.fieldWalk(cands, first, CborValue(nil), p)
+    if not p.over:
+      cache.spines[key] = p
+      cache.kept += p.size
+      result = p
+
+func spineWalk(
+    an: Analysis,
+    cache: var WalkCache,
+    key: (pointer, int, int),
+    cands: openArray[int],
+    first: int,
+    v: CborValue,
+): Opt[int] =
+  ## [IMPL] (DECISIONS G1073) `fieldWalk` over the call's spines: the spine
+  ## from `cands` at field `first`, kept under `key`, then the step where `v`
+  ## leaves it, then the spine from there, and so on. A list whose elements
+  ## walk one long path builds it once, not once per element (Fable §4: 32,000
+  ## one-field arms cost 7.6 ms an element). Past the cache's room the rest is
+  ## `fieldWalk`'s.
+  var p = an.spineOf(cache, key, cands, first)
+  if p.isNil:
+    return an.fieldWalk(cands, first, v)
+  while true:
+    # The step `v` leaves the path at: the first, for a value not a map; for a
+    # map, the first step at a field it has.
+    var
+      j = -1
+      code = -2
+      kept: seq[int]
+    if v.kind != ckMap:
+      if p.fields.len > 0:
+        j = 0
+        kept = p.notMaps
+    else:
+      var given: Table[int, CborValue]
+      for (k, x) in v.entries:
+        if k.kind == ckText:
+          let f = an.fieldNames.binarySearch(k.text)
+          if f >= 0:
+            given[f] = x # the last of a repeated key, as `outcomeOf`
+      for f in given.keys:
+        let at = p.firstAt.getOrDefault(f, -1)
+        if at >= 0 and (j < 0 or at < j):
+          j = at
+      if j >= 0:
+        (kept, code) = an.keptAt(p, j, given.getOrDefault(p.fields[j]))
+    if j < 0:
+      return (if p.last < 0: Opt.none(int) else: Opt.some(p.last))
+    if kept.len <= 1:
+      return (if kept.len == 0: Opt.none(int) else: Opt.some(kept[0]))
+    # The next step starts at the same field, with the arms kept (`StepFrom`).
+    let at = p.fields[j]
+    let q = an.spineOf(cache, (cast[pointer](p), j, code), kept, at)
+    if q.isNil:
+      return an.fieldWalk(kept, at, v)
+    p = q
+
 func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
   ## [SPEC COMMITMENT §3.1] The one candidate arm the construction leads `v`
   ## to, if any: the arm and failure point the plan tree gives. The caller then
@@ -1596,22 +1734,31 @@ func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
     return Opt.some(0)
   var d = sel.root
   var built = false
+  var stable = true ## `d` is built ahead or kept: its address names it
   while true:
     let k = d.outcomeOf(v)
-    let child = d.children[k]
+    template child(): untyped =
+      d.children[k] # in place: a copy cost a step's arm list per value
+
     if child.arms.len == 0:
       return Opt.none(int)
     if child.arms.len == 1:
       return Opt.some(child.arms[0])
     if not child.next.isNil:
       d = child.next
+      stable = true
       continue
-    # Past the steps built ahead: one this call built for an earlier value,
-    # else one built for this value and kept while the kept steps stay within
-    # `maxKept` arms, then the walk, which keeps nothing.
+    # Past the steps built ahead: map-field steps over the call's spines;
+    # other steps, one this call built for an earlier value, else one built
+    # for this value and kept while the cache stays within `maxKept`, then the
+    # walk, which keeps nothing.
     let key = (cast[pointer](d), k)
     var next = cache.steps.getOrDefault(key)
     if next.isNil:
+      if d.at.test == ptFieldLiteral and stable:
+        return sel.an[].spineWalk(
+          cache, (cast[pointer](d), k, low(int)), child.arms, d.at.field, v
+        )
       if built or cache.kept >= cache.maxKept:
         return sel.an[].walk(child.arms, d.at, v)
       var work = 0
@@ -1621,10 +1768,13 @@ func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
       var size = 0
       for kept in step.get.kept:
         size += kept.len
-      if cache.kept + size <= cache.maxKept:
+      stable = cache.kept + size <= cache.maxKept
+      if stable:
         cache.steps[key] = next
         cache.kept += size
       built = true
+    else:
+      stable = true
     d = next
 
 func observe(test: PlanTest, field: string, v: CborValue, o: Outcome): bool =

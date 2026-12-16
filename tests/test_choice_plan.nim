@@ -262,6 +262,41 @@ suite "commitment: choices accepted and selected without the plan tree (DECISION
         values.add(g.r.valueFor(s, 0, c))
       check agree(s, 0, c, values)[0]
 
+  test "[IMPL-DECISION G1073] the walk's kept paths: values that leave one path at the same step by different outcomes":
+    # Past the steps built ahead (none, at budget 0), a call keeps the path a
+    # map without the fields takes, and each value leaves it at its first
+    # field there. These leave it at `a0` with `1` or `2`, each keeping two
+    # arms, and then go on from different paths, kept for the call too.
+    let src =
+      "{a: uint8} / {a0: 1, x1: uint8} / {a0: 1, x2: uint8} / " &
+      "{a0: 2, y1: uint8} / {a0: 2, y2: uint8}"
+    let m = buildSchema("_module = \"demo_module\"\ndemo.u = " & src, pinnedContext())
+    require m.isOk
+    let s = schemaSetFor(m.get, pinnedContext())
+    let c = m.get.find("demo.u").get.body
+    func entry(k: string, v: CborValue): CborValue =
+      cborMap(@[(cbor(k), v)])
+
+    var values: seq[CborValue]
+    for (x, y) in [(1'u64, "x1"), (2'u64, "y2"), (2'u64, "y1"), (1'u64, "x2")]:
+      values.add(cborMap(@[(cbor("a0"), cbor(x)), (cbor(y), cbor(7'u64))]))
+    values.add(
+      @[
+        entry("a0", cbor(1'u64)),
+        entry("a0", cbor(2'u64)),
+        entry("a0", cbor(3'u64)),
+        entry("a0", cbor("1")),
+        entry("y1", cbor(7'u64)),
+        entry("a", cbor(7'u64)),
+        cborMap(@[]),
+        cbor(7'u64),
+        cborMap(@[(cbor("a0"), cbor(2'u64)), (cbor("x1"), cbor(7'u64))]),
+      ]
+    )
+    let (same, why) = agree(s, 0, c, values)
+    checkpoint why
+    check same
+
   test "[IMPL-DECISION G1073] the plan tree for describe: refused past its node cap, naming the choice":
     let m = buildSchema(
       "_module = \"demo_module\"\ndemo.u = {x: [\"a\" / \"b\" / \"c\"]}",
