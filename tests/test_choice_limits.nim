@@ -707,3 +707,30 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     check sel.select(cborMap(@[(cbor("z"), cbor(14'u64))]), cache) ==
       Opt.some(armWith(14))
 
+  test "[IMPL-DECISION G1073] a chain of 1,500 declarations, each a choice of the next and a map: the prepared set keeps no analysis":
+    # Each selector kept its choice's whole analysis for the steps past those
+    # built ahead, though every step of a two-arm choice is built ahead: on
+    # the Mac in release, 321 MiB for this 69 KB document (Fable's addendum
+    # A3.3). A selector whose steps are all built ahead drops it. The bound is
+    # checked under orc: refc scans the stack conservatively, so what it frees
+    # depends on what the stack still holds (2.6 MiB on the Mac, 34 MiB on
+    # Linux, debug).
+    let source = declChainShape(1_500)
+    let ctx = pinnedContext()
+    let c = acceptDocument(source, ctx)
+    if c.isErr:
+      checkpoint c.error
+    require c.isOk
+    let s = schemaSetFor(c.get.model, ctx)
+    GC_fullCollect()
+    let before = getOccupiedMem()
+    let p = planned(s)
+    GC_fullCollect()
+    let grown = getOccupiedMem() - before
+    echo "  ", source.len, " bytes: the prepared set holds ", grown div 1024, " KiB"
+    when defined(gcDestructors):
+      check grown < 32 * 1024 * 1024
+    for (field, ok) in [("f01499", true), ("f00000", true), ("g", true), ("h", false)]:
+      let x =
+        encodeCbor(cborMap(@[(cbor("v"), cborMap(@[(cbor(field), cbor(7'u64))]))]))
+      check p.normalizeBytes(0, "demo.go_request", x).isOk == ok

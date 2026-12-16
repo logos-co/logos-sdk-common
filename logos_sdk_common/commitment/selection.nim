@@ -1491,7 +1491,9 @@ type
     choice: SchemaNode
     verdict*: Verdict
     root: Dispatcher ## nil for a choice of one arm or an invalid one
-    an: ref Analysis ## the choice's arms, for the steps past those built ahead
+    an: ref Analysis
+      ## the choice's arms, for the steps past those built ahead; nil when
+      ## every step is built ahead
 
   Spine = ref object
     ## [IMPL] (DECISIONS G1073) The map-field steps from a set of candidate
@@ -1536,27 +1538,34 @@ func keptArms*(c: WalkCache): int =
   ## fields they list, and `KeptOverhead` each.
   c.kept
 
-func expand(an: Analysis, d: Dispatcher, work: var int, budget: int) =
+func expand(an: Analysis, d: Dispatcher, work: var int, budget: int): bool =
   ## Builds the steps below `d`, breadth first, while `work` stays within
-  ## `budget`.
+  ## `budget`: whether every outcome of two arms or more got its step.
   var queue = @[d]
   var head = 0
-  while head < queue.len and work < budget:
+  result = true
+  while head < queue.len:
     let x = queue[head]
     inc head
     for c in x.children.mitems:
-      if c.arms.len >= 2 and work < budget:
+      if c.arms.len >= 2:
+        if work >= budget:
+          result = false
+          continue
         let s = an.stepAt(c.arms, work, x.at)
         if s.isSome:
           c.next = an.compile(s.get)
           queue.add(c.next)
+        else:
+          result = false
 
 func prepare*(
     a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode, work: var int, budget: int
 ): Selector =
   ## The selector of the choice `n` of `s.docs[doc]`: its verdict, and its
   ## first steps built while `work` stays within `budget`. The root step is
-  ## always built.
+  ## always built. When every step is built, the analysis is dropped: only
+  ## steps past those built ahead read it (Fable's addendum A3.3).
   let an = new Analysis
   an[] = a.analyze(s, doc, n)
   result = Selector(doc: doc, choice: n, verdict: an[].verdict)
@@ -1569,7 +1578,8 @@ func prepare*(
   let first = an[].stepAt(all, work)
   doAssert first.isSome, "a valid choice has a first step"
   result.root = an[].compile(first.get)
-  an[].expand(result.root, work, budget)
+  if an[].expand(result.root, work, budget):
+    result.an = nil
 
 func selectorFor*(c: var WalkCache, s: SchemaSet, doc: int, n: SchemaNode): Selector =
   ## The selector of a choice no planned set prepared, built once per call,
