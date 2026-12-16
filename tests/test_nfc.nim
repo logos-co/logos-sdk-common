@@ -31,6 +31,27 @@ suite "base.nfc: Normalization Form C (UAX #15) for LGX paths":
     check isNfc("variants/linux-x86_64/lib/libfoo.so")
     check not isNfc("café")
 
+  test "a run of non-starters of any length is ordered stably by class (A430-CM-19)":
+    # Two marks of class 230 and two of class 220, interleaved; the order of
+    # marks of one class is kept. Short runs are insertion sorted, long ones
+    # merge sorted.
+    for n in [1, 4, 8, 9, 1_000, 32_000]: # runs of 2n marks
+      checkpoint $n
+      var input = "x"
+      var low, high: string
+      for i in 0 ..< n:
+        let (a, b) =
+          if i mod 2 == 0:
+            ("\u0301", "\u0316")
+          else:
+            ("\u0300", "\u0317")
+        input.add(a & b)
+        high.add(a)
+        low.add(b)
+      check toNfc(input).get == "x" & low & high
+      check isNfc("x" & low & high)
+      check not isNfc(input)
+
   test "invalid UTF-8 is not NFC":
     check not isNfc("\xff")
     check not isNfc("\xed\xa0\x80") # a surrogate

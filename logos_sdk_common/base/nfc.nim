@@ -5,6 +5,7 @@
 
 {.push raises: [].}
 
+import std/algorithm
 import results
 import ../cbor/utf8
 import ./nfc_tables
@@ -117,6 +118,32 @@ func encodeUtf8(cps: openArray[uint32]): string =
       s.add(char(0x80 or (cp and 0x3F)))
   s
 
+const ShortRun = 16
+  ## Runs up to this long are insertion sorted: the common case, one to a few
+  ## marks, with no allocation.
+
+func orderRun(d: var seq[uint32], i, j: int) =
+  ## [UAX #15 D108] Canonical ordering of the non-starters `d[i ..< j]`: a
+  ## stable sort by combining class. Nothing limits a run's length, so a long
+  ## one is merge sorted, in n log n, not insertion sorted (A430-CM-19).
+  if j - i <= ShortRun:
+    for k in i + 1 ..< j:
+      var m = k
+      while m > i and ccc(d[m - 1]) > ccc(d[m]):
+        swap(d[m - 1], d[m])
+        dec m
+    return
+  var run = newSeqOfCap[(uint8, uint32)](j - i)
+  for k in i ..< j:
+    run.add((ccc(d[k]), d[k]))
+  # std/algorithm's sort is a stable merge sort.
+  run.sort(
+    func (a, b: (uint8, uint32)): int =
+      cmp(a[0], b[0])
+  )
+  for k, x in run:
+    d[i + k] = x[1]
+
 func toNfc*(s: string): Result[string, string] =
   ## UAX #15 canonical decomposition, canonical ordering, then canonical
   ## composition. Fails only on invalid UTF-8.
@@ -134,11 +161,7 @@ func toNfc*(s: string): Result[string, string] =
     var j = i
     while j < d.len and ccc(d[j]) != 0:
       inc j
-    for k in i + 1 ..< j:
-      var m = k
-      while m > i and ccc(d[m - 1]) > ccc(d[m]):
-        swap(d[m - 1], d[m])
-        dec m
+    orderRun(d, i, j)
     i = j
   if d.len == 0:
     return ok("")
