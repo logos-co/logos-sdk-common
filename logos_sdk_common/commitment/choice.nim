@@ -17,30 +17,39 @@ import ./[schema, schemaset, selection]
 
 export schemaset, selection
 
-type PlannedSet* = object
-  ## [IMPL] (DECISIONS I101, G1073) The prepared set: a schema set with what
-  ## validating and committing its values needs, built once from it by
-  ## `planned`, so that no payload pays for the schema again:
-  ## - the selector of every choice its values can reach (G1073);
-  ## - each document's schema root;
-  ## - the schema identity of every node of every declaration body
-  ##   (COMMITMENT §4): the declaration's subtree root at the body, a leaf
-  ##   hash or a structural subtree root below it.
-  ## The set is a copy the object owns and never changes, and what was built
-  ## depends on that set (its documents and imports), not on a node alone: it
-  ## is only ever used with the set it was built from, and goes when it goes.
-  base: SchemaSet
-  selectors: Table[(int, pointer), (SchemaNode, Selector)]
-  roots: seq[Digest]
-  ids: Table[(int, pointer), (SchemaNode, Digest)]
-  shared: HashSet[(int, pointer)]
-    ## nodes met at more than one path, whose identity depends on the path:
-    ## computed per call
+type
+  Prepared = object
+    base: SchemaSet
+    selectors: Table[(int, pointer), (SchemaNode, Selector)]
+    roots: seq[Digest]
+    ids: Table[(int, pointer), (SchemaNode, Digest)]
+    shared: HashSet[(int, pointer)]
+      ## nodes met at more than one path, whose identity depends on the path:
+      ## computed per call
+
+  PlannedSet* = object
+    ## [IMPL] (DECISIONS I101, G1073) The prepared set: a schema set with what
+    ## validating and committing its values needs, built once from it by
+    ## `planned`, so that no payload pays for the schema again:
+    ## - the selector of every choice its values can reach (G1073);
+    ## - each document's schema root;
+    ## - the schema identity of every node of every declaration body
+    ##   (COMMITMENT §4): the declaration's subtree root at the body, a leaf
+    ##   hash or a structural subtree root below it.
+    ## The set is a copy the object owns and never changes, and what was built
+    ## depends on that set (its documents and imports), not on a node alone: it
+    ## is only ever used with the set it was built from, and goes when it goes.
+    ##
+    ## All of it sits behind one `ref`, which `planned` fills and nothing
+    ## changes after: copying a planned set, as a validator returned by value
+    ## from a thread's cache does, copies a reference, not the tables. The count
+    ## is not atomic, and each thread builds its own, as before.
+    data: ref Prepared
 
 # Planned sets ----------------------------------------------------------------------
 
 func addChoices(
-    p: var PlannedSet, a: var Analyzer, doc: int, n: SchemaNode, work: var int
+    p: var Prepared, a: var Analyzer, doc: int, n: SchemaNode, work: var int
 ) =
   case n.kind
   of snMap:
@@ -61,7 +70,7 @@ func addChoices(
     discard
 
 func addIds(
-    p: var PlannedSet,
+    p: var Prepared,
     doc: int,
     m: SchemaModel,
     d: Declaration,
@@ -114,26 +123,27 @@ func planned*(s: SchemaSet): PlannedSet =
   ## declarations of the set), each document's schema root, and the identity of
   ## every node of those bodies. A choice no plan separates gets a selector that
   ## rejects every value at it, as validation does.
-  result.base = s
+  let p = (ref Prepared)(base: s)
   var a = initAnalyzer()
   var work = 0
   for d in 0 ..< s.docs.len:
     let m = s.docs[d]
-    result.roots.add(schemaRoot(m))
+    p.roots.add(schemaRoot(m))
     for decl in m.declarations:
       if decl.kind != dkMethod:
-        result.addChoices(a, d, decl.body, work)
+        p[].addChoices(a, d, decl.body, work)
         var path: seq[PathSegment]
-        result.addIds(d, m, decl, path, decl.body)
+        p[].addIds(d, m, decl, path, decl.body)
+  PlannedSet(data: p)
 
 func schemaSet*(p: PlannedSet): lent SchemaSet =
   ## The set `p` was built from.
-  p.base
+  p.data.base
 
 func selectorOf*(p: PlannedSet, doc: int, n: SchemaNode): Opt[Selector] =
   ## The selector `planned` prepared for the choice `n` of
   ## `p.schemaSet.docs[doc]`; none for a choice it did not reach.
-  let (node, sel) = p.selectors.getOrDefault((doc, cast[pointer](n)))
+  let (node, sel) = p.data.selectors.getOrDefault((doc, cast[pointer](n)))
   if node.isNil or cast[pointer](node) != cast[pointer](n):
     return Opt.none(Selector)
   Opt.some(sel)
@@ -141,13 +151,13 @@ func selectorOf*(p: PlannedSet, doc: int, n: SchemaNode): Opt[Selector] =
 func schemaRootOf*(p: PlannedSet, doc: int): Digest =
   ## [SPEC COMMITMENT §9.1] The schema root of `p.schemaSet.docs[doc]`, as
   ## `schemaRoot` computes it.
-  p.roots[doc]
+  p.data.roots[doc]
 
 func identityAt*(p: PlannedSet, doc: int, n: SchemaNode): Opt[Digest] =
   ## [SPEC COMMITMENT §4] The schema identity `planned` computed for the node
   ## `n` of `p.schemaSet.docs[doc]`; none for a node it did not reach, or one met
   ## at more than one path.
-  let (node, id) = p.ids.getOrDefault((doc, cast[pointer](n)))
+  let (node, id) = p.data.ids.getOrDefault((doc, cast[pointer](n)))
   if node.isNil or cast[pointer](node) != cast[pointer](n):
     return Opt.none(Digest)
   Opt.some(id)
@@ -167,7 +177,7 @@ func selectArm*(p: PlannedSet, doc: int, n: SchemaNode, v: CborValue): Opt[int] 
   ## [SPEC COMMITMENT §3.1] The arm of the choice `n` of `p.schemaSet.docs[doc]`
   ## the decoded value `v` selects, if any; the caller validates `v` against it.
   var cache = initWalkCache()
-  let sel = selectorIn(addr p, p.base, cache, doc, n)
+  let sel = selectorIn(addr p, p.data.base, cache, doc, n)
   sel.select(v, cache)
 
 # Plans, for describing -------------------------------------------------------------
@@ -418,7 +428,7 @@ func validatePath*(
   ## As `validatePath` over `p.schemaSet`, with the selectors `planned` built
   ## [IMPL] (DECISIONS I101, G1073): the same checks, and the same result.
   var path: seq[CborValue]
-  if p.base.validateAt(addr p, doc, n, v, 0, path):
+  if p.data.base.validateAt(addr p, doc, n, v, 0, path):
     ok()
   else:
     err(path)
@@ -436,7 +446,7 @@ func validates*(s: SchemaSet, doc: int, n: SchemaNode, v: CborValue, depth = 0):
 func validates*(p: PlannedSet, doc: int, n: SchemaNode, v: CborValue, depth = 0): bool =
   ## As `validates` over `p.schemaSet`, with the selectors `planned` built.
   var path: seq[CborValue]
-  p.base.validateAt(addr p, doc, n, v, depth, path)
+  p.data.base.validateAt(addr p, doc, n, v, depth, path)
 
 # Every choice in a document ----------------------------------------------------------
 

@@ -1127,6 +1127,8 @@ demo.u = {c: metrics_types.counter / tstr, e: logos.error_code / [uint8]}
     # The set and its plans are the planned set's own: nothing outside reaches them.
     check not compiles(p.base)
     check not compiles(p.selectors)
+    # Its tables sit behind one reference: a copy does not copy them.
+    check sizeof(PlannedSet) == sizeof(pointer)
     var choices: seq[(int, SchemaNode)]
     proc collect(d: int, n: SchemaNode) =
       case n.kind

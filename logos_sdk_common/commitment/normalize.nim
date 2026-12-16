@@ -365,15 +365,14 @@ func normalize*(
   ## As `normalize` over `p.schemaSet`, with the schema root, subtree roots,
   ## identities and selectors `planned` built [IMPL] (DECISIONS I101, G1073):
   ## the same root, without hashing the schema for each value.
-  let s = p.schemaSet
-  let d = s.docs[doc].find(declaration)
+  # [IMPL] The set's models are read in place, not copied for each value.
+  let d = p.schemaSet.docs[doc].find(declaration)
   if d.isNone or d.get.kind == dkMethod:
     return err(declaration & " is not a type, request, response or event declaration")
-  let m = s.docs[doc]
   let node = ?p.normalizeAt(declSite(doc, d.get), v)
   ok(
     ValueRoot(
-      modelId: m.modelId,
+      modelId: p.schemaSet.docs[doc].modelId,
       schemaRoot: p.schemaRootOf(doc),
       subtreeRoot: p.subtreeRoot(doc, declaration).get,
       node: node,
