@@ -247,6 +247,23 @@ func taggedUnionShape(variants, choices: int): string =
     result.add(if i == 0: "  {" else: "  / {")
     result.add(" kind: \"k" & $i & "\", p0: tstr, p1: tstr, p2: tstr }\n")
 
+func openArmShape(chain, arms, lits: int): string =
+  ## Fable's second addendum B3: a list `{ v: [* demo.c] }`, where `demo.c`
+  ## has arms `{ a: uint8 }`, `{ b: tstr, g: uint8 }` (open: any text),
+  ## `{ b: 7, h: uint8 }` and `arms` arms `{ b: demo.e, fNNNNN: uint8 }`;
+  ## `demo.e` has `lits` literals. A choice of `chain` one-field arms comes
+  ## first and spends the prepared set's budget, so that `demo.c`'s steps
+  ## below its root are built per call.
+  result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\ndemo.a_chain =\n"
+  for i in 0 ..< chain:
+    result.add(if i == 0: "  {" else: "  / {")
+    result.add(" x" & intToStr(i, 5) & ": uint8 }\n")
+  result.add("\ndemo.go_request = { v: [* demo.c] }\n\ndemo.c =\n")
+  result.add("  { a: uint8 }\n  / { b: tstr, g: uint8 }\n  / { b: 7, h: uint8 }\n")
+  for i in 0 ..< arms:
+    result.add("  / { b: demo.e, f" & intToStr(i, 5) & ": uint8 }\n")
+  result.add("\n" & enumeration("demo.e", lits))
+
 func deterministic(v: CborValue): seq[byte] =
   ## `v` with its map keys in deterministic order (RFC 8949 §4.2.1).
   if v.kind != ckMap:
@@ -810,3 +827,44 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     check not p.validates(0, body, cborMap(es))
     es[0][1] = cborMap(@[(cbor("status"), cbor("unavailable"))])
     check not p.validates(0, body, cborMap(es))
+
+  test "[IMPL-DECISION G1073] a list of values outside a 33,500-literal enumeration with one arm open: the other outcome is collected once":
+    # A kept path stores no literals of its steps (Fable's addendum A3.1), so
+    # each element that is none of them collected every arm's literals again
+    # where an arm is open: 1.6 x 10^7 for each element of this list, 0.2 s on
+    # the Mac in release (Fable's second addendum B3). The arms the other
+    # outcome keeps are stored with the step the first time.
+    let source = openArmShape(1_800, 490, 33_500)
+    check source.len <= MaxDocumentBytes
+    let ctx = pinnedContext()
+    let c = acceptDocument(source, ctx)
+    if c.isErr:
+      checkpoint c.error
+    require c.isOk
+    let p = planned(schemaSetFor(c.get.model, ctx))
+    let body = c.get.model.find("demo.go_request").get.body
+    var items: seq[CborValue]
+    for i in 0 ..< 1_000:
+      items.add(
+        cborMap(@[(cbor("b"), cbor("zzz")), (cbor("g"), cbor(uint64(i mod 256)))])
+      )
+    let x = cborMap(@[(cbor("v"), cborArray(items))])
+    let t0 = getMonoTime()
+    check p.validates(0, body, x)
+    let validated = seconds(t0)
+    let t1 = getMonoTime()
+    check p.normalizeBytes(0, "demo.go_request", encodeCbor(x)).isOk
+    let committed = seconds(t1)
+    echo "  1,000 elements validated in ",
+      validated.formatFloat(ffDecimal, 3),
+      " s, committed in ",
+      committed.formatFloat(ffDecimal, 3),
+      " s"
+    check validated + committed < 10.0
+    for (v, ok) in [
+      (cborMap(@[(cbor("b"), cbor(33_499'u64)), (cbor("f00489"), cbor(1'u64))]), true),
+      (cborMap(@[(cbor("b"), cbor(7'u64)), (cbor("h"), cbor(1'u64))]), true),
+      (cborMap(@[(cbor("b"), cbor("zzz")), (cbor("h"), cbor(1'u64))]), false),
+      (cborMap(@[(cbor("b"), cbor(33_500'u64)), (cbor("f00489"), cbor(1'u64))]), false),
+    ]:
+      check p.validates(0, body, cborMap(@[(cbor("v"), cborArray(@[v]))])) == ok

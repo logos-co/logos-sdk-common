@@ -1527,6 +1527,11 @@ type
     ## with their field indices in `armAt`. A step's literals are not kept:
     ## a value collects them at the step it leaves the path at (`keptAt`).
     fields, starts, arms, armAt: seq[int]
+    others: Table[int, seq[int]]
+      ## a step -> the arms its other outcome keeps, stored the first time a
+      ## value takes it: no longer than the step's own arms, which `size`
+      ## counts. Collected for each value, a value outside an enumeration with
+      ## one open arm cost an element 0.2 s (Fable's second addendum B3).
     firstAt: Table[int, int] ## a field id -> its first step
     notMaps: seq[int] ## the arms the first step keeps for a value not a map
     last: int ## the arm the path ends at; -1 when it keeps none
@@ -1624,49 +1629,57 @@ func liveArm(mark: openArray[int], gen: int, cands: openArray[int]): int =
       return i
   -1
 
+func stepLiteral(an: Analysis, vals: openArray[Closure], x: CborValue): int =
+  ## [SPEC COMMITMENT §3.1] At a map-field step whose present arms' values are
+  ## `vals`, the outcome of `x`, the field's value: its literal id among the
+  ## step's literals (the values' own), else -1 (another value).
+  result = -1
+  if x.isScalar:
+    # In the marked scope the encoding is zeroed after the lookup [DECISIONS G276].
+    var mine = encodedKey(x)
+    result = an.lits.ids.getOrDefault(mine, -1)
+    wipeIfMarked(mine)
+    if result >= 0:
+      for v in vals:
+        if v.lits.binarySearch(result) >= 0:
+          return
+      result = -1 # not one of the step's literals: the other outcome
+
+func otherKept(an: Analysis, vals: openArray[Closure]): seq[int] =
+  ## The indices of the values `vals` of a map-field step's present arms that
+  ## its other outcome keeps: the same for every value that takes it. The
+  ## step's literals are collected only when a value with primitives needs
+  ## them: collected for every step, they cost each element an enumeration's
+  ## literals (16,000 arms of a 33,500-literal field took 2.4 ms an element in
+  ## debug).
+  var ls: seq[int]
+  var collected = false
+  for k, v in vals:
+    # Without primitives, `valueOth` reads no literals: a value of literals
+    # alone is never another scalar.
+    if not collected and not v.wild and v.prims.len > 0:
+      var seen: HashSet[int]
+      for w in vals:
+        for l in w.lits:
+          if not seen.containsOrIncl(l):
+            ls.add(l)
+      ls.sort()
+      collected = true
+    if an.lits.valueOth(v, ls):
+      result.add(k)
+
 func fieldOutcome(
     an: Analysis, vals: openArray[Closure], x: CborValue
 ): (seq[int], int) =
   ## [SPEC COMMITMENT §3.1] At a map-field step whose present arms' values are
   ## `vals`, the indices of those `x`, the field's value, keeps, and its
-  ## outcome: its literal id among the step's literals (the values' own), else
-  ## -1 (another value). The step's literals are collected only when a value
-  ## with primitives needs them for the other outcome: collected for every
-  ## value, they cost each one an enumeration's literals (16,000 arms of a
-  ## 33,500-literal field took 2.4 ms an element in debug).
-  var id = -1
-  if x.isScalar:
-    # In the marked scope the encoding is zeroed after the lookup [DECISIONS G276].
-    var mine = encodedKey(x)
-    id = an.lits.ids.getOrDefault(mine, -1)
-    wipeIfMarked(mine)
-    if id >= 0:
-      var among = false
-      for v in vals:
-        if v.lits.binarySearch(id) >= 0:
-          among = true
-          break
-      if not among:
-        id = -1 # not one of the step's literals: the other outcome
-  var ls: seq[int]
-  var collected = false
+  ## outcome (`stepLiteral`).
+  let id = an.stepLiteral(vals, x)
+  if id < 0:
+    return (an.otherKept(vals), id)
   for k, v in vals:
-    if id >= 0:
-      if an.lits.isAcc(v, id):
-        result[0].add(k)
-    else:
-      # Without primitives, `valueOth` reads no literals: a value of literals
-      # alone is never another scalar.
-      if not collected and not v.wild and v.prims.len > 0:
-        var seen: HashSet[int]
-        for w in vals:
-          for l in w.lits:
-            if not seen.containsOrIncl(l):
-              ls.add(l)
-        ls.sort()
-        collected = true
-      if an.lits.valueOth(v, ls):
-        result[0].add(k)
+    if an.lits.isAcc(v, id):
+      result[0].add(k)
   result[1] = id
 
 func fieldWalk(
@@ -1889,10 +1902,18 @@ func keptAt(an: Analysis, p: Spine, j: int, x: CborValue): (seq[int], int) =
   var vals: seq[Closure]
   for q in p.starts[j] ..< p.starts[j + 1]:
     vals.add(an.arms[p.arms[q]].fields[p.armAt[q]].value)
-  let (ks, id) = an.fieldOutcome(vals, x)
+  let id = an.stepLiteral(vals, x)
   var kept: seq[int]
-  for k in ks:
-    kept.add(p.arms[p.starts[j] + k])
+  if id < 0:
+    p.others.withValue(j, found):
+      return (found[], id)
+    for k in an.otherKept(vals):
+      kept.add(p.arms[p.starts[j] + k])
+    p.others[j] = kept
+    return (kept, id)
+  for k, v in vals:
+    if an.lits.isAcc(v, id):
+      kept.add(p.arms[p.starts[j] + k])
   (kept, id)
 
 func spineOf(
