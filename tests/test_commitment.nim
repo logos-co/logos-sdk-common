@@ -261,6 +261,15 @@ suite "commitment: schema-model construction":
     check buildErr(module("demo.t = -9223372036854775809")).contains("int64")
     check buildErr(module("demo.t = h'00'")).contains("byte-string literal")
 
+  test "[CMT-0076] [IFC-0126] a text literal holding U+0000 is refused (A430-CM-09)":
+    for src in ["demo.t = \"a\\u0000b\"", "demo.t = {kind: \"\\u0000\" / \"k\"}"]:
+      checkpoint src
+      check buildErr(module(src)).contains("U+0000")
+    # A raw NUL byte never gets that far: cdCDDLe refuses control characters.
+    check buildErr(module("demo.t = \"a\x00b\"")).contains("control character")
+    # Other escaped control characters are text like any other.
+    check buildSchema(module("demo.t = \"a\\u0001b\""), pinnedContext()).isOk
+
   test "[CMT-0129] primitives: prelude aliases, bool, tstr, bstr; sizes only on tstr and bstr":
     let m =
       build(module("demo.t = [uint8, int32, bool, tstr .size 4, bstr .size (1..3)]"))

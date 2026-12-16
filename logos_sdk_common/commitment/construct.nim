@@ -169,6 +169,10 @@ func translate(b: Builder, t: CddlType): Result[SchemaNode, string] =
     of lkBool:
       ok(SchemaNode(kind: snLiteral, literal: boolScalar(l.boolean)))
     of lkTstr:
+      # [SPEC INTERFACE §2.2 l.900, §2.3 l.1063; COMMITMENT §7 l.756] Logos
+      # text never holds U+0000, nor does a generated C literal (A430-CM-09).
+      if '\0' in l.text:
+        return err("a text literal holds U+0000, which Logos text excludes")
       ok(SchemaNode(kind: snLiteral, literal: textScalar(l.text)))
     of lkUint:
       ok(SchemaNode(kind: snLiteral, literal: uintScalar(skUint64, l.uint)))
