@@ -233,6 +233,20 @@ func spineShape(d: int): string =
         result.add((if k == t: " y" else: " ? y") & intToStr(k, 2) & ": demo.bit,")
       result.add(" z: " & $(100 + t) & " }\n")
 
+func taggedUnionShape(variants, choices: int): string =
+  ## Fable's second addendum B2: a union `demo.ev` of `variants` maps `{ kind:
+  ## "kN", p0: tstr, p1: tstr, p2: tstr }`, an arm of each of `choices`
+  ## fields `fNNNNN: demo.ev / { status: "unavailable", code: tstr }`.
+  result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\n"
+  result.add("demo.go_request = {")
+  for i in 0 ..< choices:
+    result.add((if i == 0: " " else: ", ") & "f" & intToStr(i, 5))
+    result.add(": demo.ev / { status: \"unavailable\", code: tstr }")
+  result.add(" }\n\ndemo.ev =\n")
+  for i in 0 ..< variants:
+    result.add(if i == 0: "  {" else: "  / {")
+    result.add(" kind: \"k" & $i & "\", p0: tstr, p1: tstr, p2: tstr }\n")
+
 func deterministic(v: CborValue): seq[byte] =
   ## `v` with its map keys in deterministic order (RFC 8949 §4.2.1).
   if v.kind != ckMap:
@@ -756,3 +770,43 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       let x =
         encodeCbor(cborMap(@[(cbor("v"), cborMap(@[(cbor(field), cbor(7'u64))]))]))
       check p.normalizeBytes(0, "demo.go_request", x).isOk == ok
+
+  test "[IMPL-DECISION G1073] a union of 200 tagged maps, an arm of 500 choices: accepted":
+    # Each choice merged a field's values over the union's maps one map at a
+    # time and held every union: a field of 200 maps cost 20,000 entries, and
+    # each `tstr` was listed once per map. From 205 choices (21 KB) the
+    # document was refused (Fable's second addendum B2). A field's values are
+    # now gathered once, and a closure lists one `tstr`.
+    let source = taggedUnionShape(200, 500)
+    let ctx = pinnedContext()
+    let t0 = getMonoTime()
+    let c = acceptDocument(source, ctx)
+    let accepted = seconds(t0)
+    if c.isErr:
+      checkpoint c.error
+    require c.isOk
+    echo "  ",
+      source.len, " bytes accepted in ", accepted.formatFloat(ffDecimal, 3), " s"
+    check accepted < 10.0
+    let p = planned(schemaSetFor(c.get.model, ctx))
+    let body = c.get.model.find("demo.go_request").get.body
+    var es: seq[CborEntry]
+    for i in 0 ..< 500:
+      let v =
+        if i mod 2 == 0:
+          cborMap(
+            @[
+              (cbor("kind"), cbor("k" & $(i mod 200))),
+              (cbor("p0"), cbor("a")),
+              (cbor("p1"), cbor("b")),
+              (cbor("p2"), cbor("c")),
+            ]
+          )
+        else:
+          cborMap(@[(cbor("status"), cbor("unavailable")), (cbor("code"), cbor("x"))])
+      es.add((cbor("f" & intToStr(i, 5)), v))
+    check p.validates(0, body, cborMap(es))
+    es[0][1] = cborMap(@[(cbor("kind"), cbor("k200")), (cbor("p0"), cbor("a"))])
+    check not p.validates(0, body, cborMap(es))
+    es[0][1] = cborMap(@[(cbor("status"), cbor("unavailable"))])
+    check not p.validates(0, body, cborMap(es))

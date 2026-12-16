@@ -151,7 +151,11 @@ type
     wild: bool ## a reference cycle or a reference naming nothing: any outcome
     majors: uint8 ## bit `m`: a node accepts major type `m`
     lits: seq[int] ## the literal ids, ascending
-    prims: seq[SchemaNode] ## the primitive nodes
+    prims: seq[SchemaNode]
+      ## the primitive nodes, one per kind and size bounds: `isAcc` and
+      ## `othAcc`, which read them, answer alike for equal ones, and one per
+      ## node made a union of 200 maps list `tstr` 200 times (Fable's second
+      ## addendum B2)
     nonScalar: bool ## a map, list or tuple node
     lens: seq[uint64] ## the tuple lengths, ascending
     hasList: bool
@@ -261,18 +265,27 @@ func primMajors(k: ScalarKind): uint8 =
   of skBstr:
     1'u8 shl 2
 
-type Collector = object
-  c: Closure
-  leaves: HashSet[pointer]
-  litSeen: HashSet[int]
-  lenSeen: HashSet[uint64]
+type
+  PrimKey = (ScalarKind, uint64, uint64) ## a primitive's kind and size bounds
+
+  Collector = object
+    c: Closure
+    leaves: HashSet[pointer]
+    primSeen: HashSet[PrimKey]
+    litSeen: HashSet[int]
+    lenSeen: HashSet[uint64]
+
+func primKey(n: SchemaNode): PrimKey =
+  let (lo, hi) = (if n.size.isSome: n.size.get else: (0'u64, high(uint64)))
+  (n.scalar, lo, hi)
 
 func addLeaf(a: var Analyzer, k: var Collector, doc: int, n: SchemaNode) =
   if k.leaves.containsOrIncl(cast[pointer](n)):
     return
   case n.kind
   of snPrimitive:
-    k.c.prims.add(n)
+    if not k.primSeen.containsOrIncl(primKey(n)):
+      k.c.prims.add(n)
     k.c.majors = k.c.majors or primMajors(n.scalar)
     k.c.nonArray = true
     k.c.nonMap = true
@@ -311,7 +324,7 @@ func merge(k: var Collector, o: Closure) =
     if not k.litSeen.containsOrIncl(id):
       k.c.lits.add(id)
   for p in o.prims:
-    if not k.leaves.containsOrIncl(cast[pointer](p)):
+    if not k.primSeen.containsOrIncl(primKey(p)):
       k.c.prims.add(p)
   k.c.nonScalar = k.c.nonScalar or o.nonScalar
   for n in o.lens:
@@ -402,12 +415,6 @@ func closureOf(a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode): Closure 
   result = k.finish
   a.budget.spend(held = result.size)
   a.memo[root.get.key] = result
-
-func union(a, b: Closure): Closure =
-  var k = Collector(c: Closure())
-  k.merge(a)
-  k.merge(b)
-  k.finish
 
 # Questions of one closure ------------------------------------------------------------
 
@@ -501,6 +508,13 @@ func mergeLens(a, b: openArray[uint64]): seq[uint64] =
 
 # Analysis ----------------------------------------------------------------------------
 
+type FieldGather = object
+  ## A field's value over an arm's map nodes, as `analyze` gathers it.
+  required: int ## the map nodes that require it
+  first: Closure ## its value in the first map node that has it
+  many: bool ## more map nodes have it: their values are in `k`
+  k: Collector
+
 func analyze*(a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode): Analysis =
   ## The arms of the choice `n` of `s.docs[doc]`, as §3.1's tests see them.
   ##
@@ -546,8 +560,12 @@ func analyze*(a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode): Analysis 
       if not lenSeen.containsOrIncl(l):
         result.allLens.add(l)
     # Per field: how many map nodes require it, and its value over those that
-    # have it.
-    var byField: Table[int, (int, Closure)]
+    # have it, gathered in one collector and held once. Merged one map at a
+    # time, each union was held and freed by the next: a field of E maps
+    # cost E^2/2 entries, and a union of 200 tagged maps used in 205 choices
+    # was refused (Fable's second addendum B2). A field of one map keeps its
+    # value's closure.
+    var byField: Table[int, FieldGather]
     for (d, m) in arm.top.maps:
       for f in m.fields:
         a.budget.spend(work = StepCost, held = 1)
@@ -555,19 +573,25 @@ func analyze*(a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode): Analysis 
           return
         let id = ids.getOrDefault(f.name)
         let v = a.closureOf(s, d, f.node)
-        var entry = byField.getOrDefault(id, (0, Closure(nil)))
-        if not f.optional:
-          inc entry[0]
-        if entry[1].isNil:
-          entry[1] = v
-        else:
-          a.budget.spend(work = entry[1].size + v.size)
-          entry[1] = union(entry[1], v)
-          a.budget.spend(held = entry[1].size)
-        byField[id] = entry
-    for id, entry in byField:
+        byField.withValue(id, g):
+          if not g.many:
+            g.many = true
+            g.k = Collector(c: Closure())
+            a.budget.spend(work = g.first.size)
+            g.k.merge(g.first)
+          a.budget.spend(work = v.size)
+          g.k.merge(v)
+          if not f.optional:
+            inc g.required
+        do:
+          byField[id] = FieldGather(required: ord(not f.optional), first: v)
+    for id, g in byField.mpairs:
+      var value = g.first
+      if g.many:
+        value = g.k.finish
+        a.budget.spend(held = value.size)
       arm.fields.add(
-        FieldProfile(field: id, absent: entry[0] < arm.top.maps.len, value: entry[1])
+        FieldProfile(field: id, absent: g.required < arm.top.maps.len, value: value)
       )
     arm.fields.sort(
       proc(x, y: FieldProfile): int =
