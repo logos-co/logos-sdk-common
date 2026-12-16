@@ -54,7 +54,7 @@
 
 {.push raises: [].}
 
-import std/[algorithm, heapqueue, sets, tables]
+import std/[algorithm, bitops, heapqueue, sets, tables]
 import ../cbor
 import ./[schema, schemaset]
 
@@ -101,9 +101,24 @@ const
     ## [IMPL-DECISION G1073] The arm sets the rare shape's search may decide
     ## before the choice is refused.
   MaxSearchWork* = 134_217_728
-    ## [IMPL-DECISION G1073] The step work (2^27 units, as `stepAt` counts
-    ## them) the rare shape's search may spend before the choice is refused: a
-    ## step can cost arms × literals, so the arm sets alone do not bound it.
+    ## [IMPL-DECISION G1073] The work (2^27 units) one document's choice
+    ## analysis may spend before the choice being analysed is refused: the
+    ## closures' merges, the literals and keys looked at, each pair of arms
+    ## and the literals it merges, and the rare shape's steps as `stepAt`
+    ## counts them (a step can cost arms × literals, so the arm sets alone do
+    ## not bound the search). Fable's addendum A3.1: bounding the rare search
+    ## alone left valid shapes that cost an hour.
+  StepCost = 8
+    ## [IMPL] (DECISIONS G1073) The units of work a step of the closure walk,
+    ## or a field an arm lists, counts: each builds keys and tables, some ten
+    ## times what a literal merged costs, the unit. Counted as one, they let a
+    ## document spend tens of seconds within `MaxSearchWork` (on the Mac in
+    ## release, about 350 ns a unit for Fable's third shape).
+  MaxAnalysisHeld* = 16_777_216
+    ## [IMPL-DECISION G1073] The entries (2^24) one document's choice analysis
+    ## may hold: its closures' lists, each choice's tables and refinement's
+    ## keys. Past it the choice being analysed is refused (Fable's addendum
+    ## A3.1: shapes within INTERFACE §5.3 held gigabytes).
   MaxPlanNodes* = 4_096
     ## [IMPL-DECISION G1073] The nodes a described selection plan may have
     ## (`planTree`, the description format's limit).
@@ -138,11 +153,27 @@ type
     maps: seq[(int, SchemaNode)] ## the map nodes, with their documents
     nonMap: bool ## a node that is not a map
 
+  Budget = ref object
+    ## [IMPL-DECISION G1073] What one document's choice analysis has spent:
+    ## the entries it holds and its units of work (`MaxAnalysisHeld`,
+    ## `MaxSearchWork`). Past either, the choice being analysed is refused.
+    held, work: int
+    maxHeld, maxWork: int
+
   Analyzer* = object
     ## Shared by the choices of one schema set while they are analysed: the
-    ## literal table and the closures of references and choices.
+    ## literal table, the closures of references and choices, and the budget
+    ## of the document being analysed.
     lits: LitTable
     memo: Table[string, Closure]
+    budget: Budget
+
+  FieldLits = ref object
+    ## Each field's literals over every arm, built when a pair first needs
+    ## them (Fable's addendum A3.1: built for every field, they held
+    ## gigabytes that only the rare pairs read).
+    lists: seq[seq[int]]
+    done: seq[bool]
 
   FieldProfile = object
     field: int ## its id in `Analysis.fieldNames`
@@ -154,6 +185,7 @@ type
     ## copy every field.
     top: Closure
     fields: seq[FieldProfile] ## by field id
+    required: seq[int] ## the ids of the fields every map node requires
 
   Analysis* = object ## One choice's arms, as §3.1's tests see them.
     lits: LitTable
@@ -162,10 +194,26 @@ type
     withField: seq[seq[int]] ## field id -> the arms that have it, ascending
     allLits: seq[int] ## every arm's literals, ascending by id
     allLens: seq[uint64]
-    fieldLits: seq[seq[int]] ## field id -> every arm's literals for it, by id
+    fieldLits: FieldLits ## field id -> every arm's literals for it, by id
+    budget: Budget
 
-func initAnalyzer*(): Analyzer =
-  Analyzer(lits: LitTable())
+func newBudget(maxHeld, maxWork: int): Budget =
+  Budget(maxHeld: maxHeld, maxWork: maxWork)
+
+func initAnalyzer*(maxHeld = MaxAnalysisHeld, maxWork = MaxSearchWork): Analyzer =
+  Analyzer(lits: LitTable(), budget: newBudget(maxHeld, maxWork))
+
+func startDocument*(a: var Analyzer) =
+  ## A new budget, for the next document's choices: each document is bounded
+  ## on its own, as its acceptance bounded it (DECISIONS G1073).
+  a.budget = newBudget(a.budget.maxHeld, a.budget.maxWork)
+
+func spend(b: Budget, work = 0, held = 0) {.inline.} =
+  b.work += work
+  b.held += held
+
+func over(b: Budget): bool {.inline.} =
+  b.work > b.maxWork or b.held > b.maxHeld
 
 func intern(t: LitTable, v: CborValue): int =
   let k = encodedKey(v)
@@ -175,6 +223,9 @@ func intern(t: LitTable, v: CborValue): int =
   t.ids[k] = result
   t.values.add(v)
   t.encs.add(k)
+
+func size(c: Closure): int =
+  1 + c.lits.len + c.prims.len + c.lens.len + c.maps.len
 
 func hasMajor(c: Closure, m: uint8): bool =
   c.wild or (c.majors and (1'u8 shl m)) != 0
@@ -295,7 +346,9 @@ func closureOf(a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode): Closure 
   ## [SPEC COMMITMENT §3.1] What `n` can be, following references and choice
   ## arms without unbounded expansion: a depth-first walk over the reference
   ## and choice nodes it reaches, on the heap. A cycle among them, or a
-  ## reference naming nothing, makes the closure wild.
+  ## reference naming nothing, makes the closure wild. Each node and merge is
+  ## work, and the closure is held, in the analyzer's budget; past it the walk
+  ## stops, and the budget refuses the choice (`verdict`).
   var k = Collector(c: Closure())
   if n.kind notin {snChoice, snLocalRef, snImportedRef}:
     a.addLeaf(k, doc, n)
@@ -311,6 +364,10 @@ func closureOf(a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode): Closure 
     onStack = [root.get.key].toHashSet
     visited = onStack
   while stack.len > 0:
+    a.budget.spend(work = StepCost)
+    if a.budget.over:
+      k.c.wild = true # unfinished: the budget refuses the choice
+      return k.finish
     let t = stack.high
     if stack[t].next >= stack[t].succ.len:
       onStack.excl(stack[t].key)
@@ -334,8 +391,10 @@ func closureOf(a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode): Closure 
       else:
         # A closure built earlier: if it reaches back to a node on this path,
         # it is in that cycle and already wild.
+        a.budget.spend(work = known.size)
         k.merge(known)
   result = k.finish
+  a.budget.spend(held = result.size)
   a.memo[root.get.key] = result
 
 func union(a, b: Closure): Closure =
@@ -438,15 +497,27 @@ func mergeLens(a, b: openArray[uint64]): seq[uint64] =
 
 func analyze*(a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode): Analysis =
   ## The arms of the choice `n` of `s.docs[doc]`, as §3.1's tests see them.
+  ##
+  ## Its arms, fields and tables are held, and the unions it builds are work,
+  ## in the analyzer's budget; past it the analysis stops where it is, and
+  ## `verdict` refuses the choice.
   doAssert n.kind == snChoice
   result.lits = a.lits
+  result.budget = a.budget
+  result.fieldLits = FieldLits()
   var names: HashSet[string]
   for x in n.arms:
+    a.budget.spend(work = 1, held = 1)
+    if a.budget.over:
+      return
     let top = a.closureOf(s, doc, x)
     result.arms.add(ArmProfile(top: top))
     for (_, m) in top.maps:
+      a.budget.spend(work = StepCost * m.fields.len)
       for f in m.fields:
         names.incl(f.name)
+    if a.budget.over:
+      return
   for name in names:
     result.fieldNames.add(name)
   result.fieldNames.sort() # canonical field-name order: UTF-8 bytes
@@ -454,10 +525,14 @@ func analyze*(a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode): Analysis 
   for i, name in result.fieldNames:
     ids[name] = i
   result.withField.setLen(result.fieldNames.len)
-  result.fieldLits.setLen(result.fieldNames.len)
+  result.fieldLits.lists.setLen(result.fieldNames.len)
+  result.fieldLits.done.setLen(result.fieldNames.len)
+  # Sorting and indexing the names: a comparison or more each, per bit.
+  a.budget.spend(work = names.len * (1 + fastLog2(names.len + 1)), held = names.len)
   var litSeen: HashSet[int]
   var lenSeen: HashSet[uint64]
   for i, arm in result.arms.mpairs:
+    a.budget.spend(work = arm.top.lits.len + arm.top.lens.len)
     for id in arm.top.lits:
       if not litSeen.containsOrIncl(id):
         result.allLits.add(id)
@@ -469,12 +544,20 @@ func analyze*(a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode): Analysis 
     var byField: Table[int, (int, Closure)]
     for (d, m) in arm.top.maps:
       for f in m.fields:
+        a.budget.spend(work = StepCost, held = 1)
+        if a.budget.over:
+          return
         let id = ids.getOrDefault(f.name)
         let v = a.closureOf(s, d, f.node)
         var entry = byField.getOrDefault(id, (0, Closure(nil)))
         if not f.optional:
           inc entry[0]
-        entry[1] = (if entry[1].isNil: v else: union(entry[1], v))
+        if entry[1].isNil:
+          entry[1] = v
+        else:
+          a.budget.spend(work = entry[1].size + v.size)
+          entry[1] = union(entry[1], v)
+          a.budget.spend(held = entry[1].size)
         byField[id] = entry
     for id, entry in byField:
       arm.fields.add(
@@ -486,16 +569,29 @@ func analyze*(a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode): Analysis 
     )
     for f in arm.fields:
       result.withField[f.field].add(i)
+      if not f.absent and not arm.top.wild:
+        arm.required.add(f.field)
   result.allLits.sort()
   result.allLens.sort()
-  for f in 0 ..< result.fieldNames.len:
+  a.budget.spend(held = result.allLits.len + result.allLens.len)
+
+func fieldLitsOf(an: Analysis, f: int): lent seq[int] =
+  ## Field `f`'s literals over every arm that has it, ascending by id: built
+  ## the first time a pair needs them, in the budget.
+  if not an.fieldLits.done[f]:
+    var ls: seq[int]
     var seen: HashSet[int]
-    for i in result.withField[f]:
-      let v = result.arms[i].fields[result.arms[i].fieldIndex(f)].value
+    for i in an.withField[f]:
+      let v = an.arms[i].fields[an.arms[i].fieldIndex(f)].value
+      an.budget.spend(work = v.lits.len)
       for id in v.lits:
         if not seen.containsOrIncl(id):
-          result.fieldLits[f].add(id)
-    result.fieldLits[f].sort()
+          ls.add(id)
+    ls.sort()
+    an.budget.spend(held = ls.len)
+    an.fieldLits.lists[f] = ls
+    an.fieldLits.done[f] = true
+  an.fieldLits.lists[f]
 
 func len*(an: Analysis): int =
   ## The number of arms.
@@ -539,6 +635,7 @@ func fieldSplits(
     # One arm has no map node with the field: it keeps no present outcome.
     return true
   let (va, vb) = (a.fields[ia].value, b.fields[ib].value)
+  an.budget.spend(work = (if pairFacts: va.lits.len + vb.lits.len else: ls.len))
   let own = (if pairFacts: mergeIds(va.lits, vb.lits) else: @ls)
   if an.lits.valueOth(va, own) and an.lits.valueOth(vb, own):
     return false
@@ -551,8 +648,16 @@ func splits(an: Analysis, i, j: int, pairFacts: bool): bool =
   ## Some test separates arms `i` and `j`: with the pair's own literals, tuple
   ## lengths and fields (`pairFacts`), or with every arm's.
   let (a, b) = (an.arms[i], an.arms[j])
+  an.budget.spend(work = 1)
   if (a.top.majors and b.top.majors) == 0 and not a.top.wild and not b.top.wild:
     return true
+  an.budget.spend(
+    work =
+      if pairFacts:
+        a.top.lits.len + b.top.lits.len + a.top.lens.len + b.top.lens.len
+      else:
+        an.allLits.len + an.allLens.len
+  )
   let ls =
     if pairFacts:
       mergeIds(a.top.lits, b.top.lits)
@@ -567,6 +672,27 @@ func splits(an: Analysis, i, j: int, pairFacts: bool): bool =
       an.allLens
   if tupleSplits(a.top, b.top, ns):
     return true
+  if a.top.nm and b.top.nm:
+    return false # both keep the not-applicable outcome of every field test
+  # The pair's unit covers its first field test; each further one is a unit
+  # of work, so arms with many fields cannot make pairs cost more than the
+  # budget counts.
+  var tests = 0
+  template look() =
+    if tests > 0:
+      an.budget.spend(work = 1)
+    inc tests
+    if an.budget.over:
+      return false # the caller refuses the choice
+
+  # A field one arm requires and the other has no map node with separates them
+  # (`fieldSplits`): looked up first, by the arms' required fields, so that a
+  # pair costs a lookup and not the walk over every field the two arms list.
+  for (x, y) in [(a, b), (b, a)]:
+    for f in x.required:
+      look()
+      if y.fieldIndex(f) < 0:
+        return true
   # Fields that neither arm has never separate them where the major type does
   # not: both arms can then be absent, or neither is a map.
   var (p, q) = (0, 0)
@@ -582,7 +708,11 @@ func splits(an: Analysis, i, j: int, pairFacts: bool): bool =
       f = a.fields[p].field
       inc p
       inc q
-    if an.fieldSplits(a, b, f, an.fieldLits[f], pairFacts):
+    look()
+    if pairFacts:
+      if an.fieldSplits(a, b, f, [], true):
+        return true
+    elif an.fieldSplits(a, b, f, an.fieldLitsOf(f), false):
       return true
   false
 
@@ -673,14 +803,16 @@ func majorKeys(an: Analysis, i: int): Keys =
     if an.arms[i].top.hasMajor(m):
       result.items.add((kkMajor, uint64(m)))
 
-func fieldKeys(an: Analysis, i, f: int): Keys =
+func fieldKeys(an: Analysis, i, f: int, values = true): Keys =
+  ## Without `values`, only the keys without a literal: all that can join an
+  ## arm to arms without the field.
   let a = an.arms[i]
   let at = a.fieldIndex(f)
   if a.absAcc(at):
     result.items.add((kkAbsent, 0'u64))
   if a.top.nm:
     result.items.add((kkNotMap, 0'u64))
-  if at >= 0:
+  if at >= 0 and values:
     let v = a.fields[at].value
     for id in v.lits:
       result.items.add((kkLit, uint64(id)))
@@ -740,9 +872,17 @@ func splitWhole(bs: var Blocks, an: Analysis, b: int, t: WholeTest): bool =
   ## Splits block `b` by the components of test `t`'s keys over all its arms.
   let members = bs.live(b)
   var keys: seq[Keys]
+  var held = 0
   for i in members:
     keys.add(an.keysOf(t, i))
+    let k = keys[^1].items.len + 1
+    an.budget.spend(work = k, held = k)
+    held += k
+    if an.budget.over:
+      an.budget.spend(held = -held)
+      return false # the caller refuses the choice
   let comp = components(keys)
+  an.budget.spend(held = -held)
   var parts: Table[int, seq[int]]
   var roots: seq[int]
   for k, i in members:
@@ -756,11 +896,21 @@ func splitWhole(bs: var Blocks, an: Analysis, b: int, t: WholeTest): bool =
 func splitByField(bs: var Blocks, an: Analysis, b, f: int, present: seq[int]): bool =
   ## Splits block `b` by field `f`'s keys, reading only the arms `present`
   ## that have the field: the rest of the block is one element, which can be
-  ## absent (an arm with a map node) or not a map.
+  ## absent (an arm with a map node) or not a map. The values' literals only
+  ## join present arms to each other, so one present arm needs none of them
+  ## (Fable's addendum A3.1: 16,000 arms each with a field of 33,500
+  ## literals).
   var keys: seq[Keys]
   var notMapsPresent = 0
+  var held = 0
   for i in present:
-    keys.add(an.fieldKeys(i, f))
+    keys.add(an.fieldKeys(i, f, values = present.len > 1))
+    let k = keys[^1].items.len + 1
+    an.budget.spend(work = k, held = k)
+    held += k
+    if an.budget.over:
+      an.budget.spend(held = -held)
+      return false # the caller refuses the choice
     if an.arms[i].top.nm:
       inc notMapsPresent
   let restLen = bs.size[b] - present.len
@@ -772,6 +922,7 @@ func splitByField(bs: var Blocks, an: Analysis, b, f: int, present: seq[int]): b
       rest.items.add((kkNotMap, 0'u64))
     keys.add(rest)
   let comp = components(keys)
+  an.budget.spend(held = -held)
   let restRoot = (if restLen > 0: comp[^1] else: -1)
   var parts: Table[int, seq[int]]
   var roots: seq[int]
@@ -805,6 +956,8 @@ func refine(an: Analysis): Blocks =
     if an.arms[i].top.nm:
       inc result.notMaps[0]
   for pass in 0 ..< 8:
+    if an.budget.over:
+      return
     var changed = false
     for t in WholeTest:
       var b = 0
@@ -813,6 +966,9 @@ func refine(an: Analysis): Blocks =
           changed = result.splitWhole(an, b, t) or changed
         inc b
     for f in 0 ..< an.fieldNames.len:
+      an.budget.spend(work = 1 + an.withField[f].len)
+      if an.budget.over:
+        return
       var byBlock: Table[int, seq[int]]
       var order: seq[int]
       for i in an.withField[f]:
@@ -1108,8 +1264,8 @@ type Verdict* = enum
     ## `MaxSearchWork` units of work
 
 const searchBounds* =
-  $MaxArmSets & " arm sets or " & $MaxSearchWork & " units of search work"
-  ## The two bounds of the rare shape's search, as refusals name them.
+  $MaxArmSets & " arm sets, " & $MaxSearchWork & " units of work or " & $MaxAnalysisHeld &
+  " held entries" ## The bounds of the choice analysis, as refusals name them.
 
 func setKey(cands: openArray[int]): string =
   result = newStringOfCap(cands.len * 4)
@@ -1117,9 +1273,13 @@ func setKey(cands: openArray[int]): string =
     for shift in [24, 16, 8, 0]:
       result.add(char((i shr shift) and 0xff))
 
-func verdict*(an: Analysis, maxSets = MaxArmSets, maxWork = MaxSearchWork): Verdict =
+func verdict*(an: Analysis, maxSets = MaxArmSets): Verdict =
   ## [SPEC COMMITMENT §3.1] Whether the plan construction succeeds, without
-  ## building the plan (G1073).
+  ## building the plan (G1073). Refused (`vTooManySets`) past `maxSets` arm
+  ## sets in the rare search, or once the document's analysis has spent its
+  ## budget, here or before.
+  if an.budget.over:
+    return vTooManySets
   let n = an.arms.len
   if n <= 1:
     return vValid
@@ -1128,6 +1288,8 @@ func verdict*(an: Analysis, maxSets = MaxArmSets, maxWork = MaxSearchWork): Verd
       return vInseparable # it keeps every outcome of every test
   # The pairs no test separates with their own facts.
   var blocks = an.refine()
+  if an.budget.over:
+    return vTooManySets
   var partners = newSeq[seq[int]](n)
   var bad = false
   for b in 0 ..< blocks.members.len:
@@ -1135,13 +1297,20 @@ func verdict*(an: Analysis, maxSets = MaxArmSets, maxWork = MaxSearchWork): Verd
     for x in 0 ..< members.len:
       for y in x + 1 ..< members.len:
         let (i, j) = (members[x], members[y])
-        if an.splits(i, j, pairFacts = true):
+        let split = an.splits(i, j, pairFacts = true)
+        if an.budget.over:
+          return vTooManySets
+        if split:
           continue
-        if not an.splits(i, j, pairFacts = false):
+        let anyLits = an.splits(i, j, pairFacts = false)
+        if an.budget.over:
+          return vTooManySets
+        if not anyLits:
           # Not even every arm's literals separate them: no node can.
           return vInseparable
         partners[i].add(j)
         partners[j].add(i)
+        an.budget.spend(held = 2)
         bad = true
   if not bad:
     return vValid
@@ -1153,15 +1322,15 @@ func verdict*(an: Analysis, maxSets = MaxArmSets, maxWork = MaxSearchWork): Verd
   for i in 0 ..< n:
     all.add(i)
   stack.add((all, StepFrom()))
-  var work = 0
   while stack.len > 0:
     let (cands, start) = stack.pop()
     let key = setKey(cands)
     if decided.containsOrIncl(key):
       continue
-    if decided.len > maxSets or work > maxWork:
+    an.budget.spend(held = cands.len)
+    if decided.len > maxSets or an.budget.over:
       return vTooManySets
-    let step = an.stepAt(cands, work, start)
+    let step = an.stepAt(cands, an.budget.work, start)
     if step.isNone:
       return vInseparable
     for kept in step.get.kept:
@@ -1323,9 +1492,9 @@ type
     ## arms for a map that has none of their fields: the path every map value
     ## takes until the first step whose field it has. Step `j` is at field
     ## `fields[j]`; its present arms are `arms[starts[j] ..< starts[j + 1]]`,
-    ## with their field indices in `armAt`, and its literals
-    ## `lits[litStarts[j] ..< litStarts[j + 1]]`, ascending.
-    fields, starts, arms, armAt, litStarts, lits: seq[int]
+    ## with their field indices in `armAt`. A step's literals are not kept:
+    ## a value collects them at the step it leaves the path at (`keptAt`).
+    fields, starts, arms, armAt: seq[int]
     firstAt: Table[int, int] ## a field id -> its first step
     notMaps: seq[int] ## the arms the first step keeps for a value not a map
     last: int ## the arm the path ends at; -1 when it keeps none
@@ -1354,7 +1523,7 @@ func initWalkCache*(maxKept = MaxKeptArms): WalkCache =
   WalkCache(analyzer: initAnalyzer(), maxKept: maxKept)
 
 func size(p: Spine): int =
-  p.fields.len + p.arms.len + p.lits.len + p.notMaps.len
+  p.fields.len + p.arms.len + p.notMaps.len
 
 func keptArms*(c: WalkCache): int =
   ## The arms the steps `c` keeps list, over all their outcomes.
@@ -1396,10 +1565,13 @@ func prepare*(
   an[].expand(result.root, work, budget)
 
 func selectorFor*(c: var WalkCache, s: SchemaSet, doc: int, n: SchemaNode): Selector =
-  ## The selector of a choice no planned set prepared, built once per call.
+  ## The selector of a choice no planned set prepared, built once per call,
+  ## with a budget of its own: its document's acceptance bounded it within
+  ## the document's, and a call can meet choices of several documents.
   let k = (doc, cast[pointer](n))
   c.selectors.withValue(k, found):
     return found[]
+  c.analyzer.startDocument()
   var work = 0
   result = c.analyzer.prepare(s, doc, n, work, 0)
   c.selectors[k] = result
@@ -1410,6 +1582,51 @@ func liveArm(mark: openArray[int], gen: int, cands: openArray[int]): int =
     if mark[i] == gen:
       return i
   -1
+
+func fieldOutcome(
+    an: Analysis, vals: openArray[Closure], x: CborValue
+): (seq[int], int) =
+  ## [SPEC COMMITMENT §3.1] At a map-field step whose present arms' values are
+  ## `vals`, the indices of those `x`, the field's value, keeps, and its
+  ## outcome: its literal id among the step's literals (the values' own), else
+  ## -1 (another value). The step's literals are collected only when a value
+  ## with primitives needs them for the other outcome: collected for every
+  ## value, they cost each one an enumeration's literals (16,000 arms of a
+  ## 33,500-literal field took 2.4 ms an element in debug).
+  var id = -1
+  if x.isScalar:
+    # In the marked scope the encoding is zeroed after the lookup [DECISIONS G276].
+    var mine = encodedKey(x)
+    id = an.lits.ids.getOrDefault(mine, -1)
+    wipeIfMarked(mine)
+    if id >= 0:
+      var among = false
+      for v in vals:
+        if v.lits.binarySearch(id) >= 0:
+          among = true
+          break
+      if not among:
+        id = -1 # not one of the step's literals: the other outcome
+  var ls: seq[int]
+  var collected = false
+  for k, v in vals:
+    if id >= 0:
+      if an.lits.isAcc(v, id):
+        result[0].add(k)
+    else:
+      # Without primitives, `valueOth` reads no literals: a value of literals
+      # alone is never another scalar.
+      if not collected and not v.wild and v.prims.len > 0:
+        var seen: HashSet[int]
+        for w in vals:
+          for l in w.lits:
+            if not seen.containsOrIncl(l):
+              ls.add(l)
+        ls.sort()
+        collected = true
+      if an.lits.valueOth(v, ls):
+        result[0].add(k)
+  result[1] = id
 
 func fieldWalk(
     an: Analysis, cands: openArray[int], first: int, v: CborValue, spine: Spine = nil
@@ -1505,14 +1722,20 @@ func fieldWalk(
           inc absentPresent
       if withMaps - present.len + absentPresent == n:
         break # the absent outcome keeps every arm
-      var ls: seq[int]
+      # The step's literals decide whether it makes progress only when every
+      # live arm has the field (the value's outcome reads them as it needs,
+      # `fieldOutcome`): collected at every step, they cost each value an
+      # enumeration's literals for every arm that has one (Fable's addendum
+      # A3.1).
+      var ls, sorted: seq[int]
       var seen: HashSet[int]
-      for j, i in present:
-        for id in an.arms[i].fields[presentAt[j]].value.lits:
-          if not seen.containsOrIncl(id):
-            ls.add(id)
-      var sorted = ls
-      sorted.sort()
+      if present.len == n:
+        for j, i in present:
+          for id in an.arms[i].fields[presentAt[j]].value.lits:
+            if not seen.containsOrIncl(id):
+              ls.add(id)
+        sorted = ls
+        sorted.sort()
       if present.len == n:
         var all = true
         for j, i in present:
@@ -1543,8 +1766,6 @@ func fieldWalk(
         spine.starts.add(spine.arms.len)
         spine.arms.add(present)
         spine.armAt.add(presentAt)
-        spine.litStarts.add(spine.lits.len)
-        spine.lits.add(sorted)
         if spine.size > spine.room:
           spine.over = true
           return Opt.none(int)
@@ -1567,22 +1788,12 @@ func fieldWalk(
             kill(i)
         noMaps.setLen(0)
       else:
-        let x = given.getOrDefault(f)
-        var id = -1
-        if x.isScalar:
-          # In the marked scope the encoding is zeroed after the lookup
-          # [DECISIONS G276].
-          var mine = encodedKey(x)
-          id = an.lits.ids.getOrDefault(mine, -1)
-          wipeIfMarked(mine)
-          if id notin seen:
-            id = -1 # not one of the step's literals: the other outcome
-        var ks: seq[int]
+        var vals: seq[Closure]
         for j, i in present:
-          let value = an.arms[i].fields[presentAt[j]].value
-          if (id >= 0 and an.lits.isAcc(value, id)) or
-              (id < 0 and an.lits.valueOth(value, sorted)):
-            ks.add(i)
+          vals.add(an.arms[i].fields[presentAt[j]].value)
+        var ks: seq[int]
+        for k in an.fieldOutcome(vals, given.getOrDefault(f))[0]:
+          ks.add(present[k])
         keepOnly(ks)
         if ks.len > 0:
           one = ks[0]
@@ -1596,7 +1807,6 @@ func fieldWalk(
             liveArm(mark, gen, cands)
         if not spine.isNil:
           spine.starts.add(spine.arms.len)
-          spine.litStarts.add(spine.lits.len)
           spine.last = arm
         return (if arm < 0: Opt.none(int) else: Opt.some(arm))
       doAssert notMaps != n, "a valid choice has a step at every node"
@@ -1635,23 +1845,13 @@ func keptAt(an: Analysis, p: Spine, j: int, x: CborValue): (seq[int], int) =
   ## The arms step `j` of `p` keeps for a map whose field there is `x`, as
   ## `fieldWalk` decides them, and the outcome: `x`'s literal id among the
   ## step's literals, else -1 (another value).
-  template sorted(): untyped =
-    p.lits.toOpenArray(p.litStarts[j], p.litStarts[j + 1] - 1)
-
-  var id = -1
-  if x.isScalar:
-    # In the marked scope the encoding is zeroed after the lookup [DECISIONS G276].
-    var mine = encodedKey(x)
-    id = an.lits.ids.getOrDefault(mine, -1)
-    wipeIfMarked(mine)
-    if id >= 0 and sorted.binarySearch(id) < 0:
-      id = -1 # not one of the step's literals: the other outcome
-  var kept: seq[int]
+  var vals: seq[Closure]
   for q in p.starts[j] ..< p.starts[j + 1]:
-    let value = an.arms[p.arms[q]].fields[p.armAt[q]].value
-    if (id >= 0 and an.lits.isAcc(value, id)) or
-        (id < 0 and an.lits.valueOth(value, sorted)):
-      kept.add(p.arms[q])
+    vals.add(an.arms[p.arms[q]].fields[p.armAt[q]].value)
+  let (ks, id) = an.fieldOutcome(vals, x)
+  var kept: seq[int]
+  for k in ks:
+    kept.add(p.arms[p.starts[j] + k])
   (kept, id)
 
 func spineOf(

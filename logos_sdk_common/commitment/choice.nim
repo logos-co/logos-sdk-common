@@ -212,6 +212,7 @@ func planned*(s: SchemaSet): PlannedSet =
   var a = initAnalyzer()
   var work = 0
   for d in 0 ..< s.docs.len:
+    a.startDocument() # each document within the budget its acceptance had
     let m = s.docs[d]
     p.roots.add(schemaRoot(m))
     let ends = aliasEnds(m)

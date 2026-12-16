@@ -169,6 +169,51 @@ func aliasShape(n: int): string =
         "uint32\n"
     )
 
+func enumeration(name: string, n: int): string =
+  ## `name = 0 / 1 / ... / n-1`.
+  result = name & " =\n"
+  for i in 0 ..< n:
+    result.add(if i == 0: "  " else: "  / ")
+    result.add($i & "\n")
+  result.add("\n")
+
+func enumFieldShape(arms, lits: int): string =
+  ## Fable's addendum A3.1, first shape, as a list: `{ v: [* demo.c] }`, where
+  ## `demo.c` has `arms` arms `{ fNNNNN: demo.e }` and `demo.e` `lits`
+  ## literals.
+  result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\n"
+  result.add("demo.go_request = { v: [* demo.c] }\n\ndemo.c =\n")
+  for i in 0 ..< arms:
+    result.add(if i == 0: "  {" else: "  / {")
+    result.add(" f" & intToStr(i, 5) & ": demo.e }\n")
+  result.add("\n" & enumeration("demo.e", lits))
+
+func sharedEnumShape(arms, lits: int): string =
+  ## Fable's addendum A3.1, second shape: `arms` arms `{ a: demo.e, fNNNNN:
+  ## uint8 }` and one with `a: demo.e` and every `? fNNNNN: "x"`; `demo.e` has
+  ## `lits` literals. Every pair shares `demo.e`'s list.
+  result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\ndemo.go_request =\n"
+  for i in 0 ..< arms:
+    result.add(if i == 0: "  {" else: "  / {")
+    result.add(" a: demo.e, f" & intToStr(i, 5) & ": uint8 }\n")
+  result.add("  / { a: demo.e")
+  for i in 0 ..< arms:
+    result.add(", ? f" & intToStr(i, 5) & ": \"x\"")
+  result.add(" }\n\n" & enumeration("demo.e", lits))
+
+func declChainShape(n: int): string =
+  ## Fable's addendum A3.1, third shape: `n` declarations `demo.cN = demo.cN+1
+  ## / { fN: uint8 }`. Each choice's first arm reaches every later map.
+  result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\n"
+  result.add("demo.go_request = { v: demo.c00000 }\n\n")
+  for i in 0 ..< n:
+    let me = "demo.c" & intToStr(i, 5)
+    if i + 1 < n:
+      result.add(me & " = demo.c" & intToStr(i + 1, 5) & " / { f" & intToStr(i, 5))
+      result.add(": uint8 }\n")
+    else:
+      result.add(me & " = { f" & intToStr(i, 5) & ": uint8 } / { g: uint8 }\n")
+
 func deterministic(v: CborValue): seq[byte] =
   ## `v` with its map keys in deterministic order (RFC 8949 §4.2.1).
   if v.kind != ckMap:
@@ -462,3 +507,113 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       committed.formatFloat(ffDecimal, 3),
       " s"
     check validated + committed < 10.0
+
+  # [IMPL-DECISION G1073] One budget for a document's whole choice analysis
+  # (Fable's addendum A3.1): valid shapes within §5.3 held gigabytes or took
+  # minutes to an hour to accept when only the rare search was bounded.
+
+  test "[IMPL-DECISION G1073] 16,000 arms with a field of 33,500 literals each: accepted, and a list walks it once":
+    # Every field's literals over every arm were built ahead (5.4 x 10^8 ids):
+    # on the Mac in release, acceptance took 48.8 s and 6.2 GB. They are built
+    # now only when a rare pair asks, and refinement reads a field's literals
+    # only where two arms have it. Each element of a list paid for the
+    # enumeration at every step of its path; the path's steps now keep no
+    # literals, so the call keeps the path once.
+    #
+    # The document and its prepared set: a contract set's C mapping copies
+    # the enumeration's definition for each arm that names it (36 s in
+    # release), a cost of its own.
+    let source = enumFieldShape(16_000, 33_500)
+    check source.len <= MaxDocumentBytes
+    let ctx = pinnedContext()
+    let before = getTotalMem()
+    let t0 = getMonoTime()
+    let c = acceptDocument(source, ctx)
+    let accepted = seconds(t0)
+    let grown = getTotalMem() - before
+    if c.isErr:
+      checkpoint c.error
+    require c.isOk
+    check c.get.model.nodesOf.len <= MaxNodes
+    echo "  ",
+      source.len,
+      " bytes accepted in ",
+      accepted.formatFloat(ffDecimal, 3),
+      " s, memory grew by ",
+      grown div 1024,
+      " KiB"
+    check accepted < 20.0
+    check grown < 256 * 1024 * 1024
+    let p = planned(schemaSetFor(c.get.model, ctx))
+    let body = c.get.model.find("demo.go_request").get.body
+    var items: seq[CborValue]
+    for i in 0 ..< 1_100:
+      items.add(cborMap(@[(cbor("f" & intToStr(15_999 - i, 5)), cbor(uint64(i)))]))
+    let x = cborMap(@[(cbor("v"), cborArray(items))])
+    let t1 = getMonoTime()
+    check p.validates(0, body, x)
+    let validated = seconds(t1)
+    let t2 = getMonoTime()
+    check p.normalizeBytes(0, "demo.go_request", encodeCbor(x)).isOk
+    let committed = seconds(t2)
+    echo "  1,100 elements validated in ",
+      validated.formatFloat(ffDecimal, 3),
+      " s, committed in ",
+      committed.formatFloat(ffDecimal, 3),
+      " s"
+    check validated + committed < 10.0
+    let bad = cborMap(
+      @[(cbor("v"), cborArray(@[cborMap(@[(cbor("f00009"), cbor(40_000'u64))])]))]
+    )
+    check not p.validates(0, body, bad)
+
+  test "[IMPL-DECISION G1073] 10,900 arms that share a 21,900-literal enumeration: refused within the budget":
+    # 5.9 x 10^7 pairs each merged the enumeration's list, and refinement held
+    # every arm's keys for it: on the Mac in release, a quarter of the shape
+    # took 70 s and the whole one more than 300 s and 3.7 GiB.
+    let source = sharedEnumShape(10_900, 21_900)
+    check source.count(':') + source.count('{') + 21_900 < MaxNodes
+    let before = getTotalMem()
+    refusedWithin(source, "needs more than " & searchBounds, 60.0)
+    let grown = getTotalMem() - before
+    echo "  memory grew by ", grown div 1024, " KiB"
+    check grown < 512 * 1024 * 1024
+
+  test "[IMPL-DECISION G1073] a chain of 16,000 declarations, each a choice of the next and a map: refused within the budget":
+    # Each choice's first arm reaches every later map, so the closures list
+    # 1.3 x 10^8 maps: on the Mac in release, a quarter of the chain took
+    # 18 s to accept, half of it 79 s and 855 MiB, the whole more than 300 s.
+    # Debug under refc takes about three times as long as under orc.
+    let source = declChainShape(16_000)
+    check source.len <= MaxDocumentBytes
+    let before = getTotalMem()
+    refusedWithin(source, "needs more than " & searchBounds, 60.0)
+    let grown = getTotalMem() - before
+    echo "  memory grew by ", grown div 1024, " KiB"
+    check grown < 256 * 1024 * 1024
+
+  test "[IMPL-DECISION G1073] the document whose two loose arms tie 13,000 arms into one block: still accepted":
+    # 8.4 x 10^7 pairs, each a unit of work: about two thirds of the budget.
+    # The arms' required fields are looked up first, so a pair of a loose arm
+    # and another is one lookup, not a walk over 13,000 fields.
+    var source =
+      "_module = \"demo_module\"\n\ndemo.go_response = {}\n\ndemo.go_request =\n"
+    for i in 0 ..< 13_000:
+      source.add(if i == 0: "  {" else: "  / {")
+      source.add(" f" & intToStr(i, 5) & ": uint8, ? z: bool }\n")
+    for (z, own, other) in [("true", "y", "w"), ("false", "w", "y")]:
+      source.add("  / { z: " & z & ", " & own & ": uint8, ? " & other & ": uint8")
+      for i in 0 ..< 13_000:
+        source.add(", ? f" & intToStr(i, 5) & ": uint8")
+      source.add(" }\n")
+    check source.len <= MaxDocumentBytes
+    let t0 = getMonoTime()
+    let set = acceptContractSet(source)
+    let accepted = seconds(t0)
+    if set.isErr:
+      checkpoint set.error
+    check set.isOk
+    echo "  ",
+      source.len, " bytes accepted in ", accepted.formatFloat(ffDecimal, 3), " s"
+    check accepted < 60.0
+
