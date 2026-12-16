@@ -4,7 +4,7 @@
 ## told apart by a field one lacks and the other requires) took 43 s to accept
 ## at 18 arms with the plan tree, and twice as long per further arm.
 
-import std/[algorithm, monotimes, strutils, times]
+import std/[algorithm, monotimes, random, strutils, times]
 import unittest2
 import logos_sdk_common/[cbor, commitment]
 import logos_sdk_common/commitment/selection
@@ -213,6 +213,25 @@ func declChainShape(n: int): string =
       result.add(": uint8 }\n")
     else:
       result.add(me & " = { f" & intToStr(i, 5) & ": uint8 } / { g: uint8 }\n")
+
+func spineShape(d: int): string =
+  ## Arms `A_t`, `{ ? y00 .. y(t-1): demo.bit, z: t }`, and `B_t`, every field
+  ## `demo.bit` and only `yt` required, `z: 100 + t`. A map-field step at `yj`
+  ## drops `B_j` when the field is absent and the arms without it when
+  ## present, so a value takes a chain of spines, one per field it has, and
+  ## values with different fields take different chains.
+  result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\n"
+  result.add("demo.bit = 0 / 1\n\ndemo.go_request =\n")
+  for t in 0 .. d:
+    result.add(if t == 0: "  {" else: "  / {")
+    for k in 0 ..< t:
+      result.add(" ? y" & intToStr(k, 2) & ": demo.bit,")
+    result.add(" z: " & $t & " }\n")
+    if t < d:
+      result.add("  / {")
+      for k in 0 ..< d:
+        result.add((if k == t: " y" else: " ? y") & intToStr(k, 2) & ": demo.bit,")
+      result.add(" z: " & $(100 + t) & " }\n")
 
 func deterministic(v: CborValue): seq[byte] =
   ## `v` with its map keys in deterministic order (RFC 8949 §4.2.1).
@@ -616,4 +635,75 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     echo "  ",
       source.len, " bytes accepted in ", accepted.formatFloat(ffDecimal, 3), " s"
     check accepted < 60.0
+
+  test "[IMPL-DECISION G1073] a list whose elements each take their own chain of small spines: what a call keeps stays within its limit in memory too":
+    # A spine of a few arms takes about 2 KB but counted a few units, so a
+    # call could keep half a million of them (Fable's addendum A3.2). On the
+    # Mac in release, this list of 0.9 MB kept 76 MB; each kept step and spine
+    # now counts `KeptOverhead` units besides its lists.
+    let ctx = pinnedContext()
+    let c = acceptDocument(spineShape(14), ctx)
+    if c.isErr:
+      checkpoint c.error
+    require c.isOk
+    let s = schemaSetFor(c.get.model, ctx)
+    let choice = c.get.model.find("demo.go_request").get.body
+    # As for a choice no planned set prepared: only the first step built.
+    var a = initAnalyzer()
+    var work = 0
+    let sel = a.prepare(s, 0, choice, work, 0)
+    require sel.verdict == vValid
+    var r = initRand(430)
+    var values: seq[CborValue]
+    var bytes = 0
+    for _ in 0 ..< 42_000:
+      var es: seq[CborEntry]
+      for k in 0 ..< 14:
+        if r.rand(3) == 0:
+          es.add((cbor("y" & intToStr(k, 2)), cbor(uint64(r.rand(1)))))
+      es.add((cbor("z"), cbor(uint64(r.rand(14)))))
+      let v = cborMap(es)
+      bytes += encodeCbor(v).len
+      values.add(v)
+    let before = getOccupiedMem()
+    let t0 = getMonoTime()
+    var cache = initWalkCache()
+    var found = 0
+    for v in values:
+      if sel.select(v, cache).isSome:
+        inc found
+    let elapsed = seconds(t0)
+    let grown = getOccupiedMem() - before
+    echo "  ",
+      values.len,
+      " values (",
+      bytes,
+      " bytes) in ",
+      elapsed.formatFloat(ffDecimal, 3),
+      " s: ",
+      found,
+      " selected, ",
+      cache.keptArms,
+      " kept, the cache holds ",
+      grown div 1024,
+      " KiB"
+    check bytes > 900_000
+    check cache.keptArms <= MaxKeptArms
+    check grown < 32 * 1024 * 1024
+    check elapsed < 30.0
+    # The arm with `z: 103` for a value with y03, and the one with `z: 14` for
+    # a value with z alone.
+    proc armWith(z: uint64): int =
+      for i, arm in choice.arms:
+        for f in arm.fields:
+          if f.name == "z" and
+              encodeCbor(literalValue(f.node.literal)) == encodeCbor(cbor(z)):
+            return i
+      -1
+
+    check sel.select(
+      cborMap(@[(cbor("y03"), cbor(1'u64)), (cbor("z"), cbor(103'u64))]), cache
+    ) == Opt.some(armWith(103))
+    check sel.select(cborMap(@[(cbor("z"), cbor(14'u64))]), cache) ==
+      Opt.some(armWith(14))
 

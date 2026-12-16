@@ -126,10 +126,16 @@ const
     ## [IMPL] The step work a planned set spends building dispatchers ahead of
     ## time; steps past it are built per call.
   MaxKeptArms* = 1_048_576
-    ## [IMPL-DECISION G1073] The arms the steps one call keeps may list, over
-    ## every outcome of every step: past it a step is built for its value and
-    ## not kept, so a long list whose elements take different paths cannot
-    ## grow the call's memory without limit (Fable's review, §4 item 2).
+    ## [IMPL-DECISION G1073] What the steps and spines one call keeps may
+    ## hold: the arms and fields they list, and `KeptOverhead` for each one.
+    ## Past it a step is built for its value and not kept, so a long list
+    ## whose elements take different paths cannot grow the call's memory
+    ## without limit (Fable's review, §4 item 2).
+  KeptOverhead* = 256
+    ## [IMPL-DECISION G1073] What a kept step or spine counts towards
+    ## `MaxKeptArms` besides its lists: its own tables, some kilobytes, so
+    ## that the limit bounds the memory and not only the count (Fable's
+    ## addendum A3.2).
 
 # Closures ----------------------------------------------------------------------------
 
@@ -1523,10 +1529,11 @@ func initWalkCache*(maxKept = MaxKeptArms): WalkCache =
   WalkCache(analyzer: initAnalyzer(), maxKept: maxKept)
 
 func size(p: Spine): int =
-  p.fields.len + p.arms.len + p.notMaps.len
+  KeptOverhead + p.fields.len + p.arms.len + p.notMaps.len
 
 func keptArms*(c: WalkCache): int =
-  ## The arms the steps `c` keeps list, over all their outcomes.
+  ## What the steps and spines `c` keeps count towards its limit: the arms and
+  ## fields they list, and `KeptOverhead` each.
   c.kept
 
 func expand(an: Analysis, d: Dispatcher, work: var int, budget: int) =
@@ -1965,7 +1972,7 @@ func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
       let step = sel.an[].stepAt(child.arms, work, d.at)
       doAssert step.isSome, "a valid choice has a step at every node"
       next = sel.an[].compile(step.get)
-      var size = 0
+      var size = KeptOverhead
       for kept in step.get.kept:
         size += kept.len
       stable = cache.kept + size <= cache.maxKept
