@@ -890,7 +890,12 @@ proc declaration(g: var Gen, doc: int, d: Declaration) =
 
 func sccs*(nodes: seq[string], edges: Table[string, seq[string]]): Table[string, int] =
   ## Tarjan's strongly connected components, iteratively; node -> component.
+  ## Each visit reads one successor from the node's list in place [IMPL]: a
+  ## copy of the list per visit made it quadratic in a node's successors, and
+  ## a choice of N map arms gives its union N of them (32,000 arms took 37 s
+  ## to accept; DECISIONS G1073).
   var
+    edges = edges # once, so that `withValue` reads the lists in place
     index, low: Table[string, int]
     onStack: HashSet[string]
     stack: seq[string]
@@ -909,10 +914,15 @@ func sccs*(nodes: seq[string], edges: Table[string, seq[string]]): Table[string,
         inc counter
         stack.add(v)
         onStack.incl(v)
-      let succ = edges.getOrDefault(v)
-      if i < succ.len:
+      var
+        more = false
+        w = ""
+      edges.withValue(v, succ):
+        if i < succ[].len:
+          more = true
+          w = succ[][i]
+      if more:
         work[^1] = (v, i + 1)
-        let w = succ[i]
         if w notin index:
           work.add((w, 0))
         elif w in onStack:

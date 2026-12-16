@@ -289,18 +289,25 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     # built ahead cover a few thousand arms at most. Built per call as a step
     # each, the path cost about 5 x 10^8 arm visits and kept about 4 GB until
     # the call returned (Fable §4 item 1); the walk looks at each arm's field
-    # about once and keeps nothing. The document is built without the C
-    # mapping, whose cost is acceptance's, not selection's.
+    # about once and keeps nothing.
+    #
+    # Acceptance is timed too. The C mapping's component walk copied a node's
+    # successor list on every visit, and this choice's union has 32,000: on
+    # the Mac in release, acceptance took 37 s, then 0.8 s.
     let source = chainShape(32_000)
     check source.len <= MaxDocumentBytes
-    let ctx = pinnedContext()
-    let c = acceptDocument(source, ctx)
+    let t00 = getMonoTime()
+    let c = acceptContractSet(source)
+    let accepted = seconds(t00)
     if c.isErr:
       checkpoint c.error
     require c.isOk
-    check c.get.model.nodesOf.len <= MaxNodes
-    let p = planned(schemaSetFor(c.get.model, ctx))
-    let body = c.get.model.find("demo.go_request").get.body
+    let model = c.get.primary.model
+    check model.nodesOf.len <= MaxNodes
+    echo "  32,000 arms accepted in ", accepted.formatFloat(ffDecimal, 3), " s"
+    check accepted < 20.0
+    let p = planned(c.get.schemaSet)
+    let body = model.find("demo.go_request").get.body
     let before = getTotalMem()
     let t0 = getMonoTime()
     # A field no arm has leads, absent at every step, to the last arm, which
