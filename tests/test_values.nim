@@ -1475,3 +1475,50 @@ demo.single = [demo.single] / uint64
       valueRoot(m.norm("demo.either", arrays(DefaultMaxDepth, cbor(1'u64))).get).get
     check valueRoot(m.norm("demo.either", arrays(DefaultMaxDepth, cbor(1'u64))).get).get !=
       valueRoot(m.norm("demo.chain", arrays(DefaultMaxDepth, cbor(1'u64))).get).get
+
+# Forged chunks -------------------------------------------------------------------------
+
+proc forged(v: VerifiedView, chunk: CborValue): VerifiedView =
+  ## `v` with its first step replaced by `chunk` and every digest above it
+  ## recomputed up to the value root.
+  result = v
+  result.proof[0].payload = chunk
+  for i in 1 ..< v.proof.len:
+    let
+      was = digestOf(v.proof[i - 1].domain, v.proof[i - 1].payload)
+      now = digestOf(result.proof[i - 1].domain, result.proof[i - 1].payload)
+    result.proof[i].payload = swapBytes(v.proof[i].payload, was, now)
+  let top = result.proof[^1]
+  result.valueRoot = digestOf(top.domain, top.payload)
+
+suite "hash: forged chunks (A430-CM-03, CM-04)":
+  test "a packed chunk shorter than its record's range is refused, not read past its end":
+    let v = viewAt(generated("packed-uint8-list", 300), [listIndex(260)])
+    check v.domains == @[dPackedChunk, dList, dValueRoot]
+    check accepted(wire(v))
+    # The scan's forgery: the chunk cut to the one disclosed value, which it
+    # read as value 4 of a one-value chunk (an IndexDefect).
+    let chunk = v.proof[0].payload
+    let cut = chunk.withField(6, cbor(1'u64)).withField(7, cborArray(chunk.dig([7, 4])))
+    check checkValuePayload(dPackedChunk, cut).isOk
+    check failure(wire(forged(v, cut))) == Opt.some(veProof)
+
+  test "a list chunk shorter than its record's range is refused":
+    let v = viewAt(generated("tstr-list", 300), [listIndex(260)])
+    check v.domains == @[dListChunk, dList, dValueRoot]
+    check accepted(wire(v))
+    # Five records, 256 to 260: the disclosed one is still there.
+    let chunk = v.proof[0].payload
+    let cut = chunk.withField(5, cbor(5'u64)).withField(
+        6, cborArray(chunk.dig([6]).items[0 ..< 5])
+      )
+    check checkValuePayload(dListChunk, cut).isOk
+    check failure(wire(forged(v, cut))) == Opt.some(veProof)
+
+  test "a step that does not hash to its record is refused before its shape is read":
+    let v = viewAt(generated("packed-uint8-list", 300), [listIndex(260)])
+    var bad = v
+    bad.proof[0].payload = v.proof[0].payload.withField(6, cbor(0'u64))
+    let r = verifyPhysicalProof(parseView(wire(bad)).get)
+    check r.isErr
+    check "does not hash to its record" in $r.error

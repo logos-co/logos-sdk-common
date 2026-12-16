@@ -502,11 +502,13 @@ func take(rp: var Replay, e: Expect): Result[seq[CborValue], ViewError] =
   if s.domain != domainOf(e.kind):
     return
       fail[seq[CborValue]](veProof, "step domain " & $s.domain & " is not " & $e.kind)
+  # A payload that does not hash to its record needs no further look
+  # (A430-CM-03): the digest first, the shape second.
+  if hashinput.digestOf(s.domain, s.payload) != e.digest:
+    return fail[seq[CborValue]](veProof, "a step does not hash to its record's digest")
   let c = checkValuePayload(s.domain, s.payload)
   if c.isErr:
     return fail[seq[CborValue]](veProof, "step payload: " & $c.error)
-  if hashinput.digestOf(s.domain, s.payload) != e.digest:
-    return fail[seq[CborValue]](veProof, "a step does not hash to its record's digest")
   var f: seq[CborValue]
   for i in 0 ..< s.payload.entries.len:
     f.add(s.payload.lookup(uint64(i)).get)
@@ -741,22 +743,22 @@ func verifyAgainst(
       if n <= ListChunk:
         rec = ?rp.pick(f[5], indexLabel(idx), Opt.none(uint64), nkList, e.schema)
       else:
-        let ci = idx div ListChunk
-        let start = ci * ListChunk
-        let chunk = ?rp.pick(
-          f[5],
-          indexRangeLabel(start, min(ListChunk.uint64, n - start)),
-          Opt.some(ci),
-          nkList,
-          e.schema,
-        )
+        let
+          ci = idx div ListChunk
+          start = ci * ListChunk
+          count = min(ListChunk.uint64, n - start)
+        let chunk =
+          ?rp.pick(f[5], indexRangeLabel(start, count), Opt.some(ci), nkList, e.schema)
         if chunk.kind == nkPackedChunk:
           if has and pack.isNone:
             return fail[void](veSchema, "the schema's list does not pack")
           if not last:
             return fail[void](vePath, "the path continues below a packed scalar")
+          # The chunk's own count, not the list's, bounds the index: a forged
+          # chunk shorter than its label read past its values (A430-CM-04).
           let g = ?rp.take(chunk)
-          if g[3] != f[3] or g[5] != cbor(start):
+          if g[3] != f[3] or g[5] != cbor(start) or g[6] != cbor(count) or
+              idx - start >= uint64(g[7].items.len):
             return fail[void](veProof, "the packed chunk does not match its list")
           if has and g[4] != cbor($pack.get):
             return fail[void](veSchema, "the packed chunk has another scalar kind")
@@ -780,7 +782,7 @@ func verifyAgainst(
         if chunk.kind != nkListChunk or (has and pack.isSome):
           return fail[void](veProof, "a list chunk record is a " & $chunk.kind)
         let g = ?rp.take(chunk)
-        if g[3] != f[3] or g[4] != cbor(start):
+        if g[3] != f[3] or g[4] != cbor(start) or g[5] != cbor(count):
           return fail[void](veProof, "the list chunk does not match its list")
         rec = ?rp.pick(g[6], indexLabel(idx), Opt.none(uint64), nkListChunk, e.schema)
       e = rec

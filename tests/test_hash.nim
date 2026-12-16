@@ -142,6 +142,24 @@ proc rejected(d: Domain, p: CborValue): HashErrorKind =
   doAssert r.isErr, "accepted: " & toDiag(p)[0 ..< min(200, toDiag(p).len)]
   r.error.kind
 
+proc branchInput(
+    branch: CborValue, start, count: uint64, children: openArray[(uint64, uint64)]
+): seq[byte] =
+  ## The hash input of `branch`, a branch of branches, with its range and its
+  ## child branch labels replaced: the shape of the scan's input for A430-CM-03.
+  let kid = branch.lookup(6'u64).get.items[0]
+  var recs: seq[CborValue]
+  for (a, b) in children:
+    recs.add(kid.withField(0, branchLabel(a, b)))
+  encodeCbor(
+    hashInput(
+      dBranch,
+      branch.withField(4, cbor(start)).withField(5, cbor(count)).withField(
+        6, cborArray(recs)
+      ),
+    )
+  )
+
 proc firstNode(p: PhysRoot, kind: NodeKind): PhysNode =
   for n in nodes(p.child):
     if n.kind == kind:
@@ -530,6 +548,81 @@ suite "hash: verifier rejections":
     check checkValuePayload(dBranch, level2).isOk
     let kids = level2.lookup(6'u64).get.items
     check rejected(dBranch, level2.withField(6, cborArray(kids[0 ..< 255]))) == heLayout
+
+  test "[HSH-0124] a branch's child sizes are checked before any arithmetic on them (A430-CM-03)":
+    let level2 = byName("uint8-map 65537").child.children[0].node.payload
+    check decodeHashInput(encodeCbor(hashInput(dBranch, level2))).isOk
+    # The scan's input: a branch of count 0 over one child branch of count 0,
+    # whose alignment was a division by zero (SIGFPE on x86-64).
+    check decodeHashInput(branchInput(level2, 0, 0, [(0'u64, 0'u64)])).error.kind ==
+      heLayout
+    # Child size 2^56, whose alignment 2^56 * 256 wrapped to 0.
+    check decodeHashInput(branchInput(level2, 0, 0, [(0'u64, 1'u64 shl 56)])).error.kind ==
+      heLayout
+    # The scan's control, child size 256.
+    check decodeHashInput(branchInput(level2, 0, 0, [(0'u64, 256'u64)])).error.kind ==
+      heLayout
+    # The same sizes with a count and with more than one child.
+    for size in [0'u64, 1'u64 shl 56, high(uint64)]:
+      check decodeHashInput(branchInput(level2, 0, 1, [(0'u64, size)])).error.kind ==
+        heLayout
+      check decodeHashInput(
+        branchInput(level2, 0, size + 1, [(0'u64, size), (size, 1'u64)])
+      ).error.kind == heLayout
+    check decodeHashInput(branchInput(level2, 1'u64 shl 16, 1, [(1'u64 shl 16, 0'u64)])).error.kind ==
+      heLayout
+    # A range that ends past 2^64.
+    let base = byName("map 257 fields is branched").child.children[0].node.payload
+    check checkValuePayload(dBranch, base).isOk
+    check rejected(dBranch, base.withField(4, cbor(high(uint64) - 255))) == heLayout
+    check decodeHashInput(
+      branchInput(
+        level2, high(uint64) - 65535, 65536, [(high(uint64) - 65535, 256'u64)]
+      )
+    ).error.kind == heLayout
+
+  test "[HSH-0124] a branch with one short child branch is canonical (A430-CM-03)":
+    # 65,636 fields: 257 first-level branches, the last of 100 records, so the
+    # second level ends in a branch whose one child is that short branch. The
+    # verifier refused it before: it asked the branch to start on a multiple
+    # of 100 * 256.
+    let m = layout(generated("uint8-map", 65636)).get.child
+    check m.children.mapIt(it.label) == @[
+      branchLabel(0, 65536), branchLabel(65536, 100)
+    ]
+    let one = m.children[1].node
+    check one.children.mapIt(it.label) == @[branchLabel(65536, 100)]
+    check checkValuePayload(dBranch, one.payload).isOk
+    check decodeHashInput(encodeCbor(hashInput(dBranch, one.payload))).isOk
+    check checkValuePayload(dMap, m.payload).isOk
+    # Not the first group, on a multiple of 65,536, and no longer than one
+    # first-level branch can be there.
+    check decodeHashInput(branchInput(one.payload, 0, 100, [(0'u64, 100'u64)])).error.kind ==
+      heLayout
+    check decodeHashInput(branchInput(one.payload, 65792, 100, [(65792'u64, 100'u64)])).error.kind ==
+      heLayout
+    check decodeHashInput(branchInput(one.payload, 65536, 257, [(65536'u64, 257'u64)])).error.kind ==
+      heLayout
+    # A branch at a multiple of 2^24 may hold one second-level branch.
+    check decodeHashInput(
+      branchInput(one.payload, 1'u64 shl 24, 65536, [(1'u64 shl 24, 65536'u64)])
+    ).isOk
+    check decodeHashInput(
+      branchInput(one.payload, 1'u64 shl 24, 65537, [(1'u64 shl 24, 65537'u64)])
+    ).error.kind == heLayout
+
+  test "[HSH-0125] counts near 2^64 do not wrap to an empty payload (A430-CM-08)":
+    let m = byName("map 257 fields is branched").child.payload
+    check rejected(dMap, m.withField(3, cbor(high(uint64))).withField(4, cborArray())) ==
+      heLayout
+    let agg = byName("bstr 8193 bytes is three chunks").child.payload
+    check rejected(
+      dBstr, agg.withField(3, cbor(high(uint64))).withField(4, cborArray())
+    ) == heLayout
+    let list = layout(b1()).get.child.payload
+    check rejected(
+      dList, list.withField(4, cbor(high(uint64))).withField(5, cborArray())
+    ) == heLayout
 
   test "[HSH-0128] a packed chunk holds 1 to 256 values of a packable kind":
     let chunk = layout(b1()).get.child.children[1].node.payload

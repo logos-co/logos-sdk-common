@@ -166,7 +166,19 @@ const ValueNodeKinds* = {
   ## element, choice arm, reference, value root, or a list element.
 
 func ceilDiv(a, b: uint64): uint64 =
-  (a + b - 1) div b
+  ## `a / b` rounded up, for `b > 0`, without the wrap of `(a + b - 1) div b`
+  ## near 2^64 (A430-CM-08).
+  if a == 0:
+    0
+  else:
+    (a - 1) div b + 1
+
+func isFanoutPower(x: uint64): bool =
+  ## 256^k for some k >= 1.
+  var p = uint64(Fanout)
+  while p < x and p <= high(uint64) div uint64(Fanout):
+    p *= uint64(Fanout)
+  p == x
 
 func checkKind(
     r: ParsedRecord, allowed: set[NodeKind], where: string
@@ -243,9 +255,10 @@ func checkBase(
 
 func branchSize(baseCount: uint64): uint64 =
   ## [SPEC HASH §5] The base records each top-level branch represents: the
-  ## smallest 256^k that leaves at most 256 branches.
+  ## smallest 256^k that leaves at most 256 branches. Any count of a uint64
+  ## needs at most 256^7.
   var size = uint64(Fanout)
-  while (baseCount + size - 1) div size > uint64(Fanout):
+  while ceilDiv(baseCount, size) > uint64(Fanout):
     size *= uint64(Fanout)
   size
 
@@ -253,8 +266,11 @@ func checkBranchRanges(
     records: seq[ParsedRecord], start, count, size: uint64, schema: Digest
 ): Result[void, HashError] =
   ## Branch records covering `count` base records from `start`, `size` each
-  ## (the last one the rest).
-  if uint64(records.len) != (count + size - 1) div size:
+  ## (the last one the rest). `size` is above 0 and the range ends within a
+  ## uint64 (A430-CM-03, CM-08).
+  if size == 0 or count > high(uint64) - start:
+    return fail(heLayout, "a branch range is not canonical")
+  if uint64(records.len) != ceilDiv(count, size):
     return fail(heLayout, "wrong number of branch records")
   for i, r in records:
     ?checkKind(r, {nkBranch}, "a branch list")
@@ -353,17 +369,34 @@ func checkBranch(f: seq[CborValue], schema: Digest): Result[void, HashError] =
     return fail(heShape, "unknown branch parent kind " & parentText)
   if records.len == 0 or records.len > Fanout:
     return fail(heLayout, "a branch holds " & $records.len & " records, not 1 to 256")
+  if count == 0 or count > high(uint64) - start:
+    return fail(heLayout, "a branch range is not canonical")
   if records[0].kind == nkBranch:
-    # Children are branches of one size, 256^k, except a shorter last one.
-    let size = records[0].label.b
-    var power = uint64(Fanout)
-    while power < size and power <= high(uint64) div uint64(Fanout):
-      power *= uint64(Fanout)
-    if records.len > 1 and power != size:
-      return fail(heLayout, "child branches are not of a canonical size")
-    if count > size * uint64(Fanout) or start mod (size * uint64(Fanout)) != 0:
+    if records.len > 1:
+      # [SPEC HASH §5] Children are branches of one size, 256^k, except a
+      # shorter last one; this branch is aligned to 256 of them. The size is
+      # checked before any arithmetic on it: 0 and 2^56 made the alignment a
+      # division by zero (A430-CM-03).
+      let size = records[0].label.b
+      if not size.isFanoutPower or size > high(uint64) div uint64(Fanout):
+        return fail(heLayout, "child branches are not of a canonical size")
+      if count > size * uint64(Fanout) or start mod (size * uint64(Fanout)) != 0:
+        return fail(heLayout, "branch range is not canonical")
+      return checkBranchRanges(records, start, count, size, schema)
+    # [SPEC HASH §5] One child branch: the last group of its level, which the
+    # grouping leaves short, so never the first (`start` above 0), and which
+    # covers the whole range. A branch of branches stands for at least 256^2
+    # base records and starts on a multiple of its size, so its one child
+    # covers at most 1/256 of the largest 256^k (k >= 2) that divides `start`.
+    var align = uint64(Fanout) * uint64(Fanout)
+    if start == 0 or start mod align != 0:
       return fail(heLayout, "branch range is not canonical")
-    return checkBranchRanges(records, start, count, size, schema)
+    while align <= high(uint64) div uint64(Fanout) and
+        start mod (align * uint64(Fanout)) == 0:
+      align *= uint64(Fanout)
+    if count > align div uint64(Fanout):
+      return fail(heLayout, "branch range is not canonical")
+    return checkBranchRanges(records, start, count, count, schema)
   if count != uint64(records.len) or start mod uint64(Fanout) != 0:
     return fail(heLayout, "branch range does not match its records")
   var c = BaseCheck(parent: parent, schema: schema)
