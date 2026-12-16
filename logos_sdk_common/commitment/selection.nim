@@ -1638,8 +1638,11 @@ func prepare*(
 
 func selectorFor*(c: var WalkCache, s: SchemaSet, doc: int, n: SchemaNode): Selector =
   ## The selector of a choice no planned set prepared, built once per call,
-  ## with a budget of its own: its document's acceptance bounded it within
-  ## the document's, and a call can meet choices of several documents.
+  ## with a budget of its own, since a call can meet choices of several
+  ## documents. Analysed alone, a choice can cost more than in its document,
+  ## whose choices share the closures of the declarations they name, so a
+  ## selector built here can refuse a choice its document's acceptance
+  ## passed (Fable's second addendum B6).
   let k = (doc, cast[pointer](n))
   c.selectors.withValue(k, found):
     return found[]
