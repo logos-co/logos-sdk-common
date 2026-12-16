@@ -307,9 +307,11 @@ func enterValidate(
       return eFailed
     for (k, _) in v.entries:
       if k.kind != ckText or not n.fields.anyIt(it.name == k.text):
-        # [DECISIONS G278] The unknown key comes from the payload: for a marked
-        # one (the marked scope) the path stops before it (S4b3b-2 (b)).
-        if not inMarkedScope():
+        # [DECISIONS G278, G1074] The unknown key comes from the payload: it
+        # enters the path only as valid UTF-8 text without U+0000, and never for
+        # a marked one (the marked scope, S4b3b-2 (b)); otherwise the path
+        # stops at the map.
+        if not inMarkedScope() and k.kind == ckText and k.validUtf8 and '\0' notin k.text:
           path.add(k)
         return eFailed
     stack.add(ValidateFrame(doc: doc, n: n, v: v, depth: depth, member: member))

@@ -831,6 +831,7 @@ suite "iface: schema commitments and logos.schema (INTERFACE §5.1)":
 # Payloads and outcomes ---------------------------------------------------------------
 
 import logos_sdk_common/iface/payload
+import logos_sdk_common/base/wipe
 
 proc bytesOf(h: string): seq[byte] =
   hexBytes(h)
@@ -1077,6 +1078,46 @@ suite "iface: payload validation (INTERFACE §4.4, §4.5)":
     let e = v.paramsError("exists", encodeCbor(cborMap((cbor("cid"), cbor("a\0")))))
     check e.reason == Opt.some(iprSchemaMismatch)
     check e.path == @[cbor("cid")]
+
+  test "[IMPL-DECISION G1074] [IMPL-DECISION G278] an unknown key enters the path only as UTF-8 text without U+0000: the detail bytes the Rust SDK writes":
+    # The request, a closed map with a `reason` field, as the Rust SDK's test
+    # sends logos.invalid_params_detail: {"reason": "schema-mismatch", <key>: 0}.
+    let v = accepted(
+      module("demo.check_request = {reason: tstr}\ndemo.check_response = {}")
+    ).validator
+    proc detail(key: CborValue, marked = false): string =
+      var es = @[(cbor("reason"), cbor("schema-mismatch")), (key, cbor(0'u64))]
+      es.sort(
+        proc(a, b: (CborValue, CborValue)): int =
+          cmp(encodedKey(a[0]), encodedKey(b[0]))
+      )
+      var e: PayloadError
+      markedScope(marked):
+        e = v.paramsError("check", encodeCbor(cborMap(es)))
+      check e.reason == Opt.some(iprSchemaMismatch)
+      let bytes = e.toFailure.detail.get
+      # A detail that validates: no MODULE_ERROR for an invalid one (G1074).
+      check commonValidates("logos.invalid_params_detail", decodeCbor(bytes).get)
+      toHex(bytes)
+
+    const
+      reason = "66726561736f6e6f736368656d612d6d69736d61746368"
+      atKey = "a2647061746881627a7a" & reason # {"path": ["zz"], "reason": ...}
+      atMap = "a2647061746880" & reason # {"path": [], "reason": ...}
+    check detail(cbor("zz")) == atKey
+    check detail(cbor("zz"), marked = true) == atMap
+    for key in [
+      cbor("a\0b"),
+      CborValue(kind: ckText, text: "a\xff"),
+      cbor(0'u64),
+      cbor(-1'i64),
+      cbor(@[0x7a'u8, 0x7a]),
+      cbor(false),
+      cborArray(cborArray()),
+      cborMap(),
+    ]:
+      checkpoint toHex(encodeCbor(key))
+      check detail(key) == atMap
 
   test "[IFC-0976] [IFC-0920] a floating-point item at any depth is non-deterministic CBOR, never a schema question":
     let v = storage()
