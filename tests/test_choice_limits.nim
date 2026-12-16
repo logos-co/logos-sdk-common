@@ -250,10 +250,11 @@ func taggedUnionShape(variants, choices: int): string =
 func openArmShape(chain, arms, lits: int): string =
   ## Fable's second addendum B3: a list `{ v: [* demo.c] }`, where `demo.c`
   ## has arms `{ a: uint8 }`, `{ b: tstr, g: uint8 }` (open: any text),
-  ## `{ b: 7, h: uint8 }` and `arms` arms `{ b: demo.e, fNNNNN: uint8 }`;
-  ## `demo.e` has `lits` literals. A choice of `chain` one-field arms comes
-  ## first and spends the prepared set's budget, so that `demo.c`'s steps
-  ## below its root are built per call.
+  ## `{ b: 7, h: uint8 }` and `arms` arms `{ b: demo.eNNNNN, fNNNNN: uint8
+  ## }`, each `demo.eNNNNN` an alias of `demo.e`, which has `lits` literals:
+  ## each arm's value is a closure of its own. A choice of `chain` one-field
+  ## arms comes first and spends the prepared set's budget, so that
+  ## `demo.c`'s steps below its root are built per call.
   result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\ndemo.a_chain =\n"
   for i in 0 ..< chain:
     result.add(if i == 0: "  {" else: "  / {")
@@ -261,7 +262,10 @@ func openArmShape(chain, arms, lits: int): string =
   result.add("\ndemo.go_request = { v: [* demo.c] }\n\ndemo.c =\n")
   result.add("  { a: uint8 }\n  / { b: tstr, g: uint8 }\n  / { b: 7, h: uint8 }\n")
   for i in 0 ..< arms:
-    result.add("  / { b: demo.e, f" & intToStr(i, 5) & ": uint8 }\n")
+    result.add("  / { b: demo.e" & intToStr(i, 5) & ", f" & intToStr(i, 5))
+    result.add(": uint8 }\n")
+  for i in 0 ..< arms:
+    result.add("\ndemo.e" & intToStr(i, 5) & " = demo.e\n")
   result.add("\n" & enumeration("demo.e", lits))
 
 func primitiveShape(lits, maps, arms: int): string =
@@ -861,9 +865,11 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
   test "[IMPL-DECISION G1073] a list of values outside a 33,500-literal enumeration with one arm open: the other outcome is collected once":
     # A kept path stores no literals of its steps (Fable's addendum A3.1), so
     # each element that is none of them collected every arm's literals again
-    # where an arm is open: 1.6 x 10^7 for each element of this list, 0.2 s on
-    # the Mac in release (Fable's second addendum B3). The arms the other
-    # outcome keeps are stored with the step the first time.
+    # where an arm is open: 1.6 x 10^7 for each element of this list, 0.37 s
+    # on the Mac in release (Fable's second addendum B3; 0.2 s an element
+    # when the arms name `demo.e` itself, whose closure is now read once).
+    # The arms the other outcome keeps are stored with the step the first
+    # time.
     let source = openArmShape(1_800, 490, 33_500)
     check source.len <= MaxDocumentBytes
     let ctx = pinnedContext()

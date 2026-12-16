@@ -1655,6 +1655,21 @@ func liveArm(mark: openArray[int], gen: int, cands: openArray[int]): int =
       return i
   -1
 
+func literalsOf(vals: openArray[Closure]): seq[int] =
+  ## The literals of `vals`, ascending by id. Arms whose field names one
+  ## declaration share its closure, which is read once: read for each arm,
+  ## 490 arms naming one 33,500-literal enumeration cost each new path
+  ## 1.6 x 10^7 literals (Fable's second addendum B7).
+  var seen: HashSet[int]
+  var read: HashSet[pointer]
+  for w in vals:
+    if read.containsOrIncl(cast[pointer](w)):
+      continue
+    for l in w.lits:
+      if not seen.containsOrIncl(l):
+        result.add(l)
+  result.sort()
+
 func stepLiteral(an: Analysis, vals: openArray[Closure], x: CborValue): int =
   ## [SPEC COMMITMENT §3.1] At a map-field step whose present arms' values are
   ## `vals`, the outcome of `x`, the field's value: its literal id among the
@@ -1684,12 +1699,7 @@ func otherKept(an: Analysis, vals: openArray[Closure]): seq[int] =
     # Without primitives, `valueOth` reads no literals: a value of literals
     # alone is never another scalar.
     if not collected and not v.wild and v.prims.len > 0:
-      var seen: HashSet[int]
-      for w in vals:
-        for l in w.lits:
-          if not seen.containsOrIncl(l):
-            ls.add(l)
-      ls.sort()
+      ls = vals.literalsOf()
       collected = true
     if an.lits.valueOth(v, ls):
       result.add(k)
@@ -1807,15 +1817,12 @@ func fieldWalk(
       # `fieldOutcome`): collected at every step, they cost each value an
       # enumeration's literals for every arm that has one (Fable's addendum
       # A3.1).
-      var ls, sorted: seq[int]
-      var seen: HashSet[int]
+      var sorted: seq[int]
       if present.len == n:
+        var vals: seq[Closure]
         for j, i in present:
-          for id in an.arms[i].fields[presentAt[j]].value.lits:
-            if not seen.containsOrIncl(id):
-              ls.add(id)
-        sorted = ls
-        sorted.sort()
+          vals.add(an.arms[i].fields[presentAt[j]].value)
+        sorted = vals.literalsOf()
       if present.len == n:
         var all = true
         for j, i in present:
@@ -1825,7 +1832,7 @@ func fieldWalk(
         if all:
           break # the other outcome keeps every arm
         var blocked = false
-        for id in ls:
+        for id in sorted:
           var every = true
           for j, i in present:
             if not an.lits.isAcc(an.arms[i].fields[presentAt[j]].value, id):
