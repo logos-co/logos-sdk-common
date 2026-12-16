@@ -2501,3 +2501,31 @@ suite "ifc.c-reverse: lcn-gen cddl (INTERFACE §3; G321)":
     check r.module.get == "set_module"
     check r.interfaces.mapIt(it.contract.root) == b.interfaces.mapIt(it.root)
     check r.interfaces.allIt(it.cddl in ifaces)
+
+suite "ifc.c-reverse: names whose prefix and suffix overlap (A430-CM-12)":
+  # Each name begins and ends the way a recognized name does, with one
+  # underscore shared by both ends: the slice between them ran backwards and
+  # ended the tool with a RangeDefect. Each is now a rejection.
+  const anchor = "typedef const char* logos_tstr_size_1_64_t;\n"
+
+  test "a document guard with no namespace":
+    check parseRefused("#ifdef LOGOS_DOCUMENT_DEFINED\n#endif\n") == rkConditional
+    check refusal(
+      one(swapped(h391, anchor, anchor & "#ifdef LOGOS_DOCUMENT_DEFINED\n")),
+      meterModule,
+    ) == rkConditional
+
+  test "a size typedef with no bounds":
+    # Not a size typedef, so an ordinary name, which has no owner.
+    check refusal(
+      one(swapped(h391, anchor, anchor & "typedef uint8_t logos_tstr_size_t;\n")),
+      meterModule,
+    ) == rkName
+
+  test "a method typedef with no stem":
+    check refusal(
+      one(
+        swapped(h391, anchor, anchor & "typedef logos_result_t (*logos_FN_t)(void);\n")
+      ),
+      meterModule,
+    ) == rkFunction

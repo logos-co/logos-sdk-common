@@ -662,7 +662,10 @@ proc parseBlock(
                 "declarations that vary with the language (INTERFACE §3.1 l.2234)",
               )
             )
-        elif m.startsWith("LOGOS_DOCUMENT_") and m.endsWith("_DEFINED"):
+        elif m.len > "LOGOS_DOCUMENT_".len + "_DEFINED".len and
+            m.startsWith("LOGOS_DOCUMENT_") and m.endsWith("_DEFINED"):
+          # The length first: in `LOGOS_DOCUMENT_DEFINED` the two share an
+          # underscore and the slice below ran backwards (A430-CM-12).
           if inGuard:
             return
               err(reject(rkConditional, p.header, u.line, "a nested document guard"))

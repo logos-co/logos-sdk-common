@@ -277,7 +277,8 @@ func prim(name: string): ENode =
 func sizeName(name, kind: string): Opt[(uint64, uint64)] =
   ## `logos_<kind>_size_<n>_t` or `logos_<kind>_size_<lo>_<hi>_t`.
   let p = "logos_" & kind & "_size_"
-  if not name.startsWith(p) or not name.endsWith("_t"):
+  # The length first: `logos_<kind>_size_t` ends both ways (A430-CM-12).
+  if name.len <= p.len + "_t".len or not name.startsWith(p) or not name.endsWith("_t"):
     return Opt.none((uint64, uint64))
   let parts = name[p.len ..^ 3].split('_')
   if parts.len == 1:
@@ -401,7 +402,9 @@ proc classify(
         )
       )
     if it.kind == ciFnTypedef:
-      if not name.startsWith("logos_") or not name.endsWith("_FN_t"):
+      # The length first: `logos_FN_t` begins and ends both ways (A430-CM-12).
+      if name.len <= "logos_".len + "_FN_t".len or not name.startsWith("logos_") or
+          not name.endsWith("_FN_t"):
         return err(fail(rkFunction, header, it.line, name & ": not a method typedef"))
       let s = ?splitStem(name[6 ..^ 6], header, it.line)
       return ok((ckGroup, s.cns))
