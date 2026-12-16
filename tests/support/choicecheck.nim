@@ -35,7 +35,9 @@ proc agree*(
 ): (bool, string) =
   ## The verdict, the tree and the arm each value selects, by both ways: the
   ## reference construction and G1073's check, plan tree and selector (one
-  ## prepared ahead in full, one built per value).
+  ## prepared ahead in full, one built per value). Each selector selects with
+  ## the call's cache (steps built for earlier values followed) and with a new
+  ## one (one step built, then the walk).
   let old = s.referencePlan(doc, n)
   var a = initAnalyzer()
   let an = a.analyze(s, doc, n)
@@ -57,8 +59,14 @@ proc agree*(
     for x in values:
       let want = old.get.select(x)
       let got = sel.select(x, cache)
-      if want != got:
-        return (false, "value " & toDiag(x) & ": " & $got & ", reference " & $want)
+      var fresh = initWalkCache()
+      let walked = sel.select(x, fresh)
+      if want != got or want != walked:
+        return (
+          false,
+          "value " & toDiag(x) & ": " & $got & ", walked " & $walked & ", reference " &
+            $want,
+        )
   (true, "")
 
 # Values for a schema ----------------------------------------------------------------

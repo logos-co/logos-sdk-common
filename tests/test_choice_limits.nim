@@ -137,6 +137,15 @@ func kindValue(i: int): CborValue =
     es.add((cbor($f), cbor(uint64(i mod 256))))
   cborMap(es)
 
+func chainShape(n: int): string =
+  ## Fable's shape (the review of G1073, §4 item 1): `n` arms of one field
+  ## each, `{ f00000: uint8 } / { f00001: uint8 } / ...`. Each step of the
+  ## construction drops one arm.
+  result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\ndemo.go_request =\n"
+  for i in 0 ..< n:
+    result.add(if i == 0: "  {" else: "  / {")
+    result.add(" f" & intToStr(i, 5) & ": uint8 }\n")
+
 func deterministic(v: CborValue): seq[byte] =
   ## `v` with its map keys in deterministic order (RFC 8949 §4.2.1).
   if v.kind != ckMap:
@@ -259,3 +268,35 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     # Within the §5.3 limits: a node per field and per map, and the choice.
     check source.count(':') + source.count('{') + 1 < MaxNodes
     refusedWithin(source, "needs more than " & searchBounds, 60.0)
+
+  test "[IMPL-DECISION G1073] a message picking the last of 32,000 one-field arms: the walk keeps nothing":
+    # Each step drops one arm, so the path has 31,999 steps, and the steps
+    # built ahead cover a few thousand arms at most. Built per call as a step
+    # each, the path cost about 5 x 10^8 arm visits and kept about 4 GB until
+    # the call returned (Fable §4 item 1); the walk looks at each arm's field
+    # about once and keeps nothing. The document is built without the C
+    # mapping, whose cost is acceptance's, not selection's.
+    let source = chainShape(32_000)
+    check source.len <= MaxDocumentBytes
+    let ctx = pinnedContext()
+    let c = acceptDocument(source, ctx)
+    if c.isErr:
+      checkpoint c.error
+    require c.isOk
+    check c.get.model.nodesOf.len <= MaxNodes
+    let p = planned(schemaSetFor(c.get.model, ctx))
+    let body = c.get.model.find("demo.go_request").get.body
+    let before = getTotalMem()
+    let t0 = getMonoTime()
+    # A field no arm has leads, absent at every step, to the last arm, which
+    # then refuses it.
+    for (field, arm) in [(31_999, 31_999), (16_000, 16_000), (0, 0), (32_000, 31_999)]:
+      let x = cborMap(@[(cbor("f" & intToStr(field, 5)), cbor(7'u64))])
+      check p.selectArm(0, body, x) == Opt.some(arm)
+      check p.validatePath(0, body, x).isOk == (field == arm)
+    let walked = seconds(t0)
+    let grown = getTotalMem() - before
+    echo "  four messages walked in ",
+      walked.formatFloat(ffDecimal, 3), " s, memory grew by ", grown div 1024, " KiB"
+    check walked < 10.0
+    check grown < 64 * 1024 * 1024

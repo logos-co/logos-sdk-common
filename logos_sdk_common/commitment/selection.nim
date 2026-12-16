@@ -30,8 +30,12 @@
 ##   test that makes progress on the current arms, the one outcome the value
 ##   has, and again. That is the path the tree would take, so it gives the same
 ##   arm and the same failure point. A planned set builds the first steps once,
-##   within a work budget, as tables keyed by literal encoding (`Dispatcher`);
-##   steps past them are built per call.
+##   within a work budget, as tables keyed by literal encoding (`Dispatcher`).
+##   Past them a call keeps the one step it builds next; the rest of the way is
+##   walked for that value alone (`walk`), and nothing of it is kept. The walk
+##   goes through the map fields once, in order: it keeps its field queue from
+##   one step to the next and drops the arms the value rules out, so it costs
+##   about the candidates' fields however many steps the path has.
 ## - **Describing.** `planTree` builds the tree itself, for the description
 ##   format, and refuses one of more than a given number of nodes.
 ##
@@ -1309,9 +1313,10 @@ type
     an: ref Analysis ## the choice's arms, for the steps past those built ahead
 
   WalkCache* = object
-    ## Steps built during one validation or normalization: those past the
-    ## steps built ahead, and the selectors of choices no planned set
-    ## prepared. Local to the call; nothing shared changes.
+    ## Steps built during one validation or normalization: the one each value
+    ## builds past the steps built ahead (a later value on the same path
+    ## follows it), and the selectors of choices no planned set prepared. Local
+    ## to the call; nothing shared changes.
     analyzer: Analyzer
     steps: Table[(pointer, int), Dispatcher]
     selectors: Table[(int, pointer), Selector]
@@ -1363,6 +1368,210 @@ func selectorFor*(c: var WalkCache, s: SchemaSet, doc: int, n: SchemaNode): Sele
   result = c.analyzer.prepare(s, doc, n, work, 0)
   c.selectors[k] = result
 
+func liveArm(mark: openArray[int], gen: int, cands: openArray[int]): int =
+  ## The one arm of `cands` still marked `gen`.
+  for i in cands:
+    if mark[i] == gen:
+      return i
+  -1
+
+func fieldWalk(
+    an: Analysis, cands: openArray[int], first: int, v: CborValue
+): Opt[int] =
+  ## [IMPL] (DECISIONS G1073) The map-field steps of the construction from the
+  ## candidate arms `cands` (ascending, at least two), starting at field id
+  ## `first`, for the value `v` alone: the arm the steps lead to, as `stepAt`
+  ## and `outcomeOf` would, step by step.
+  ##
+  ## `stepAt` builds every outcome of a step and starts the next step's field
+  ## queue again, so a path of many steps costs arms × steps (Fable §4 item 1:
+  ## arms `{f0: uint8} / {f1: uint8} / ...`, each step dropping one). Here one
+  ## queue serves every step: the arms the value rules out are marked dead and
+  ## their entries skipped, and only the outcome `v` takes is computed. Each
+  ## candidate's field is looked at about once.
+  ##
+  ## The next step after a map-field step starts at the same field
+  ## (`StepFrom`), so after progress the field is looked at again with the arms
+  ## left, as `stepAt` would; only then does the queue move on.
+  var
+    mark = newSeq[int](an.arms.len) ## `gen`: a live candidate
+    gen = 1
+    n, withMaps, notMaps = 0
+    noMaps: seq[int] ## live candidates without a map node
+    next: HeapQueue[(int, int, int)] # (field, arm, its index in the arm's fields)
+
+  template enter(i: int) =
+    mark[i] = gen
+    inc n
+    if an.arms[i].top.hasMaps:
+      inc withMaps
+    else:
+      noMaps.add(i)
+    if an.arms[i].top.nm:
+      inc notMaps
+
+  template kill(i: int) =
+    mark[i] = 0
+    dec n
+    if an.arms[i].top.hasMaps:
+      dec withMaps
+    if an.arms[i].top.nm:
+      dec notMaps
+
+  template keepOnly(ks: seq[int]) =
+    inc gen
+    n = 0
+    withMaps = 0
+    notMaps = 0
+    noMaps.setLen(0)
+    for i in ks:
+      enter(i)
+
+  for i in cands:
+    enter(i)
+    let a = an.arms[i]
+    let at = a.lowerField(first)
+    if at < a.fields.len:
+      next.push((a.fields[at].field, i, at))
+  # The value's fields by id; the last of a repeated key, as `outcomeOf`.
+  let isMap = v.kind == ckMap
+  var given: Table[int, CborValue]
+  if isMap:
+    for (k, x) in v.entries:
+      if k.kind == ckText:
+        let f = an.fieldNames.binarySearch(k.text)
+        if f >= 0:
+          given[f] = x
+  doAssert notMaps != n, "a valid choice has a step at every node"
+  var present, presentAt: seq[int]
+  while true:
+    doAssert next.len > 0, "a valid choice has a step at every node"
+    let f = next[0][0]
+    present.setLen(0)
+    presentAt.setLen(0)
+    while next.len > 0 and next[0][0] == f:
+      let (_, i, at) = next.pop()
+      if mark[i] != gen:
+        continue # ruled out by an earlier step
+      present.add(i)
+      presentAt.add(at)
+      if at + 1 < an.arms[i].fields.len:
+        next.push((an.arms[i].fields[at + 1].field, i, at + 1))
+    # The steps at `f`, as `stepAt` decides them for the live arms.
+    while present.len > 0:
+      var absentPresent = 0
+      for j, i in present:
+        if an.arms[i].absAcc(presentAt[j]):
+          inc absentPresent
+      if withMaps - present.len + absentPresent == n:
+        break # the absent outcome keeps every arm
+      var ls: seq[int]
+      var seen: HashSet[int]
+      for j, i in present:
+        for id in an.arms[i].fields[presentAt[j]].value.lits:
+          if not seen.containsOrIncl(id):
+            ls.add(id)
+      var sorted = ls
+      sorted.sort()
+      if present.len == n:
+        var all = true
+        for j, i in present:
+          if not an.lits.valueOth(an.arms[i].fields[presentAt[j]].value, sorted):
+            all = false
+            break
+        if all:
+          break # the other outcome keeps every arm
+        var blocked = false
+        for id in ls:
+          var every = true
+          for j, i in present:
+            if not an.lits.isAcc(an.arms[i].fields[presentAt[j]].value, id):
+              every = false
+              break
+          if every:
+            blocked = true
+            break
+        if blocked:
+          break # a literal outcome keeps every arm
+      # Progress: the outcome `v` takes, and the arms it keeps.
+      var one = -1 ## the arm left, when the kept arms are listed
+      if not isMap:
+        var ks: seq[int]
+        for i in cands:
+          if mark[i] == gen and an.arms[i].top.nm:
+            ks.add(i)
+        keepOnly(ks)
+        if ks.len > 0:
+          one = ks[0]
+      elif f notin given:
+        for j, i in present:
+          if not an.arms[i].absAcc(presentAt[j]):
+            kill(i)
+        for i in noMaps:
+          if mark[i] == gen:
+            kill(i)
+        noMaps.setLen(0)
+      else:
+        let x = given.getOrDefault(f)
+        var id = -1
+        if x.isScalar:
+          # In the marked scope the encoding is zeroed after the lookup
+          # [DECISIONS G276].
+          var mine = encodedKey(x)
+          id = an.lits.ids.getOrDefault(mine, -1)
+          wipeIfMarked(mine)
+          if id notin seen:
+            id = -1 # not one of the step's literals: the other outcome
+        var ks: seq[int]
+        for j, i in present:
+          let value = an.arms[i].fields[presentAt[j]].value
+          if (id >= 0 and an.lits.isAcc(value, id)) or
+              (id < 0 and an.lits.valueOth(value, sorted)):
+            ks.add(i)
+        keepOnly(ks)
+        if ks.len > 0:
+          one = ks[0]
+      if n == 0:
+        return Opt.none(int)
+      if n == 1:
+        return Opt.some(
+          if one >= 0:
+            one
+          else:
+            liveArm(mark, gen, cands)
+        )
+      doAssert notMaps != n, "a valid choice has a step at every node"
+      var kept = 0
+      for j in 0 ..< present.len:
+        if mark[present[j]] == gen:
+          present[kept] = present[j]
+          presentAt[kept] = presentAt[j]
+          inc kept
+      present.setLen(kept)
+      presentAt.setLen(kept)
+
+func walk(an: Analysis, cands: seq[int], start: StepFrom, v: CborValue): Opt[int] =
+  ## [IMPL] (DECISIONS G1073) The construction from the candidate arms `cands`
+  ## (ascending, at least two) and the step position `start`, for `v` alone,
+  ## with nothing kept: the arm `select` reaches. The steps before the map
+  ## fields are `stepAt`'s (a major type, scalar or length test makes progress
+  ## at most once on a path); the map-field steps are `fieldWalk`'s.
+  var
+    cands = cands
+    start = start
+    work = 0
+  while start.test != ptFieldLiteral:
+    let s = an.stepAt(cands, work, start)
+    doAssert s.isSome, "a valid choice has a step at every node"
+    let k = an.compile(s.get).outcomeOf(v)
+    cands = s.get.kept[k]
+    if cands.len == 0:
+      return Opt.none(int)
+    if cands.len == 1:
+      return Opt.some(cands[0])
+    start = s.get.at
+  an.fieldWalk(cands, start.field, v)
+
 func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
   ## [SPEC COMMITMENT §3.1] The one candidate arm the construction leads `v`
   ## to, if any: the arm and failure point the plan tree gives. The caller then
@@ -1372,6 +1581,7 @@ func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
   if sel.root.isNil:
     return Opt.some(0)
   var d = sel.root
+  var built = false
   while true:
     let k = d.outcomeOf(v)
     let child = d.children[k]
@@ -1382,15 +1592,20 @@ func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
     if not child.next.isNil:
       d = child.next
       continue
-    # Past the steps built ahead: build this one for this call.
+    # Past the steps built ahead: one this call built for an earlier value,
+    # else one built and kept for this value, then the walk, which keeps
+    # nothing.
     let key = (cast[pointer](d), k)
     var next = cache.steps.getOrDefault(key)
     if next.isNil:
+      if built:
+        return sel.an[].walk(child.arms, d.at, v)
       var work = 0
       let step = sel.an[].stepAt(child.arms, work, d.at)
       doAssert step.isSome, "a valid choice has a step at every node"
       next = sel.an[].compile(step.get)
       cache.steps[key] = next
+      built = true
     d = next
 
 func observe(test: PlanTest, field: string, v: CborValue, o: Outcome): bool =
