@@ -6,6 +6,7 @@ android,ios test_cbor run
 android,ios test_cddl run
 android,ios test_choice_limits run
 android,ios test_choice_plan run
+android,ios test_choice_wipe run
 android,ios test_codegen run
 android,ios test_commitment run
 android,ios test_conform_rowstatus run

@@ -78,12 +78,14 @@ func literalValue*(s: ScalarData): CborValue =
 
 func encodedKey*(v: CborValue): string =
   ## `v`'s deterministic encoding as a string: the key literals are compared,
-  ## sorted (bytewise, as `cmpBytes`) and looked up by.
-  let b = encodeCbor(v)
-  var k = newString(b.len)
+  ## sorted (bytewise, as `cmpBytes`) and looked up by. In the marked scope the
+  ## encoding is zeroed once copied [DECISIONS G276]; the caller zeroes the
+  ## string.
+  var b = encodeCbor(v)
+  result = newString(b.len)
   for i, x in b:
-    k[i] = char(x)
-  k
+    result[i] = char(x)
+  wipeIfMarked(b)
 
 func matches*(v, literal: CborValue): bool =
   ## Whether the payload item `v` encodes as the schema's `literal`. In the
