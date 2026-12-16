@@ -276,9 +276,9 @@ suite "commitment: choices accepted and selected without the plan tree (DECISION
     check r.isErr
     if r.isErr:
       check r.error.startsWith("the choice at demo.u ")
-      check r.error.endsWith(
-        ": its selection plan has more than 3 nodes (DECISIONS G1073)"
-      )
+      check ": its selection plan has more than 3 nodes, the description format's limit (DECISIONS G1073)" in
+        r.error
+      check "The contract is valid" in r.error
     check MaxPlanNodes == 4_096
 
   test "[IMPL-DECISION G1073] every contract of this repository: the same verdict, tree and arms as the reference":

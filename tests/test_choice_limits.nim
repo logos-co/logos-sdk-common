@@ -193,8 +193,11 @@ proc atLimits(
   check d.isErr
   if d.isErr:
     checkpoint d.error
-    check ("the choice at " & choice & ": its selection plan has more than 4096 nodes") in
-      d.error
+    check (
+      "the choice at " & choice &
+      ": its selection plan has more than 4096 nodes, the description format's limit"
+    ) in d.error
+    check "The contract is valid" in d.error
   echo "  ",
     source.len,
     " bytes, ",

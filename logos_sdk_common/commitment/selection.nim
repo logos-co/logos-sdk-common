@@ -1214,8 +1214,13 @@ func planTree*(an: Analysis, maxNodes = MaxPlanNodes): Result[SelectionPlan, str
   var count, work = 0
   let plan = an.buildPlan(all, StepFrom(), count, maxNodes, work)
   if plan.isErr:
-    return
-      err("its selection plan has more than " & $maxNodes & " nodes (DECISIONS G1073)")
+    # Only a valid choice gets here: the cap is the description format's.
+    return err(
+      "its selection plan has more than " & $maxNodes &
+        " nodes, the description format's limit (DECISIONS G1073). The contract " &
+        "is valid; its description cannot carry the plan. A field with its own " &
+        "literal in each arm keeps a plan small"
+    )
   ok(plan.get)
 
 # Dispatching a value -------------------------------------------------------------------
