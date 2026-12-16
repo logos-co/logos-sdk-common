@@ -36,8 +36,8 @@ func hexLower(bytes: openArray[byte]): string =
     output.add(digits[int(b and 15)])
   output
 
-func toDiag*(v: CborValue): string =
-  ## One-line diagnostic notation; maps print in their stored entry order.
+func leafDiag(v: CborValue): string =
+  ## A value that holds no other value.
   case v.kind
   of ckUint:
     $v.uint
@@ -54,18 +54,8 @@ func toDiag*(v: CborValue): string =
     else:
       "h'" & hexLower(v.text.toOpenArrayByte(0, v.text.high)) &
         "' / invalid UTF-8 text /"
-  of ckArray:
-    var parts: seq[string]
-    for item in v.items:
-      parts.add(toDiag(item))
-    "[" & parts.join(", ") & "]"
-  of ckMap:
-    var parts: seq[string]
-    for (k, x) in v.entries:
-      parts.add(toDiag(k) & ": " & toDiag(x))
-    "{" & parts.join(", ") & "}"
-  of ckTag:
-    $v.tag & "(" & toDiag(v.content) & ")"
+  of ckArray, ckMap, ckTag:
+    raiseAssert "not a leaf"
   of ckSimple:
     case v.simple
     of SimpleFalse:
@@ -93,6 +83,44 @@ func toDiag*(v: CborValue): string =
       "-Infinity" & suffix
     else:
       $f & suffix
+
+func toDiag*(v: CborValue): string =
+  ## One-line diagnostic notation; maps print in their stored entry order.
+  ## Iterative, like the codec: the value may be a peer's, which chooses its
+  ## depth, and printing it takes no stack frame per level (A430-CM-05 a).
+  type Work = tuple[value: CborValue, literal: string] ## a value, or text to add
+  var output = ""
+  var work: seq[Work] = @[(v, "")]
+  while work.len > 0:
+    let (x, literal) = work.pop()
+    if literal.len > 0:
+      output.add(literal)
+      continue
+    case x.kind
+    of ckArray:
+      # Pushed last first: "[", item 0, ", ", item 1, ..., "]".
+      output.add('[')
+      work.add((nil, "]"))
+      for i in countdown(x.items.high, 0):
+        work.add((x.items[i], ""))
+        if i > 0:
+          work.add((nil, ", "))
+    of ckMap:
+      output.add('{')
+      work.add((nil, "}"))
+      for i in countdown(x.entries.high, 0):
+        work.add((x.entries[i].value, ""))
+        work.add((nil, ": "))
+        work.add((x.entries[i].key, ""))
+        if i > 0:
+          work.add((nil, ", "))
+    of ckTag:
+      output.add($x.tag & "(")
+      work.add((nil, ")"))
+      work.add((x.content, ""))
+    else:
+      output.add(leafDiag(x))
+  output
 
 # Parser ------------------------------------------------------------------------
 

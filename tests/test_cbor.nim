@@ -288,6 +288,30 @@ suite "cbor: diagnostic notation and the spec's own blocks":
     check parseDiag("\"\\ud800\"").isErr
     check parseDiag("{1: 2} 3").isErr
 
+proc unlinked(v: var CborValue) =
+  ## Takes a chain of one-item arrays apart from the top, so dropping it takes
+  ## no stack frame per level either.
+  var x = move v
+  while not x.isNil and x.kind == ckArray and x.items.len > 0:
+    let next = x.items[0]
+    x.items.setLen(0)
+    x = next
+
+suite "cbor: diagnostic notation of deep values (A430-CM-05 a)":
+  test "printing a value takes no stack frame per level":
+    # 100,000 levels: on the 8 MiB main stack the recursive printer ran out.
+    const depth = 100_000
+    var v = cborArray()
+    for i in 1 .. depth:
+      v = cborArray(v)
+    check toDiag(v) == "[".repeat(depth + 1) & "]".repeat(depth + 1)
+    var m = cborMap((v, cbor(0'u64)), (cbor("k"), cborTag(24, v)))
+    check toDiag(m) ==
+      "{" & "[".repeat(depth + 1) & "]".repeat(depth + 1) & ": 0, \"k\": 24(" &
+      "[".repeat(depth + 1) & "]".repeat(depth + 1) & ")}"
+    m = nil
+    unlinked(v)
+
 suite "cbor: fuzz smoke (fixed seed)":
   test "mutated inputs never crash; accepted ones re-encode exactly":
     var rng = initRand(0x10605)
