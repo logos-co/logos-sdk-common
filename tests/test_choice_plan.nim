@@ -1,0 +1,295 @@
+## [IMPL-DECISION G1073] Choice validity by pairs and selection by walking the
+## construction, against the reference model: the plan tree, built in full as
+## common v0.1.12 built it (`support/planref.nim`).
+
+import std/[algorithm, random, sequtils, strutils]
+import unittest2
+import logos_sdk_common/[cbor, commitment]
+import logos_sdk_common/commitment/selection
+import logos_sdk_common/testing/testdirs
+import ./support/[choicecheck, choicescan, planref]
+
+# Random schemas --------------------------------------------------------------------
+
+type Gen = object
+  r: Rand
+  decls: int ## the number of named types, demo.t0 .. demo.t<n-1>
+
+const
+  Fields = ["a", "b", "kind", "z"]
+  Texts = ["a", "b", "x", ""]
+
+proc prim(g: var Gen): SchemaNode =
+  case g.r.rand(9)
+  of 0:
+    SchemaNode(kind: snPrimitive, scalar: skBool)
+  of 1:
+    SchemaNode(kind: snPrimitive, scalar: skUint8)
+  of 2:
+    SchemaNode(kind: snPrimitive, scalar: skUint64)
+  of 3:
+    SchemaNode(kind: snPrimitive, scalar: skInt8)
+  of 4:
+    SchemaNode(kind: snPrimitive, scalar: skTstr)
+  of 5:
+    SchemaNode(kind: snPrimitive, scalar: skBstr)
+  of 6:
+    SchemaNode(kind: snPrimitive, scalar: skTstr, size: Opt.some((0'u64, 1'u64)))
+  of 7:
+    SchemaNode(kind: snPrimitive, scalar: skBstr, size: Opt.some((1'u64, 1'u64)))
+  of 8:
+    SchemaNode(kind: snPrimitive, scalar: skInt64)
+  else:
+    SchemaNode(kind: snPrimitive, scalar: skUint16)
+
+proc literal(g: var Gen): SchemaNode =
+  let s =
+    case g.r.rand(4)
+    of 0:
+      boolScalar(g.r.rand(1) == 1)
+    of 1:
+      uintScalar(skUint64, uint64(g.r.rand(3)))
+    of 2:
+      intScalar(skInt64, -int64(g.r.rand(2)) - 1)
+    else:
+      textScalar(g.r.sample(Texts))
+  SchemaNode(kind: snLiteral, literal: s)
+
+proc node(g: var Gen, depth: int): SchemaNode =
+  let pick = g.r.rand(if depth <= 0: 3 else: 9)
+  case pick
+  of 0:
+    g.prim()
+  of 1:
+    g.literal()
+  of 2, 3:
+    if g.decls == 0:
+      g.literal()
+    else:
+      SchemaNode(kind: snLocalRef, target: "demo.t" & $g.r.rand(g.decls - 1))
+  of 4, 5, 6:
+    var m = SchemaNode(kind: snMap)
+    var names = Fields.toSeq
+    g.r.shuffle(names)
+    for name in names[0 ..< g.r.rand(3)].sorted:
+      m.fields.add(
+        SchemaField(name: name, optional: g.r.rand(2) == 0, node: g.node(depth - 1))
+      )
+    m
+  of 7:
+    var t = SchemaNode(kind: snTuple)
+    for _ in 0 ..< g.r.rand(2):
+      t.items.add(g.node(depth - 1))
+    t
+  of 8:
+    SchemaNode(kind: snList, element: g.node(depth - 1))
+  else:
+    var c = SchemaNode(kind: snChoice)
+    for _ in 0 ..< 2 + g.r.rand(1):
+      c.arms.add(g.node(depth - 1))
+    c
+
+proc model(g: var Gen, choice: SchemaNode): SchemaModel =
+  result = SchemaModel(modelId: "logos-schema-v1", role: srModule, namespace: "demo")
+  var decls: seq[Declaration]
+  for i in 0 ..< g.decls:
+    decls.add(Declaration(kind: dkType, name: "demo.t" & $i, body: g.node(2)))
+  decls.add(Declaration(kind: dkType, name: "demo.u", body: choice))
+  decls.sort(
+    proc(a, b: Declaration): int =
+      cmp(a.name, b.name)
+  )
+  result.declarations = decls
+
+proc value(g: var Gen, depth: int): CborValue =
+  case g.r.rand(if depth <= 0: 5 else: 8)
+  of 0:
+    cbor(uint64(g.r.rand(4)))
+  of 1:
+    cbor(-int64(g.r.rand(2)) - 1)
+  of 2:
+    cbor(g.r.sample(Texts))
+  of 3:
+    cbor(g.r.rand(1) == 1)
+  of 4:
+    cbor(@[byte(g.r.rand(2))])
+  of 5:
+    cbor(uint64(300))
+  of 6, 7:
+    var es: seq[CborEntry]
+    var names = Fields.toSeq
+    g.r.shuffle(names)
+    for name in names[0 ..< g.r.rand(3)].sorted:
+      es.add((cbor(name), g.value(depth - 1)))
+    cborMap(es)
+  else:
+    var xs: seq[CborValue]
+    for _ in 0 ..< g.r.rand(2):
+      xs.add(g.value(depth - 1))
+    cborArray(xs)
+
+suite "commitment: choices accepted and selected without the plan tree (DECISIONS G1073)":
+  test "[IMPL-DECISION G1073] random choices with references and cycles: the same verdict, tree and arms as the reference":
+    var g = Gen(r: initRand(1073))
+    var (valid, invalid, rare) = (0, 0, 0)
+    for round in 0 ..< 4000:
+      g.decls = g.r.rand(3)
+      var c = SchemaNode(kind: snChoice)
+      for _ in 0 ..< 2 + g.r.rand(4):
+        c.arms.add(g.node(2))
+      let m = g.model(c)
+      let s = schemaSetFor(m, pinnedContext())
+      var values: seq[CborValue]
+      for _ in 0 ..< 40:
+        values.add(g.value(2))
+      let (same, why) = agree(s, 0, c, values)
+      if not same:
+        checkpoint "round " & $round & ": " & why
+        for d in m.declarations:
+          checkpoint d.name & " = " & toDiag(toCbor(d.body))
+      check same
+      if not same:
+        break
+      var a = initAnalyzer()
+      let an = a.analyze(s, 0, c)
+      if s.referencePlan(0, c).isSome:
+        inc valid
+        if an.inseparablePairs > 0:
+          inc rare
+      else:
+        inc invalid
+    echo "  valid ", valid, ", invalid ", invalid, ", of the rare shape ", rare
+    check valid > 300
+    check invalid > 300
+
+  test "[IMPL-DECISION G1073] the rare shape: arms only other arms' literals separate":
+    # Arms like `{ a: tstr .size(0) }` and `{ a: tstr .size(1) }`, which only
+    # another arm's literal `""` separates, or `{ a: bool }` and `{ a: tstr }`
+    # with `a: true` and `a: false` in two more arms (G1073): the pair check
+    # alone cannot decide; the search follows the construction.
+    var g = Gen(r: initRand(73))
+    var (valid, invalid, rare) = (0, 0, 0)
+    let pool = [
+      SchemaNode(kind: snPrimitive, scalar: skBool),
+      SchemaNode(kind: snPrimitive, scalar: skTstr),
+      SchemaNode(kind: snPrimitive, scalar: skTstr, size: Opt.some((0'u64, 0'u64))),
+      SchemaNode(kind: snPrimitive, scalar: skTstr, size: Opt.some((1'u64, 1'u64))),
+      SchemaNode(kind: snPrimitive, scalar: skTstr, size: Opt.some((0'u64, 1'u64))),
+      SchemaNode(kind: snPrimitive, scalar: skBstr, size: Opt.some((0'u64, 0'u64))),
+      SchemaNode(kind: snPrimitive, scalar: skBstr, size: Opt.some((1'u64, 1'u64))),
+      SchemaNode(kind: snLiteral, literal: boolScalar(true)),
+      SchemaNode(kind: snLiteral, literal: boolScalar(false)),
+      SchemaNode(kind: snLiteral, literal: textScalar("a")),
+      SchemaNode(kind: snLiteral, literal: textScalar("")),
+      SchemaNode(kind: snLiteral, literal: bytesScalar([])),
+      SchemaNode(kind: snPrimitive, scalar: skUint8),
+    ]
+    for round in 0 ..< 20000:
+      g.decls = 0
+      var c = SchemaNode(kind: snChoice)
+      for _ in 0 ..< 3 + g.r.rand(3):
+        var m = SchemaNode(kind: snMap)
+        for name in ["a", "b"]:
+          if name == "a" or g.r.rand(3) == 0:
+            m.fields.add(
+              SchemaField(
+                name: name, optional: g.r.rand(4) == 0, node: g.r.sample(pool)
+              )
+            )
+        c.arms.add(m)
+      let m = g.model(c)
+      let s = schemaSetFor(m, pinnedContext())
+      var values: seq[CborValue]
+      for _ in 0 ..< 30:
+        var es: seq[CborEntry]
+        for name in ["a", "b"]:
+          if g.r.rand(3) > 0:
+            es.add(
+              (
+                cbor(name),
+                [
+                  cbor(true),
+                  cbor(false),
+                  cbor("a"),
+                  cbor(""),
+                  cbor("zz"),
+                  cbor(newSeq[byte]()),
+                  cbor([7'u8]),
+                  cbor(3'u64),
+                ][g.r.rand(7)],
+              )
+            )
+        values.add(cborMap(es))
+      let (same, why) = agree(s, 0, c, values)
+      if not same:
+        checkpoint "round " & $round & ": " & why
+        checkpoint toDiag(toCbor(c))
+      check same
+      if not same:
+        break
+      var a = initAnalyzer()
+      let an = a.analyze(s, 0, c)
+      if s.referencePlan(0, c).isSome:
+        inc valid
+        if an.inseparablePairs > 0:
+          inc rare
+      else:
+        inc invalid
+    echo "  valid ", valid, ", invalid ", invalid, ", of the rare shape ", rare
+    check rare >= 50
+
+  test "[IMPL-DECISION G1073] Fable's rare shape: bool and tstr, which the arms with true and false tell apart":
+    for (src, valid) in [
+      ("{a: bool, k: uint8} / {a: tstr, k: uint8} / {a: true} / {a: false}", true),
+      # Without `false`, `{a: bool}` and `{a: tstr}` both keep `other` below `true`.
+      ("{a: bool, k: uint8} / {a: tstr, k: uint8} / {a: true}", false),
+    ]:
+      checkpoint src
+      let m = buildSchema("_module = \"demo_module\"\ndemo.u = " & src, pinnedContext())
+      check m.isOk == valid
+      if not valid:
+        check "selection plan" in m.error
+        continue
+      let s = schemaSetFor(m.get, pinnedContext())
+      let c = m.get.find("demo.u").get.body
+      var a = initAnalyzer()
+      let an = a.analyze(s, 0, c)
+      check an.inseparablePairs == 1
+      check an.verdict == vValid
+      var g = Gen(r: initRand(1))
+      var values: seq[CborValue]
+      for _ in 0 ..< 200:
+        values.add(g.r.valueFor(s, 0, c))
+      check agree(s, 0, c, values)[0]
+
+  test "[IMPL-DECISION G1073] the plan tree for describe: refused past its node cap, naming the choice":
+    let m = buildSchema(
+      "_module = \"demo_module\"\ndemo.u = {x: [\"a\" / \"b\" / \"c\"]}",
+      pinnedContext(),
+    )
+    require m.isOk
+    let s = schemaSetFor(m.get, pinnedContext())
+    let c = m.get.find("demo.u").get.body.fields[0].node.items[0]
+    # One scalar-literal node and three leaves.
+    check s.planTree(0, c, maxNodes = 4).isOk
+    let r = s.planTree(0, c, maxNodes = 3)
+    check r.isErr
+    if r.isErr:
+      check r.error.startsWith("the choice at demo.u ")
+      check r.error.endsWith(
+        ": its selection plan has more than 3 nodes (DECISIONS G1073)"
+      )
+    check MaxPlanNodes == 4_096
+
+  test "[IMPL-DECISION G1073] every contract of this repository: the same verdict, tree and arms as the reference":
+    # The same comparison over every contract of the workspace's repositories
+    # is `support/choicescan.nim` run on the workspace.
+    let r = scan([sdkSrcDir()])
+    echo "  files ",
+      r.found, ", distinct ", r.unique, ", built ", r.built, ", choices ",
+      r.check.choices, ", values ", r.check.values
+    for f in r.check.failures:
+      checkpoint f
+    check r.check.failures.len == 0
+    check r.built > 40
+    check r.check.choices > 50

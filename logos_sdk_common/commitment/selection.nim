@@ -1,0 +1,1453 @@
+## COMMITMENT §3.1: whether a choice's arms are separable, and the arm a value
+## selects, without building the selection-plan tree.
+##
+## A choice schema is valid only when a structural selection plan separates its
+## arms: a finite decision tree over the decoded value's CBOR major type, exact
+## scalar literal, fixed tuple length, and closed-map fields (absent, or present
+## with an exact scalar literal or another value), whose every leaf holds at most
+## one arm [SPEC COMMITMENT §3.1]. The plan is derived from the canonical arm
+## nodes and is never an identity input; a decoder follows it to the one
+## candidate arm and then validates the whole value against that arm.
+##
+## [IMPL-DECISION G1073] That tree can have a number of nodes exponential in the
+## number of arms, for a choice well within the INTERFACE §5.3 limits; the
+## specification fixes which choices are valid and which arm a value selects,
+## and lets an implementation use "another behaviorally equivalent dispatcher"
+## (COMMITMENT l.399). So:
+##
+## - **Validity.** A test that makes progress on a pair of arms (with the
+##   pair's own literals) makes progress on every larger set that holds the pair:
+##   a larger set's outcomes only split finer, and each still drops one of the
+##   two. So when every pair of arms is separable, construction succeeds at every
+##   node, and the choice is valid without building anything. When some pair is
+##   not, and no test separates it even with every arm's literals, no node can,
+##   and the choice is invalid. Otherwise (the rare shape: two arms that only
+##   other arms' literals separate) the construction is followed from the root,
+##   only into the branches that hold such a pair, remembering each arm set's
+##   answer; past `MaxArmSets` arm sets the choice is refused.
+## - **Selection.** The construction is walked for the value at hand: the first
+##   test that makes progress on the current arms, the one outcome the value
+##   has, and again. That is the path the tree would take, so it gives the same
+##   arm and the same failure point. A planned set builds the first steps once,
+##   within a work budget, as tables keyed by literal encoding (`Dispatcher`);
+##   steps past them are built per call.
+## - **Describing.** `planTree` builds the tree itself, for the description
+##   format, and refuses one of more than a given number of nodes.
+##
+## Structural outcomes are conservative: an arm stays a candidate unless its
+## schema proves it rejects the observation. References and nested choices are
+## followed to the structural nodes they reach (an arm's *closure*); a reference
+## cycle, or a reference that names nothing, proves nothing, so an arm that
+## reaches one keeps every outcome. Named references stay terminal nodes in every
+## identity. [IMPL-DECISION G9] The literals that create outcomes are those on the
+## observed value itself (or on the observed field's value), following
+## references and nested choices; literals deeper in an arm do not.
+##
+## Literals are interned once per analysis by their deterministic encoding, so
+## comparing, sorting and looking them up never encodes them again.
+
+{.push raises: [].}
+
+import std/[algorithm, heapqueue, sets, tables]
+import ../cbor
+import ./[schema, schemaset]
+
+type
+  PlanTest* = enum
+    ptMajorType = "major type"
+    ptScalarLiteral = "scalar literal"
+    ptTupleLength = "tuple length"
+    ptFieldLiteral = "map-field literal"
+
+  OutcomeKind* = enum
+    ocMajor ## the value's CBOR major type is `major`
+    ocLiteral ## the observed scalar is exactly `literal`
+    ocLength ## the array has `length` elements
+    ocAbsent ## the map has no such field
+    ocOther ## any other scalar, array length or present field value
+    ocNotApplicable ## the observation does not exist for this value
+
+  Outcome* = object
+    case kind*: OutcomeKind
+    of ocMajor:
+      major*: uint8
+    of ocLiteral:
+      literal*: CborValue
+    of ocLength:
+      length*: uint64
+    else:
+      discard
+
+  SelectionPlan* = ref object
+    ## [SPEC COMMITMENT §3.1] A leaf holds one canonical arm index. A test node
+    ## lists every outcome of its test; an outcome that retains no candidate has a
+    ## nil child.
+    case leaf*: bool
+    of true:
+      arm*: int
+    of false:
+      test*: PlanTest
+      field*: string ## the map field the map-field-literal test observes
+      branches*: seq[(Outcome, SelectionPlan)]
+
+const
+  MaxArmSets* = 65_536
+    ## [IMPL-DECISION G1073] The arm sets the rare shape's search may decide
+    ## before the choice is refused.
+  MaxPlanNodes* = 4_096
+    ## [IMPL-DECISION G1073] The nodes a described selection plan may have
+    ## (`planTree`, the description format's limit).
+  PrepareBudget* = 4_194_304
+    ## [IMPL] The step work a planned set spends building dispatchers ahead of
+    ## time; steps past it are built per call.
+
+# Closures ----------------------------------------------------------------------------
+
+type
+  LitTable = ref object ## Literals by id, interned by deterministic encoding.
+    ids: Table[string, int]
+    values: seq[CborValue]
+    encs: seq[string]
+
+  Closure = ref object
+    ## The structural nodes a schema node reaches through references and choice
+    ## arms, as the facts §3.1's questions ask of them.
+    wild: bool ## a reference cycle or a reference naming nothing: any outcome
+    majors: uint8 ## bit `m`: a node accepts major type `m`
+    lits: seq[int] ## the literal ids, ascending
+    prims: seq[SchemaNode] ## the primitive nodes
+    nonScalar: bool ## a map, list or tuple node
+    lens: seq[uint64] ## the tuple lengths, ascending
+    hasList: bool
+    nonArray: bool ## a node that is neither a list nor a tuple
+    maps: seq[(int, SchemaNode)] ## the map nodes, with their documents
+    nonMap: bool ## a node that is not a map
+
+  Analyzer* = object
+    ## Shared by the choices of one schema set while they are analysed: the
+    ## literal table and the closures of references and choices.
+    lits: LitTable
+    memo: Table[string, Closure]
+
+  FieldProfile = object
+    field: int ## its id in `Analysis.fieldNames`
+    absent: bool ## a map node lacks the field or has it optional
+    value: Closure ## the field's value over the map nodes that have it
+
+  ArmProfile = ref object
+    ## A ref: steps and pair checks look at arms by index, and a copy would
+    ## copy every field.
+    top: Closure
+    fields: seq[FieldProfile] ## by field id
+
+  Analysis* = object ## One choice's arms, as §3.1's tests see them.
+    lits: LitTable
+    arms: seq[ArmProfile]
+    fieldNames: seq[string] ## ids in canonical field-name order
+    withField: seq[seq[int]] ## field id -> the arms that have it, ascending
+    allLits: seq[int] ## every arm's literals, ascending by id
+    allLens: seq[uint64]
+    fieldLits: seq[seq[int]] ## field id -> every arm's literals for it, by id
+
+func initAnalyzer*(): Analyzer =
+  Analyzer(lits: LitTable())
+
+func intern(t: LitTable, v: CborValue): int =
+  let k = encodedKey(v)
+  t.ids.withValue(k, found):
+    return found[]
+  result = t.values.len
+  t.ids[k] = result
+  t.values.add(v)
+  t.encs.add(k)
+
+func hasMajor(c: Closure, m: uint8): bool =
+  c.wild or (c.majors and (1'u8 shl m)) != 0
+
+func ns(c: Closure): bool =
+  c.wild or c.nonScalar
+
+func na(c: Closure): bool =
+  c.wild or c.nonArray
+
+func nm(c: Closure): bool =
+  c.wild or c.nonMap
+
+func hasMaps(c: Closure): bool =
+  c.wild or c.maps.len > 0
+
+func primMajors(k: ScalarKind): uint8 =
+  case k
+  of skBool:
+    1'u8 shl 7
+  of skUint8 .. skUint64:
+    1'u8
+  of skInt8 .. skInt64:
+    3'u8
+  of skTstr:
+    1'u8 shl 3
+  of skBstr:
+    1'u8 shl 2
+
+type Collector = object
+  c: Closure
+  leaves: HashSet[pointer]
+  litSeen: HashSet[int]
+  lenSeen: HashSet[uint64]
+
+func addLeaf(a: var Analyzer, k: var Collector, doc: int, n: SchemaNode) =
+  if k.leaves.containsOrIncl(cast[pointer](n)):
+    return
+  case n.kind
+  of snPrimitive:
+    k.c.prims.add(n)
+    k.c.majors = k.c.majors or primMajors(n.scalar)
+    k.c.nonArray = true
+    k.c.nonMap = true
+  of snLiteral:
+    let v = literalValue(n.literal)
+    let id = a.lits.intern(v)
+    if not k.litSeen.containsOrIncl(id):
+      k.c.lits.add(id)
+    k.c.majors = k.c.majors or (1'u8 shl majorOf(v))
+    k.c.nonArray = true
+    k.c.nonMap = true
+  of snMap:
+    k.c.maps.add((doc, n))
+    k.c.majors = k.c.majors or (1'u8 shl 5)
+    k.c.nonScalar = true
+    k.c.nonArray = true
+  of snList:
+    k.c.hasList = true
+    k.c.majors = k.c.majors or (1'u8 shl 4)
+    k.c.nonScalar = true
+    k.c.nonMap = true
+  of snTuple:
+    if not k.lenSeen.containsOrIncl(uint64(n.items.len)):
+      k.c.lens.add(uint64(n.items.len))
+    k.c.majors = k.c.majors or (1'u8 shl 4)
+    k.c.nonScalar = true
+    k.c.nonMap = true
+  of snChoice, snLocalRef, snImportedRef:
+    raiseAssert "references and choices are followed, not collected"
+
+func merge(k: var Collector, o: Closure) =
+  ## Adds what another closure reaches.
+  k.c.wild = k.c.wild or o.wild
+  k.c.majors = k.c.majors or o.majors
+  for id in o.lits:
+    if not k.litSeen.containsOrIncl(id):
+      k.c.lits.add(id)
+  for p in o.prims:
+    if not k.leaves.containsOrIncl(cast[pointer](p)):
+      k.c.prims.add(p)
+  k.c.nonScalar = k.c.nonScalar or o.nonScalar
+  for n in o.lens:
+    if not k.lenSeen.containsOrIncl(n):
+      k.c.lens.add(n)
+  k.c.hasList = k.c.hasList or o.hasList
+  k.c.nonArray = k.c.nonArray or o.nonArray
+  for (d, m) in o.maps:
+    if not k.leaves.containsOrIncl(cast[pointer](m)):
+      k.c.maps.add((d, m))
+  k.c.nonMap = k.c.nonMap or o.nonMap
+
+func finish(k: var Collector): Closure =
+  k.c.lits.sort()
+  k.c.lens.sort()
+  k.c
+
+type GraphNode = object ## A reference or choice, followed for a closure.
+  key: string
+  succ: seq[(int, SchemaNode)]
+  next: int
+
+func graphNode(s: SchemaSet, doc: int, n: SchemaNode): Opt[GraphNode] =
+  ## The reference (keyed by the declaration it names) or choice `n` as a node
+  ## of the graph closures follow; none for a reference that names nothing.
+  if n.kind == snChoice:
+    var g = GraphNode(key: "c" & $doc & ":" & $cast[uint](n))
+    for x in n.arms:
+      g.succ.add((doc, x))
+    return Opt.some(g)
+  let t = s.resolveRef(doc, n)
+  if t.isNone:
+    return Opt.none(GraphNode)
+  let (d, decl) = t.get
+  Opt.some(GraphNode(key: "d" & $d & ":" & decl.name, succ: @[(d, decl.body)]))
+
+func closureOf(a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode): Closure =
+  ## [SPEC COMMITMENT §3.1] What `n` can be, following references and choice
+  ## arms without unbounded expansion: a depth-first walk over the reference
+  ## and choice nodes it reaches, on the heap. A cycle among them, or a
+  ## reference naming nothing, makes the closure wild.
+  var k = Collector(c: Closure())
+  if n.kind notin {snChoice, snLocalRef, snImportedRef}:
+    a.addLeaf(k, doc, n)
+    return k.finish
+  let root = graphNode(s, doc, n)
+  if root.isNone:
+    k.c.wild = true
+    return k.finish
+  a.memo.withValue(root.get.key, found):
+    return found[]
+  var
+    stack = @[root.get]
+    onStack = [root.get.key].toHashSet
+    visited = onStack
+  while stack.len > 0:
+    let t = stack.high
+    if stack[t].next >= stack[t].succ.len:
+      onStack.excl(stack[t].key)
+      stack.setLen(t)
+      continue
+    let (d, x) = stack[t].succ[stack[t].next]
+    inc stack[t].next
+    if x.kind notin {snChoice, snLocalRef, snImportedRef}:
+      a.addLeaf(k, d, x)
+      continue
+    let g = graphNode(s, d, x)
+    if g.isNone:
+      k.c.wild = true # nothing proves a rejection
+    elif g.get.key in onStack:
+      k.c.wild = true # a cycle gives no finite outcome
+    elif not visited.containsOrIncl(g.get.key):
+      let known = a.memo.getOrDefault(g.get.key)
+      if known.isNil:
+        onStack.incl(g.get.key)
+        stack.add(g.get)
+      else:
+        # A closure built earlier: if it reaches back to a node on this path,
+        # it is in that cycle and already wild.
+        k.merge(known)
+  result = k.finish
+  a.memo[root.get.key] = result
+
+func union(a, b: Closure): Closure =
+  var k = Collector(c: Closure())
+  k.merge(a)
+  k.merge(b)
+  k.finish
+
+# Questions of one closure ------------------------------------------------------------
+
+func hasLit(c: Closure, id: int): bool =
+  c.lits.binarySearch(id) >= 0
+
+func isAcc(t: LitTable, c: Closure, id: int): bool =
+  ## [SPEC COMMITMENT §3.1] `c` can be exactly the literal `id`.
+  if c.wild or c.hasLit(id):
+    return true
+  for p in c.prims:
+    if p.primitiveAccepts(t.values[id]):
+      return true
+  false
+
+func othAcc(t: LitTable, c: Closure, ls: openArray[int]): bool =
+  ## `c` can be a scalar that is none of `ls`, which holds `c`'s own literals.
+  if c.wild:
+    return true
+  for p in c.prims:
+    let cap = p.capacity
+    if cap > uint64(ls.len):
+      return true
+    var taken = 0'u64
+    for id in ls:
+      if p.primitiveAccepts(t.values[id]):
+        inc taken
+    if taken < cap:
+      return true
+  false
+
+func lenAcc(c: Closure, n: uint64): bool =
+  c.wild or c.hasList or c.lens.binarySearch(n) >= 0
+
+func lenOth(c: Closure): bool =
+  ## `c` can be an array of a length none of the test's lengths, which hold `c`'s own.
+  c.wild or c.hasList
+
+func fieldIndex(a: ArmProfile, f: int): int =
+  var (lo, hi) = (0, a.fields.high)
+  while lo <= hi:
+    let mid = (lo + hi) div 2
+    if a.fields[mid].field == f:
+      return mid
+    if a.fields[mid].field < f:
+      lo = mid + 1
+    else:
+      hi = mid - 1
+  -1
+
+func absAcc(a: ArmProfile, i: int): bool =
+  ## The arm can be a map without the field whose index in `a.fields` is `i`
+  ## (-1: the arm has no map node with it).
+  if i < 0:
+    a.top.hasMaps
+  else:
+    a.top.wild or a.fields[i].absent
+
+func valueOth(t: LitTable, c: Closure, ls: openArray[int]): bool =
+  ## A present field value that is none of `ls`: another scalar, or not one.
+  t.othAcc(c, ls) or c.ns
+
+func mergeIds(a, b: openArray[int]): seq[int] =
+  ## The union of two ascending lists.
+  var (i, j) = (0, 0)
+  while i < a.len or j < b.len:
+    if j >= b.len or (i < a.len and a[i] < b[j]):
+      result.add(a[i])
+      inc i
+    elif i >= a.len or b[j] < a[i]:
+      result.add(b[j])
+      inc j
+    else:
+      result.add(a[i])
+      inc i
+      inc j
+
+func mergeLens(a, b: openArray[uint64]): seq[uint64] =
+  var (i, j) = (0, 0)
+  while i < a.len or j < b.len:
+    if j >= b.len or (i < a.len and a[i] < b[j]):
+      result.add(a[i])
+      inc i
+    elif i >= a.len or b[j] < a[i]:
+      result.add(b[j])
+      inc j
+    else:
+      result.add(a[i])
+      inc i
+      inc j
+
+# Analysis ----------------------------------------------------------------------------
+
+func analyze*(a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode): Analysis =
+  ## The arms of the choice `n` of `s.docs[doc]`, as §3.1's tests see them.
+  doAssert n.kind == snChoice
+  result.lits = a.lits
+  var names: HashSet[string]
+  for x in n.arms:
+    let top = a.closureOf(s, doc, x)
+    result.arms.add(ArmProfile(top: top))
+    for (_, m) in top.maps:
+      for f in m.fields:
+        names.incl(f.name)
+  for name in names:
+    result.fieldNames.add(name)
+  result.fieldNames.sort() # canonical field-name order: UTF-8 bytes
+  var ids: Table[string, int]
+  for i, name in result.fieldNames:
+    ids[name] = i
+  result.withField.setLen(result.fieldNames.len)
+  result.fieldLits.setLen(result.fieldNames.len)
+  var litSeen: HashSet[int]
+  var lenSeen: HashSet[uint64]
+  for i, arm in result.arms.mpairs:
+    for id in arm.top.lits:
+      if not litSeen.containsOrIncl(id):
+        result.allLits.add(id)
+    for l in arm.top.lens:
+      if not lenSeen.containsOrIncl(l):
+        result.allLens.add(l)
+    # Per field: how many map nodes require it, and its value over those that
+    # have it.
+    var byField: Table[int, (int, Closure)]
+    for (d, m) in arm.top.maps:
+      for f in m.fields:
+        let id = ids.getOrDefault(f.name)
+        let v = a.closureOf(s, d, f.node)
+        var entry = byField.getOrDefault(id, (0, Closure(nil)))
+        if not f.optional:
+          inc entry[0]
+        entry[1] = (if entry[1].isNil: v else: union(entry[1], v))
+        byField[id] = entry
+    for id, entry in byField:
+      arm.fields.add(
+        FieldProfile(field: id, absent: entry[0] < arm.top.maps.len, value: entry[1])
+      )
+    arm.fields.sort(
+      proc(x, y: FieldProfile): int =
+        cmp(x.field, y.field)
+    )
+    for f in arm.fields:
+      result.withField[f.field].add(i)
+  result.allLits.sort()
+  result.allLens.sort()
+  for f in 0 ..< result.fieldNames.len:
+    var seen: HashSet[int]
+    for i in result.withField[f]:
+      let v = result.arms[i].fields[result.arms[i].fieldIndex(f)].value
+      for id in v.lits:
+        if not seen.containsOrIncl(id):
+          result.fieldLits[f].add(id)
+    result.fieldLits[f].sort()
+
+func len*(an: Analysis): int =
+  ## The number of arms.
+  an.arms.len
+
+# Separating two arms -----------------------------------------------------------------
+
+func scalarSplits(t: LitTable, x, y: Closure, ls: openArray[int]): bool =
+  ## The scalar-literal test, with outcomes for `ls`, drops `x` or `y` under
+  ## every outcome.
+  if x.ns and y.ns:
+    return false
+  if t.othAcc(x, ls) and t.othAcc(y, ls):
+    return false
+  for id in ls:
+    if t.isAcc(x, id) and t.isAcc(y, id):
+      return false
+  true
+
+func tupleSplits(x, y: Closure, ls: openArray[uint64]): bool =
+  if x.na and y.na:
+    return false
+  if x.lenOth and y.lenOth:
+    return false
+  for n in ls:
+    if x.lenAcc(n) and y.lenAcc(n):
+      return false
+  true
+
+func fieldSplits(
+    an: Analysis, a, b: ArmProfile, f: int, ls: openArray[int], pairFacts: bool
+): bool =
+  ## The map-field-literal test of field `f` drops arm `a` or `b` under every
+  ## outcome. With `pairFacts` its literals are the pair's own; otherwise `ls`.
+  let (ia, ib) = (a.fieldIndex(f), b.fieldIndex(f))
+  if a.absAcc(ia) and b.absAcc(ib):
+    return false
+  if a.top.nm and b.top.nm:
+    return false
+  if ia < 0 or ib < 0:
+    # One arm has no map node with the field: it keeps no present outcome.
+    return true
+  let (va, vb) = (a.fields[ia].value, b.fields[ib].value)
+  let own = (if pairFacts: mergeIds(va.lits, vb.lits) else: @ls)
+  if an.lits.valueOth(va, own) and an.lits.valueOth(vb, own):
+    return false
+  for id in own:
+    if an.lits.isAcc(va, id) and an.lits.isAcc(vb, id):
+      return false
+  true
+
+func splits(an: Analysis, i, j: int, pairFacts: bool): bool =
+  ## Some test separates arms `i` and `j`: with the pair's own literals, tuple
+  ## lengths and fields (`pairFacts`), or with every arm's.
+  let (a, b) = (an.arms[i], an.arms[j])
+  if (a.top.majors and b.top.majors) == 0 and not a.top.wild and not b.top.wild:
+    return true
+  let ls =
+    if pairFacts:
+      mergeIds(a.top.lits, b.top.lits)
+    else:
+      an.allLits
+  if scalarSplits(an.lits, a.top, b.top, ls):
+    return true
+  let ns =
+    if pairFacts:
+      mergeLens(a.top.lens, b.top.lens)
+    else:
+      an.allLens
+  if tupleSplits(a.top, b.top, ns):
+    return true
+  # Fields that neither arm has never separate them where the major type does
+  # not: both arms can then be absent, or neither is a map.
+  var (p, q) = (0, 0)
+  while p < a.fields.len or q < b.fields.len:
+    var f: int
+    if q >= b.fields.len or (p < a.fields.len and a.fields[p].field < b.fields[q].field):
+      f = a.fields[p].field
+      inc p
+    elif p >= a.fields.len or b.fields[q].field < a.fields[p].field:
+      f = b.fields[q].field
+      inc q
+    else:
+      f = a.fields[p].field
+      inc p
+      inc q
+    if an.fieldSplits(a, b, f, an.fieldLits[f], pairFacts):
+      return true
+  false
+
+# Partition refinement ----------------------------------------------------------------
+#
+# A cheap first pass. For one test, each arm has keys that two arms must share
+# for the test not to separate them (with the pair's own literals): an outcome
+# without a literal (absent, not applicable, ...), one of its own literals or
+# lengths, and "other" when the arm can be a value beyond its own literals or
+# lengths (it can then share another arm's literal, or the other outcome).
+# Arms the test's keys do not connect are separated by it, so the arms split
+# into blocks, and only pairs within a block are checked one by one.
+
+type
+  KeyKind = enum
+    kkLit
+    kkLen
+    kkMajor
+    kkAbsent
+    kkNotMap
+    kkNotScalar
+    kkNotArray
+    kkOther
+    kkRest
+
+  UnionFind = object
+    parent: seq[int]
+
+func initUnionFind(n: int): UnionFind =
+  result.parent = newSeq[int](n)
+  for i in 0 ..< n:
+    result.parent[i] = i
+
+func find(u: var UnionFind, x: int): int =
+  var x = x
+  while u.parent[x] != x:
+    u.parent[x] = u.parent[u.parent[x]]
+    x = u.parent[x]
+  x
+
+func join(u: var UnionFind, a, b: int) =
+  let (ra, rb) = (u.find(a), u.find(b))
+  if ra != rb:
+    u.parent[max(ra, rb)] = min(ra, rb)
+
+type Keys = object
+  items: seq[(KeyKind, uint64)]
+  other: bool ## the arm can be a value beyond its own literals or lengths
+  literal: bool ## the arm has a literal or length key
+
+func components(keys: openArray[Keys]): seq[int] =
+  ## The component of each element, as the root element's index.
+  var u = initUnionFind(keys.len)
+  var first: Table[(KeyKind, uint64), int]
+  var anyOther = false
+  for k in keys:
+    anyOther = anyOther or k.other
+  for i, k in keys:
+    for key in k.items:
+      let at = first.mgetOrPut(key, i)
+      u.join(i, at)
+    if anyOther and (k.other or k.literal):
+      let at = first.mgetOrPut((kkOther, 0'u64), i)
+      u.join(i, at)
+  for i in 0 ..< keys.len:
+    result.add(u.find(i))
+
+func scalarKeys(an: Analysis, i: int): Keys =
+  let c = an.arms[i].top
+  if c.ns:
+    result.items.add((kkNotScalar, 0'u64))
+  for id in c.lits:
+    result.items.add((kkLit, uint64(id)))
+  result.literal = c.lits.len > 0
+  result.other = an.lits.othAcc(c, c.lits)
+
+func tupleKeys(an: Analysis, i: int): Keys =
+  let c = an.arms[i].top
+  if c.na:
+    result.items.add((kkNotArray, 0'u64))
+  for n in c.lens:
+    result.items.add((kkLen, n))
+  result.literal = c.lens.len > 0
+  result.other = c.lenOth
+
+func majorKeys(an: Analysis, i: int): Keys =
+  for m in 0'u8 .. 7'u8:
+    if an.arms[i].top.hasMajor(m):
+      result.items.add((kkMajor, uint64(m)))
+
+func fieldKeys(an: Analysis, i, f: int): Keys =
+  let a = an.arms[i]
+  let at = a.fieldIndex(f)
+  if a.absAcc(at):
+    result.items.add((kkAbsent, 0'u64))
+  if a.top.nm:
+    result.items.add((kkNotMap, 0'u64))
+  if at >= 0:
+    let v = a.fields[at].value
+    for id in v.lits:
+      result.items.add((kkLit, uint64(id)))
+    result.literal = v.lits.len > 0
+    result.other = an.lits.valueOth(v, v.lits)
+
+type
+  Blocks = object
+    ## The arms in blocks. A block's list may still hold arms moved out of it
+    ## since (`blockOf` says where each arm is); `live` drops them.
+    members: seq[seq[int]]
+    size: seq[int]
+    withMaps, notMaps: seq[int] ## arms with a map node; with another node
+    blockOf: seq[int]
+
+  WholeTest = enum
+    wtMajor
+    wtScalar
+    wtTuple
+
+func live(bs: var Blocks, b: int): seq[int] =
+  var kept: seq[int]
+  for i in bs.members[b]:
+    if bs.blockOf[i] == b:
+      kept.add(i)
+  bs.members[b] = kept
+  kept
+
+func moveOut(bs: var Blocks, an: Analysis, b: int, part: seq[int]) =
+  ## Moves the arms of `part` out of block `b` into a new block.
+  let idx = bs.members.len
+  bs.members.add(part)
+  bs.size.add(part.len)
+  bs.withMaps.add(0)
+  bs.notMaps.add(0)
+  for i in part:
+    bs.blockOf[i] = idx
+    let c = an.arms[i].top
+    if c.hasMaps:
+      dec bs.withMaps[b]
+      inc bs.withMaps[idx]
+    if c.nm:
+      dec bs.notMaps[b]
+      inc bs.notMaps[idx]
+  bs.size[b] -= part.len
+
+func keysOf(an: Analysis, t: WholeTest, i: int): Keys =
+  case t
+  of wtMajor:
+    an.majorKeys(i)
+  of wtScalar:
+    an.scalarKeys(i)
+  of wtTuple:
+    an.tupleKeys(i)
+
+func splitWhole(bs: var Blocks, an: Analysis, b: int, t: WholeTest): bool =
+  ## Splits block `b` by the components of test `t`'s keys over all its arms.
+  let members = bs.live(b)
+  var keys: seq[Keys]
+  for i in members:
+    keys.add(an.keysOf(t, i))
+  let comp = components(keys)
+  var parts: Table[int, seq[int]]
+  var roots: seq[int]
+  for k, i in members:
+    if comp[k] notin parts:
+      roots.add(comp[k])
+    parts.mgetOrPut(comp[k], @[]).add(i)
+  for r in roots[1 .. ^1]:
+    bs.moveOut(an, b, parts.getOrDefault(r))
+  roots.len > 1
+
+func splitByField(bs: var Blocks, an: Analysis, b, f: int, present: seq[int]): bool =
+  ## Splits block `b` by field `f`'s keys, reading only the arms `present`
+  ## that have the field: the rest of the block is one element, which can be
+  ## absent (an arm with a map node) or not a map.
+  var keys: seq[Keys]
+  var notMapsPresent = 0
+  for i in present:
+    keys.add(an.fieldKeys(i, f))
+    if an.arms[i].top.nm:
+      inc notMapsPresent
+  let restLen = bs.size[b] - present.len
+  if restLen > 0:
+    var rest = Keys(items: @[(kkRest, 0'u64)])
+    if bs.withMaps[b] - present.len > 0:
+      rest.items.add((kkAbsent, 0'u64))
+    if bs.notMaps[b] - notMapsPresent > 0:
+      rest.items.add((kkNotMap, 0'u64))
+    keys.add(rest)
+  let comp = components(keys)
+  let restRoot = (if restLen > 0: comp[^1] else: -1)
+  var parts: Table[int, seq[int]]
+  var roots: seq[int]
+  for k, i in present:
+    if comp[k] notin parts:
+      roots.add(comp[k])
+    parts.mgetOrPut(comp[k], @[]).add(i)
+  # The rest's component stays; without a rest, so does the first.
+  var stays = restRoot
+  if stays < 0 and roots.len > 0:
+    stays = roots[0]
+  var split = false
+  for r in roots:
+    if r != stays:
+      bs.moveOut(an, b, parts.getOrDefault(r))
+      split = true
+  split
+
+func refine(an: Analysis): Blocks =
+  ## Blocks of arms such that arms in different blocks are separable.
+  let n = an.arms.len
+  result.members = @[newSeq[int]()]
+  result.size = @[n]
+  result.withMaps = @[0]
+  result.notMaps = @[0]
+  result.blockOf = newSeq[int](n)
+  for i in 0 ..< n:
+    result.members[0].add(i)
+    if an.arms[i].top.hasMaps:
+      inc result.withMaps[0]
+    if an.arms[i].top.nm:
+      inc result.notMaps[0]
+  for pass in 0 ..< 8:
+    var changed = false
+    for t in WholeTest:
+      var b = 0
+      while b < result.members.len:
+        if result.size[b] >= 2:
+          changed = result.splitWhole(an, b, t) or changed
+        inc b
+    for f in 0 ..< an.fieldNames.len:
+      var byBlock: Table[int, seq[int]]
+      var order: seq[int]
+      for i in an.withField[f]:
+        let b = result.blockOf[i]
+        if b notin byBlock:
+          order.add(b)
+        byBlock.mgetOrPut(b, @[]).add(i)
+      for b in order:
+        if result.size[b] >= 2:
+          changed = result.splitByField(an, b, f, byBlock.getOrDefault(b)) or changed
+    if not changed:
+      break
+
+# Steps of the construction -------------------------------------------------------------
+
+type
+  StepFrom* = object
+    ## [IMPL] (DECISIONS G1073) Where the construction starts looking for a
+    ## node's test: at its parent's test and field. A test under which one
+    ## outcome keeps every arm of a set keeps every arm of a subset too (fewer
+    ## candidates have fewer literals and lengths, and a value no outcome lists
+    ## is `other`), so no test before the parent's makes progress below it.
+    test: PlanTest
+    field: int ## with `ptFieldLiteral`: the first field id to look at
+
+  Step* = object
+    ## One node of the §3.1 construction: the first test that makes progress on
+    ## the candidate arms, its outcomes in the plan's order, and the arms each
+    ## keeps (ascending).
+    test*: PlanTest
+    field*: string
+    outcomes*: seq[Outcome]
+    kept*: seq[seq[int]]
+    at*: StepFrom ## where the steps below it start looking
+
+func sortedByEncoding(an: Analysis, ids: var seq[int]) =
+  ## [SPEC COMMITMENT §3.1] Outcomes in a fixed order, so the plan never
+  ## depends on arm order: literals by their encoded bytes.
+  let t = an.lits
+  ids.sort(
+    proc(a, b: int): int =
+      cmp(t.encs[a], t.encs[b])
+  )
+
+func progress(kept: openArray[seq[int]], n: int): bool =
+  for k in kept:
+    if k.len == n:
+      return false
+  true
+
+func lowerField(a: ArmProfile, f: int): int =
+  ## The index of the first of `a.fields` whose id is at least `f`.
+  var (lo, hi) = (0, a.fields.len)
+  while lo < hi:
+    let mid = (lo + hi) div 2
+    if a.fields[mid].field < f:
+      lo = mid + 1
+    else:
+      hi = mid
+  lo
+
+func stepAt*(
+    an: Analysis, cands: openArray[int], work: var int, start = StepFrom()
+): Opt[Step] =
+  ## [SPEC COMMITMENT §3.1] The construction's node for the candidate arms
+  ## `cands` (ascending, at least two): none when no test makes progress.
+  ## `start` is the parent node's `at`, or the default at the root. `work`
+  ## grows by the arm-test pairs looked at.
+  let n = cands.len
+  # 1. The CBOR major type.
+  if start.test == ptMajorType:
+    var majors: array[8, seq[int]]
+    for i in cands:
+      for m in 0'u8 .. 7'u8:
+        if an.arms[i].top.hasMajor(m):
+          majors[m].add(i)
+    work += n
+    if progress(majors, n):
+      var s = Step(test: ptMajorType, at: StepFrom(test: ptMajorType))
+      for m in 0'u8 .. 7'u8:
+        s.outcomes.add(Outcome(kind: ocMajor, major: m))
+        s.kept.add(majors[m])
+      return Opt.some(s)
+  # 2. The scalar literal.
+  block scalar:
+    if start.test > ptScalarLiteral:
+      break scalar
+    var notScalar: seq[int]
+    for i in cands:
+      if an.arms[i].top.ns:
+        notScalar.add(i)
+    work += n
+    if notScalar.len == n:
+      break scalar
+    var ls: seq[int]
+    var seen: HashSet[int]
+    for i in cands:
+      for id in an.arms[i].top.lits:
+        if not seen.containsOrIncl(id):
+          ls.add(id)
+    an.sortedByEncoding(ls)
+    var at: Table[int, int]
+    for p, id in ls:
+      at[id] = p
+    var byLit = newSeq[seq[int]](ls.len)
+    var other: seq[int]
+    var sorted = ls
+    sorted.sort()
+    for i in cands:
+      let c = an.arms[i].top
+      if c.wild:
+        for p in 0 ..< ls.len:
+          byLit[p].add(i)
+        other.add(i)
+        continue
+      if c.prims.len == 0:
+        for id in c.lits:
+          byLit[at.getOrDefault(id)].add(i)
+      else:
+        for p, id in ls:
+          if an.lits.isAcc(c, id):
+            byLit[p].add(i)
+        work += ls.len
+        if an.lits.othAcc(c, sorted):
+          other.add(i)
+    work += n
+    var kept = byLit
+    kept.add(other)
+    kept.add(notScalar)
+    if progress(kept, n):
+      var s =
+        Step(test: ptScalarLiteral, kept: kept, at: StepFrom(test: ptScalarLiteral))
+      for id in ls:
+        s.outcomes.add(Outcome(kind: ocLiteral, literal: an.lits.values[id]))
+      s.outcomes.add(Outcome(kind: ocOther))
+      s.outcomes.add(Outcome(kind: ocNotApplicable))
+      return Opt.some(s)
+  # 3. The fixed tuple length.
+  block lengths:
+    if start.test > ptTupleLength:
+      break lengths
+    var notArray: seq[int]
+    for i in cands:
+      if an.arms[i].top.na:
+        notArray.add(i)
+    work += n
+    if notArray.len == n:
+      break lengths
+    var ls: seq[uint64]
+    var seen: HashSet[uint64]
+    for i in cands:
+      for l in an.arms[i].top.lens:
+        if not seen.containsOrIncl(l):
+          ls.add(l)
+    ls.sort()
+    var kept = newSeq[seq[int]](ls.len)
+    var other: seq[int]
+    for i in cands:
+      let c = an.arms[i].top
+      for p, l in ls:
+        if c.lenAcc(l):
+          kept[p].add(i)
+      if c.lenOth:
+        other.add(i)
+    work += n * (ls.len + 1)
+    kept.add(other)
+    kept.add(notArray)
+    if progress(kept, n):
+      var s = Step(test: ptTupleLength, kept: kept, at: StepFrom(test: ptTupleLength))
+      for l in ls:
+        s.outcomes.add(Outcome(kind: ocLength, length: l))
+      s.outcomes.add(Outcome(kind: ocOther))
+      s.outcomes.add(Outcome(kind: ocNotApplicable))
+      return Opt.some(s)
+  # 4. Map fields, in canonical field-name order (field ids are in that
+  # order): the candidates' fields merged as they are needed, so that a step
+  # costs what it looks at, not the size of every candidate's maps.
+  let first = (if start.test == ptFieldLiteral: start.field else: 0)
+  var withMaps, notMaps = 0
+  var next: HeapQueue[(int, int, int)] # (field, arm, its index in the arm's fields)
+  for i in cands:
+    let a = an.arms[i]
+    if a.top.hasMaps:
+      inc withMaps
+    if a.top.nm:
+      inc notMaps
+    let at = a.lowerField(first)
+    if at < a.fields.len:
+      next.push((a.fields[at].field, i, at))
+  work += n
+  if notMaps == n:
+    return Opt.none(Step)
+  while next.len > 0:
+    let f = next[0][0]
+    var present: seq[int]
+    var absentPresent = 0
+    while next.len > 0 and next[0][0] == f:
+      let (_, i, at) = next.pop()
+      present.add(i)
+      if an.arms[i].absAcc(at):
+        inc absentPresent
+      if at + 1 < an.arms[i].fields.len:
+        next.push((an.arms[i].fields[at + 1].field, i, at + 1))
+    work += present.len + 1
+    # The absent outcome keeps the arms with a map node lacking the field.
+    if withMaps - present.len + absentPresent == n:
+      continue
+    var ls: seq[int]
+    if present.len == n:
+      # Every arm has the field: a literal or other outcome may keep them all.
+      var seen: HashSet[int]
+      for i in present:
+        let a = an.arms[i]
+        for id in a.fields[a.fieldIndex(f)].value.lits:
+          if not seen.containsOrIncl(id):
+            ls.add(id)
+      var sorted = ls
+      sorted.sort()
+      var all = true
+      for i in present:
+        let a = an.arms[i]
+        if not an.lits.valueOth(a.fields[a.fieldIndex(f)].value, sorted):
+          all = false
+          break
+      if all:
+        continue
+      var blocked = false
+      for id in ls:
+        var every = true
+        for i in present:
+          let a = an.arms[i]
+          if not an.lits.isAcc(a.fields[a.fieldIndex(f)].value, id):
+            every = false
+            break
+        if every:
+          blocked = true
+          break
+      work += n * (ls.len + 1)
+      if blocked:
+        continue
+    else:
+      var seen: HashSet[int]
+      for i in present:
+        let a = an.arms[i]
+        for id in a.fields[a.fieldIndex(f)].value.lits:
+          if not seen.containsOrIncl(id):
+            ls.add(id)
+    # Progress: build the outcomes.
+    an.sortedByEncoding(ls)
+    var sorted = ls
+    sorted.sort()
+    var s = Step(
+      test: ptFieldLiteral,
+      field: an.fieldNames[f],
+      at: StepFrom(test: ptFieldLiteral, field: f),
+    )
+    var absent, other, notMap: seq[int]
+    var byLit = newSeq[seq[int]](ls.len)
+    for i in cands:
+      let a = an.arms[i]
+      let at = a.fieldIndex(f)
+      if a.absAcc(at):
+        absent.add(i)
+      if a.top.nm:
+        notMap.add(i)
+      if at >= 0:
+        let v = a.fields[at].value
+        for p, id in ls:
+          if an.lits.isAcc(v, id):
+            byLit[p].add(i)
+        if an.lits.valueOth(v, sorted):
+          other.add(i)
+    work += n * (ls.len + 2)
+    s.outcomes.add(Outcome(kind: ocAbsent))
+    s.kept.add(absent)
+    for p, id in ls:
+      s.outcomes.add(Outcome(kind: ocLiteral, literal: an.lits.values[id]))
+      s.kept.add(byLit[p])
+    s.outcomes.add(Outcome(kind: ocOther))
+    s.kept.add(other)
+    s.outcomes.add(Outcome(kind: ocNotApplicable))
+    s.kept.add(notMap)
+    return Opt.some(s)
+  Opt.none(Step)
+
+# Validity ------------------------------------------------------------------------------
+
+type Verdict* = enum
+  vValid ## a selection plan separates the arms
+  vInseparable ## no selection plan separates them
+  vTooManySets ## [IMPL-DECISION G1073] deciding needs more than `MaxArmSets` arm sets
+
+func setKey(cands: openArray[int]): string =
+  result = newStringOfCap(cands.len * 4)
+  for i in cands:
+    for shift in [24, 16, 8, 0]:
+      result.add(char((i shr shift) and 0xff))
+
+func verdict*(an: Analysis, maxSets = MaxArmSets): Verdict =
+  ## [SPEC COMMITMENT §3.1] Whether the plan construction succeeds, without
+  ## building the plan (G1073).
+  let n = an.arms.len
+  if n <= 1:
+    return vValid
+  for a in an.arms:
+    if a.top.wild:
+      return vInseparable # it keeps every outcome of every test
+  # The pairs no test separates with their own facts.
+  var blocks = an.refine()
+  var partners = newSeq[seq[int]](n)
+  var bad = false
+  for b in 0 ..< blocks.members.len:
+    let members = blocks.live(b)
+    for x in 0 ..< members.len:
+      for y in x + 1 ..< members.len:
+        let (i, j) = (members[x], members[y])
+        if an.splits(i, j, pairFacts = true):
+          continue
+        if not an.splits(i, j, pairFacts = false):
+          # Not even every arm's literals separate them: no node can.
+          return vInseparable
+        partners[i].add(j)
+        partners[j].add(i)
+        bad = true
+  if not bad:
+    return vValid
+  # The rare shape: follow the construction into the branches that hold such a
+  # pair, deciding each arm set once.
+  var decided: HashSet[string]
+  var stack: seq[(seq[int], StepFrom)]
+  var all: seq[int]
+  for i in 0 ..< n:
+    all.add(i)
+  stack.add((all, StepFrom()))
+  var work = 0
+  while stack.len > 0:
+    let (cands, start) = stack.pop()
+    let key = setKey(cands)
+    if decided.containsOrIncl(key):
+      continue
+    if decided.len > maxSets:
+      return vTooManySets
+    let step = an.stepAt(cands, work, start)
+    if step.isNone:
+      return vInseparable
+    for kept in step.get.kept:
+      if kept.len < 2:
+        continue
+      var inKept: HashSet[int]
+      for i in kept:
+        inKept.incl(i)
+      var holds = false
+      for i in kept:
+        for j in partners[i]:
+          if j in inKept:
+            holds = true
+            break
+        if holds:
+          break
+      if holds:
+        stack.add((kept, step.get.at))
+  vValid
+
+# The plan tree, for describing ---------------------------------------------------------
+
+func buildPlan(
+    an: Analysis,
+    cands: seq[int],
+    start: StepFrom,
+    count: var int,
+    maxNodes: int,
+    work: var int,
+): Result[SelectionPlan, Verdict] =
+  inc count
+  if count > maxNodes:
+    return err(vTooManySets)
+  if cands.len == 1:
+    return ok(SelectionPlan(leaf: true, arm: cands[0]))
+  let step = an.stepAt(cands, work, start).valueOr:
+    return err(vInseparable)
+  var node = SelectionPlan(leaf: false, test: step.test, field: step.field)
+  for k, o in step.outcomes:
+    if step.kept[k].len == 0:
+      node.branches.add((o, SelectionPlan(nil)))
+    else:
+      let child = ?an.buildPlan(step.kept[k], step.at, count, maxNodes, work)
+      node.branches.add((o, child))
+  ok(node)
+
+func planTree*(an: Analysis, maxNodes = MaxPlanNodes): Result[SelectionPlan, string] =
+  ## [SPEC COMMITMENT §3.1] The selection plan itself, as the description
+  ## format carries it; refused past `maxNodes` nodes [IMPL-DECISION G1073].
+  case an.verdict
+  of vInseparable:
+    return err("no structural selection plan separates its arms")
+  of vTooManySets:
+    return
+      err("deciding it needs more than " & $MaxArmSets & " arm sets (DECISIONS G1073)")
+  of vValid:
+    discard
+  var all: seq[int]
+  for i in 0 ..< an.arms.len:
+    all.add(i)
+  var count, work = 0
+  let plan = an.buildPlan(all, StepFrom(), count, maxNodes, work)
+  if plan.isErr:
+    return
+      err("its selection plan has more than " & $maxNodes & " nodes (DECISIONS G1073)")
+  ok(plan.get)
+
+# Dispatching a value -------------------------------------------------------------------
+
+type
+  Dispatcher* = ref object
+    ## [IMPL] (DECISIONS G1073) One step of the construction compiled into
+    ## tables: the outcome a value has, by its major type, its literal's
+    ## encoding or its length, and the arms each outcome keeps.
+    test: PlanTest
+    field: string
+    at: StepFrom ## where the steps below it start looking
+    byLiteral: Table[string, int] ## encoding -> outcome
+    byLength: Table[uint64, int]
+    absent, other, notApplicable: int ## outcomes; -1 when the test has none
+    children: seq[DispatchChild]
+
+  DispatchChild = object
+    arms: seq[int] ## the arms the outcome keeps
+    next: Dispatcher ## built ahead for two arms or more; else nil
+
+func compile*(an: Analysis, s: Step): Dispatcher =
+  result = Dispatcher(
+    test: s.test, field: s.field, at: s.at, absent: -1, other: -1, notApplicable: -1
+  )
+  for k, o in s.outcomes:
+    case o.kind
+    of ocMajor:
+      discard # outcome `m` is major type `m`
+    of ocLiteral:
+      result.byLiteral[encodedKey(o.literal)] = k
+    of ocLength:
+      result.byLength[o.length] = k
+    of ocAbsent:
+      result.absent = k
+    of ocOther:
+      result.other = k
+    of ocNotApplicable:
+      result.notApplicable = k
+    result.children.add(DispatchChild(arms: s.kept[k]))
+
+func lookupLiteral(d: Dispatcher, v: CborValue): int =
+  ## The literal outcome of the scalar `v`, else the other outcome. In the
+  ## marked scope the encoding is zeroed after the lookup [DECISIONS G276].
+  var mine = encodedKey(v)
+  result = d.byLiteral.getOrDefault(mine, d.other)
+  wipeIfMarked(mine)
+
+func outcomeOf(d: Dispatcher, v: CborValue): int =
+  ## The one outcome of `d`'s test the decoded value `v` falls in.
+  case d.test
+  of ptMajorType:
+    int(majorOf(v))
+  of ptScalarLiteral:
+    if not v.isScalar:
+      d.notApplicable
+    else:
+      d.lookupLiteral(v)
+  of ptTupleLength:
+    if v.kind != ckArray:
+      d.notApplicable
+    else:
+      d.byLength.getOrDefault(uint64(v.items.len), d.other)
+  of ptFieldLiteral:
+    if v.kind != ckMap:
+      return d.notApplicable
+    var value: CborValue = nil
+    for (k, x) in v.entries:
+      if k.kind == ckText and k.text == d.field:
+        value = x
+    if value.isNil:
+      d.absent
+    elif not value.isScalar:
+      d.other # a literal is a scalar
+    else:
+      d.lookupLiteral(value)
+
+type
+  Selector* = object
+    ## [IMPL] (DECISIONS G1073) How a choice selects an arm: its verdict and
+    ## the first steps of its construction, built ahead.
+    doc: int
+    choice: SchemaNode
+    verdict*: Verdict
+    root: Dispatcher ## nil for a choice of one arm or an invalid one
+    an: ref Analysis ## the choice's arms, for the steps past those built ahead
+
+  WalkCache* = object
+    ## Steps built during one validation or normalization: those past the
+    ## steps built ahead, and the selectors of choices no planned set
+    ## prepared. Local to the call; nothing shared changes.
+    analyzer: Analyzer
+    steps: Table[(pointer, int), Dispatcher]
+    selectors: Table[(int, pointer), Selector]
+
+func initWalkCache*(): WalkCache =
+  WalkCache(analyzer: initAnalyzer())
+
+func expand(an: Analysis, d: Dispatcher, work: var int, budget: int) =
+  ## Builds the steps below `d`, breadth first, while `work` stays within
+  ## `budget`.
+  var queue = @[d]
+  var head = 0
+  while head < queue.len and work < budget:
+    let x = queue[head]
+    inc head
+    for c in x.children.mitems:
+      if c.arms.len >= 2 and work < budget:
+        let s = an.stepAt(c.arms, work, x.at)
+        if s.isSome:
+          c.next = an.compile(s.get)
+          queue.add(c.next)
+
+func prepare*(
+    a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode, work: var int, budget: int
+): Selector =
+  ## The selector of the choice `n` of `s.docs[doc]`: its verdict, and its
+  ## first steps built while `work` stays within `budget`. The root step is
+  ## always built.
+  let an = new Analysis
+  an[] = a.analyze(s, doc, n)
+  result = Selector(doc: doc, choice: n, verdict: an[].verdict)
+  if result.verdict != vValid or an.arms.len < 2:
+    return
+  result.an = an
+  var all: seq[int]
+  for i in 0 ..< an.arms.len:
+    all.add(i)
+  let first = an[].stepAt(all, work)
+  doAssert first.isSome, "a valid choice has a first step"
+  result.root = an[].compile(first.get)
+  an[].expand(result.root, work, budget)
+
+func selectorFor*(c: var WalkCache, s: SchemaSet, doc: int, n: SchemaNode): Selector =
+  ## The selector of a choice no planned set prepared, built once per call.
+  let k = (doc, cast[pointer](n))
+  c.selectors.withValue(k, found):
+    return found[]
+  var work = 0
+  result = c.analyzer.prepare(s, doc, n, work, 0)
+  c.selectors[k] = result
+
+func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
+  ## [SPEC COMMITMENT §3.1] The one candidate arm the construction leads `v`
+  ## to, if any: the arm and failure point the plan tree gives. The caller then
+  ## validates all of `v` against that arm.
+  if sel.verdict != vValid:
+    return Opt.none(int)
+  if sel.root.isNil:
+    return Opt.some(0)
+  var d = sel.root
+  while true:
+    let k = d.outcomeOf(v)
+    let child = d.children[k]
+    if child.arms.len == 0:
+      return Opt.none(int)
+    if child.arms.len == 1:
+      return Opt.some(child.arms[0])
+    if not child.next.isNil:
+      d = child.next
+      continue
+    # Past the steps built ahead: build this one for this call.
+    let key = (cast[pointer](d), k)
+    var next = cache.steps.getOrDefault(key)
+    if next.isNil:
+      var work = 0
+      let step = sel.an[].stepAt(child.arms, work, d.at)
+      doAssert step.isSome, "a valid choice has a step at every node"
+      next = sel.an[].compile(step.get)
+      cache.steps[key] = next
+    d = next
+
+func observe(test: PlanTest, field: string, v: CborValue, o: Outcome): bool =
+  ## Whether the decoded value `v` falls in outcome `o` of `test`.
+  case test
+  of ptMajorType:
+    o.kind == ocMajor and majorOf(v) == o.major
+  of ptScalarLiteral:
+    case o.kind
+    of ocLiteral:
+      v.isScalar and matches(v, o.literal)
+    of ocNotApplicable:
+      not v.isScalar
+    else:
+      v.isScalar
+  of ptTupleLength:
+    case o.kind
+    of ocLength:
+      v.kind == ckArray and uint64(v.items.len) == o.length
+    of ocNotApplicable:
+      v.kind != ckArray
+    else:
+      v.kind == ckArray
+  of ptFieldLiteral:
+    if v.kind != ckMap:
+      return o.kind == ocNotApplicable
+    var value: CborValue = nil
+    for (k, x) in v.entries:
+      if k.kind == ckText and k.text == field:
+        value = x
+    case o.kind
+    of ocAbsent:
+      value.isNil
+    of ocOther:
+      not value.isNil
+    of ocLiteral:
+      not value.isNil and matches(value, o.literal)
+    else:
+      false
+
+func select*(plan: SelectionPlan, v: CborValue): Opt[int] =
+  ## [SPEC COMMITMENT §3.1] The one candidate arm the plan leads `v` to, if any.
+  ## The caller then validates all of `v` against that arm.
+  var node = plan
+  while not node.leaf:
+    # The outcomes partition all values: `other` is what no listed literal or
+    # length takes.
+    var
+      found = false
+      next: SelectionPlan = nil # firstwrite: written in the loop and after it
+      other: SelectionPlan
+    for (o, child) in node.branches:
+      if o.kind == ocOther:
+        other = child
+      elif observe(node.test, node.field, v, o):
+        next = child
+        found = true
+        break
+    if not found and observe(node.test, node.field, v, Outcome(kind: ocOther)):
+      next = other
+    if next.isNil:
+      return Opt.none(int)
+    node = next
+  Opt.some(node.arm)
+
+func inseparablePairs*(an: Analysis): int =
+  ## The pairs of arms no test separates with their own facts: the pairs the
+  ## rare shape's search is for. For tests and measurements.
+  var blocks = an.refine()
+  for b in 0 ..< blocks.members.len:
+    let members = blocks.live(b)
+    for x in 0 ..< members.len:
+      for y in x + 1 ..< members.len:
+        if not an.splits(members[x], members[y], pairFacts = true):
+          inc result

@@ -1099,7 +1099,7 @@ suite "commitment: choice selection plans":
       checkpoint bad
       check not set.validates(0, thing, parseDiag(bad).get)
 
-  test "[IMPL-DECISION I101] a planned set holds the plans selectionPlan builds and validates as its set does":
+  test "[IMPL-DECISION I101] [IMPL-DECISION G1073] a planned set holds a selector for every choice and validates as its set does":
     var ctx = pinnedContext()
     ctx.supporting = @[supporting.get]
     let m = build(
@@ -1117,7 +1117,7 @@ demo.u = {c: metrics_types.counter / tstr, e: logos.error_code / [uint8]}
     check p.schemaSet.docs.len == set.docs.len
     # The set and its plans are the planned set's own: nothing outside reaches them.
     check not compiles(p.base)
-    check not compiles(p.plans)
+    check not compiles(p.selectors)
     var choices: seq[(int, SchemaNode)]
     proc collect(d: int, n: SchemaNode) =
       case n.kind
@@ -1143,30 +1143,20 @@ demo.u = {c: metrics_types.counter / tstr, e: logos.error_code / [uint8]}
     # The module's own choices, and those of the common and supporting documents
     # its references reach.
     check choices.anyIt(it[0] == 0) and choices.anyIt(it[0] > 0)
-    proc text(x: SelectionPlan): string =
-      if x.isNil:
-        return "none"
-      if x.leaf:
-        return "arm " & $x.arm
-      result = $x.test & " " & x.field & " ["
-      for (o, child) in x.branches:
-        result.add($o.kind)
-        case o.kind
-        of ocMajor:
-          result.add(" " & $o.major)
-        of ocLiteral:
-          result.add(" " & toDiag(o.literal))
-        of ocLength:
-          result.add(" " & $o.length)
-        else:
-          discard
-        result.add(": " & text(child) & "; ")
-      result.add("]")
-
+    let samples = [
+      "{\"kind\": \"a\", \"v\": 1}", "{\"kind\": \"c\"}", "{\"kind\": \"d\"}",
+      "{\"c\": 5, \"e\": [9]}", "{\"c\": \"x\", \"e\": 3}", "[]", "1", "\"s\"",
+      "{\"code\": 3}", "{\"value\": 1}",
+    ]
     for (d, n) in choices:
       checkpoint $d & " " & diag(n)
-      check p.planOf(d, n).isSome
-      check text(p.planOf(d, n).get) == text(set.selectionPlan(d, n).get)
+      check p.selectorOf(d, n).isSome
+      check p.selectorOf(d, n).get.verdict == vValid
+      # The prepared selector picks the arm the plan tree picks.
+      let plan = set.selectionPlan(d, n).get
+      for x in samples:
+        let v = parseDiag(x).get
+        check p.selectArm(d, n, v) == plan.select(v)
     # The same checks: every value is accepted or rejected as without the plans,
     # with the same path to what is rejected.
     for (name, values) in [
@@ -1204,8 +1194,8 @@ demo.u = {c: metrics_types.counter / tstr, e: logos.error_code / [uint8]}
         else:
           inc rejected
       check accepted > 0 and rejected > 0
-    # A choice the set's declarations do not hold is planned when it is met.
+    # A choice the set's declarations do not hold is decided when it is met.
     let other = build(module("demo.t = uint8 / tstr")).body("demo.t")
-    check p.planOf(0, other).isNone
+    check p.selectorOf(0, other).isNone
     check p.validates(0, other, parseDiag("\"s\"").get)
     check not p.validates(0, other, parseDiag("true").get)

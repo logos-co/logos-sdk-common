@@ -404,8 +404,8 @@ func nodeValue(n: SchemaNode, s: SchemaSet, refs: Refs): Result[CborValue, strin
     var arms: seq[CborValue]
     for x in n.arms:
       arms.add(?nodeValue(x, s, refs))
-    let plan = s.selectionPlan(0, n).valueOr:
-      return err("a choice with no selection plan (COMMITMENT §3.1)")
+    let plan = s.planTree(0, n).valueOr: # [IMPL-DECISION G1073] 4,096 nodes at most
+      return err(error)
     let planned = ?planValue(plan)
     ok(
       cborMap(

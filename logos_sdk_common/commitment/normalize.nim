@@ -27,7 +27,8 @@ type
   Normalizer = object
     set: ptr SchemaSet
     ids: Table[string, Digest]
-    plans: Table[string, Opt[SelectionPlan]]
+    walk: WalkCache
+      ## [IMPL] (DECISIONS G1073) the selectors this value's choices needed
 
 func siteKey(s: Site): string =
   let b = encodeCbor(toCbor(s.path))
@@ -108,12 +109,6 @@ func id(n: var Normalizer, site: Site): Digest =
     n.ids[k] = n.set[].identityOf(site)
   n.ids.getOrDefault(k)
 
-func plan(n: var Normalizer, site: Site): Opt[SelectionPlan] =
-  let k = siteKey(site)
-  if k notin n.plans:
-    n.plans[k] = n.set[].selectionPlan(site.doc, site.node)
-  n.plans.getOrDefault(k)
-
 func fieldEntry(v: CborValue, name: string): CborValue =
   for (k, x) in v.entries:
     if k.kind == ckText and k.text == name:
@@ -171,10 +166,10 @@ func enter(
     if site.node.kind == snImportedRef:
       site = ?n.set[].throughLocal(?n.set[].importedSite(site))
     else:
-      let p = n.plan(site)
-      if p.isNone:
+      let sel = selectorIn(nil, n.set[], n.walk, site.doc, site.node)
+      if sel.verdict != vValid:
         return err("the choice has no selection plan")
-      let arm = p.get.select(v)
+      let arm = sel.select(v, n.walk)
       if arm.isNone:
         return err("no choice arm matches")
       let arms = site.child(
@@ -308,7 +303,7 @@ func normalizeAt*(s: SchemaSet, site: Site, v: CborValue): Result[ValueNode, str
   ## A failure in the marked scope wipes the members built so far
   ## [DECISIONS G276].
   var
-    n = Normalizer(set: addr s)
+    n = Normalizer(set: addr s, walk: initWalkCache())
     stack: seq[Frame]
   result = n.value(stack, site, v, 0)
   if result.isErr and inMarkedScope():

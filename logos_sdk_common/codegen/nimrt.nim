@@ -5,10 +5,11 @@
 ## input set. Its decoders check a
 ## value against the declaration first (INTERFACE §4.5: deterministic CBOR, then
 ## the schema) and only then convert it; choice arms are picked by the
-## structural selection plan (COMMITMENT §3.1), never by trial. Loading builds
-## the plan of every choice the documents' values reach, once, with the set it
-## belongs to (`choice.PlannedSet`, DECISIONS I101): a check selects arms by
-## those plans and still validates the whole value.
+## structural selection plan (COMMITMENT §3.1), never by trial. Loading
+## prepares, once, the selector of every choice the documents' values reach,
+## with the set it belongs to (`choice.PlannedSet`, DECISIONS I101, G1073): a
+## check selects arms by them and still validates the whole value. Selection
+## walks the plan's construction for the value; the plan tree is never built.
 ##
 ## Marked payloads (INTERFACE §1.2.1, l.360-366; DECISIONS G276, G278): for a
 ## request or response declaration that `_sensitive` marks, `check` reports a
@@ -31,10 +32,11 @@ export cbor, results, sequtils, perthread, wipe
 type
   GeneratedSchema* = object
     sets: seq[PlannedSet]
-      ## one per document, each with that document first, and with the plans
-      ## of every choice its values reach (DECISIONS I101)
+      ## one per document, each with that document first, and with the
+      ## selectors of every choice its values reach (DECISIONS I101, G1073)
     bodies: Table[string, (int, SchemaNode)] ## declaration -> (document, body)
-    plans: Table[string, SelectionPlan] ## `<declaration>#<path>` -> plan
+    choices: Table[string, (int, SchemaNode)]
+      ## `<declaration>#<path>` -> (document, choice node)
     marked: HashSet[string]
       ## [SPEC INTERFACE §1.2.1] the request and response declarations
       ## `_sensitive` marks
@@ -51,24 +53,22 @@ func choiceKey*(declaration: string, path: openArray[string]): string =
     k.add(p)
   k
 
-proc addPlans(
+proc addChoices(
     g: var GeneratedSchema, doc: int, owner: string, path: seq[string], n: SchemaNode
 ) =
   case n.kind
   of snMap:
     for f in n.fields:
-      g.addPlans(doc, owner, path & f.name, f.node)
+      g.addChoices(doc, owner, path & f.name, f.node)
   of snList:
-    g.addPlans(doc, owner, path & "list_item", n.element)
+    g.addChoices(doc, owner, path & "list_item", n.element)
   of snTuple:
     for i, item in n.items:
-      g.addPlans(doc, owner, path & ("tuple_" & $i), item)
+      g.addChoices(doc, owner, path & ("tuple_" & $i), item)
   of snChoice:
-    let plan = g.sets[doc].planOf(0, n)
-    doAssert plan.isSome, "an accepted choice has a selection plan"
-    g.plans[choiceKey(owner, path)] = plan.get
+    g.choices[choiceKey(owner, path)] = (doc, n)
     for i, a in n.arms:
-      g.addPlans(doc, owner, path & ("arm_" & $i), a)
+      g.addChoices(doc, owner, path & ("arm_" & $i), a)
   else:
     discard
 
@@ -78,7 +78,7 @@ proc add(g: var GeneratedSchema, set: SchemaSet) =
   for d in set.docs[0].declarations:
     if d.kind != dkMethod:
       g.bodies[d.name] = (doc, d.body)
-      g.addPlans(doc, d.name, @[], d.body)
+      g.addChoices(doc, d.name, @[], d.body)
   for name in sensitiveDeclarations(set.docs[0]):
     g.marked.incl(name)
 
@@ -173,9 +173,9 @@ proc commitment*(
 
 proc arm*(g: GeneratedSchema, key: string, v: CborValue): int =
   ## The arm a checked value takes at the choice `key`.
-  let plan = g.plans.getOrDefault(key)
-  doAssert not plan.isNil, "no choice " & key
-  let i = plan.select(v)
+  let (doc, n) = g.choices.getOrDefault(key, (-1, SchemaNode(nil)))
+  doAssert doc >= 0, "no choice " & key
+  let i = g.sets[doc].selectArm(0, n, v)
   doAssert i.isSome, "a checked value selects an arm of " & key
   i.get
 

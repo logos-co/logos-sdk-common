@@ -1,0 +1,213 @@
+## [IMPL-DECISION G1073] Choices at the INTERFACE §5.3 limits (a 1 MiB document,
+## 65,536 schema nodes), each accepted, prepared, validated and refused by
+## `describe` within a time limit. Audit 430's CM-02 shape (every pair of arms
+## told apart by a field one lacks and the other requires) took 43 s to accept
+## at 18 arms with the plan tree, and twice as long per further arm.
+
+import std/[algorithm, monotimes, strutils, times]
+import unittest2
+import logos_sdk_common/[cbor, commitment]
+import logos_sdk_common/codegen/describe
+import logos_sdk_common/iface/[accept, payload]
+
+const
+  MaxDocumentBytes = 1 shl 20 ## INTERFACE §5.3
+  MaxNodes = 65_536 ## INTERFACE §5.3
+
+func base36(k: int): string =
+  const digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+  var k = k
+  while true:
+    result.insert($digits[k mod 36], 0)
+    k = k div 36
+    if k == 0:
+      break
+
+func pairName(a, b, arms: int, paired = false): string =
+  ## With `paired`, the fields of the pairs (1, 2), (3, 4) ... come first in
+  ## canonical order.
+  if paired and a mod 2 == 1 and b == a + 1:
+    "a" & base36(a)
+  else:
+    "p" & base36(a * arms + b)
+
+func scanShape(groups, perGroup: int, paired = false): string =
+  ## Audit 430's CM-02 contract: in each group, for every pair a < b of its
+  ## arms, a field absent from arm a, required in arm b and optional in every
+  ## other arm of the group. A field `g` tells the groups apart.
+  result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\ndemo.go_request =\n"
+  for g in 0 ..< groups:
+    for i in 0 ..< perGroup:
+      result.add(if g == 0 and i == 0: "  {" else: "  / {")
+      if groups > 1:
+        result.add(" g: " & $g & ",")
+      for a in 0 ..< perGroup:
+        for b in a + 1 ..< perGroup:
+          if a == i:
+            continue
+          result.add(if b == i: " " else: " ? ")
+          result.add(pairName(a, b, perGroup, paired) & ": bool,")
+      result.add(" }\n")
+
+func rareShape(perGroup: int): string =
+  ## `scanShape(1, perGroup, paired = true)` with arm 0 three times over:
+  ## `{ r: tstr .size 0 }` and `{ r: tstr .size 1 }`, which only the third's
+  ## literal `r: ""` tells apart, and `{ r: "", s: bool }`. The construction
+  ## first takes the pairs (1, 2), (3, 4) ... one after the other, dropping one
+  ## arm of each: 2^24 arm sets, every one holding the three. Deciding the
+  ## choice follows it into them, and stops at 65,536.
+  let arms = scanShape(1, perGroup, paired = true).splitLines
+  for line in arms:
+    if line.startsWith("  {"):
+      let body = line[3 .. ^3]
+      result.add("  { r: tstr .size 0," & body & "}\n")
+      result.add("  / { r: tstr .size 1," & body & "}\n")
+      result.add("  / { r: \"\", s: bool," & body & "}\n")
+    else:
+      result.add(line & "\n")
+
+func scanValue(groups, perGroup, group, arm: int): CborValue =
+  ## A value of arm `arm` of group `group`: its required fields only.
+  var es: seq[CborEntry]
+  if groups > 1:
+    es.add((cbor("g"), cbor(uint64(group))))
+  for a in 0 ..< arm:
+    es.add((cbor(pairName(a, arm, perGroup)), cbor(true)))
+  cborMap(es)
+
+func literalShape(n: int): string =
+  result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\n"
+  result.add("demo.go_request = { c: demo.color }\n\ndemo.color =\n")
+  for i in 0 ..< n:
+    result.add(if i == 0: "  \"l" else: "  / \"l")
+    result.add($i & "\"\n")
+
+func kindShape(n: int): string =
+  ## `n` maps, each with a `kind` literal and eleven more fields.
+  result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\ndemo.go_request =\n"
+  for i in 0 ..< n:
+    result.add(if i == 0: "  { kind: \"k" else: "  / { kind: \"k")
+    result.add($i & "\"")
+    for f in "abcdefghijk":
+      result.add(", " & f & ": uint8")
+    result.add(" }\n")
+
+func kindValue(i: int): CborValue =
+  var es = @[(cbor("kind"), cbor("k" & $i))]
+  for f in "abcdefghijk":
+    es.add((cbor($f), cbor(uint64(i mod 256))))
+  cborMap(es)
+
+func deterministic(v: CborValue): seq[byte] =
+  ## `v` with its map keys in deterministic order (RFC 8949 §4.2.1).
+  if v.kind != ckMap:
+    return encodeCbor(v)
+  var es = v.entries
+  es.sort(
+    proc(x, y: CborEntry): int =
+      cmp(encodedKey(x[0]), encodedKey(y[0]))
+  )
+  encodeCbor(cborMap(es))
+
+proc seconds(t0: MonoTime): float =
+  float((getMonoTime() - t0).inMicroseconds) / 1e6
+
+proc refusedWithin(source: string, error: string, limit: float) =
+  ## `source` refused with `error`, within `limit` seconds.
+  check source.len <= MaxDocumentBytes
+  let t0 = getMonoTime()
+  let set = acceptContractSet(source)
+  let refused = seconds(t0)
+  check set.isErr
+  if set.isErr:
+    checkpoint set.error
+    check error in set.error
+  echo "  ", source.len, " bytes: refused in ", refused.formatFloat(ffDecimal, 3), " s"
+  check refused < limit
+
+proc atLimits(
+    source: string, values: openArray[CborValue], choice: string, limit: float
+) =
+  ## `source` accepted, its validator prepared, each of `values` validated and
+  ## the description refused, naming the choice at `choice`, all within `limit`
+  ## seconds.
+  check source.len <= MaxDocumentBytes
+  let t0 = getMonoTime()
+  let set = acceptContractSet(source)
+  let accepted = seconds(t0)
+  if set.isErr:
+    checkpoint set.error
+  require set.isOk
+  check set.get.primary.model.nodesOf.len <= MaxNodes
+  let t1 = getMonoTime()
+  let v = set.get.validator
+  let prepared = seconds(t1)
+  let t2 = getMonoTime()
+  for x in values:
+    let r = v.checkParams("go", deterministic(x))
+    if r.isErr:
+      checkpoint toDiag(x) & ": " & r.error.msg
+    check r.isOk
+  let validated = seconds(t2)
+  let t3 = getMonoTime()
+  let d = described(set.get).describe
+  let refused = seconds(t3)
+  # [IMPL-DECISION G1073] the plan tree has more than 4,096 nodes.
+  check d.isErr
+  if d.isErr:
+    checkpoint d.error
+    check ("the choice at " & choice & ": its selection plan has more than 4096 nodes") in
+      d.error
+  echo "  ",
+    source.len,
+    " bytes, ",
+    set.get.primary.model.nodesOf.len,
+    " nodes: accepted in ",
+    accepted.formatFloat(ffDecimal, 3),
+    " s, prepared in ",
+    prepared.formatFloat(ffDecimal, 3),
+    " s, ",
+    values.len,
+    " values in ",
+    validated.formatFloat(ffDecimal, 3),
+    " s, description refused in ",
+    refused.formatFloat(ffDecimal, 3),
+    " s"
+  check accepted + prepared + validated + refused < limit
+
+suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
+  test "[IMPL-DECISION G1073] audit 430's CM-02 contract, 51 arms: the most one group holds in 65,536 nodes":
+    let src = scanShape(1, 51)
+    var values: seq[CborValue]
+    for arm in [0, 1, 25, 50]:
+      values.add(scanValue(1, 51, 0, arm))
+    atLimits(src, values, "demo.go_request []", 60.0)
+
+  test "[IMPL-DECISION G1073] audit 430's CM-02 contract, 64 arms in two groups of 32":
+    let src = scanShape(2, 32)
+    var values: seq[CborValue]
+    for g in 0 .. 1:
+      for arm in [0, 17, 31]:
+        values.add(scanValue(2, 32, g, arm))
+    atLimits(src, values, "demo.go_request []", 60.0)
+
+  test "[IMPL-DECISION G1073] a choice of 30,000 text literals":
+    let values =
+      [cborMap(@[(cbor("c"), cbor("l0"))]), cborMap(@[(cbor("c"), cbor("l29999"))])]
+    atLimits(literalShape(30_000), values, "demo.color []", 60.0)
+
+  test "[IMPL-DECISION G1073] a choice of 5,000 maps with a kind literal":
+    atLimits(
+      kindShape(5_000),
+      [kindValue(0), kindValue(2_500), kindValue(4_999)],
+      "demo.go_request []",
+      60.0,
+    )
+
+  test "[IMPL-DECISION G1073] the rare shape in audit 430's CM-02 contract: refused past 65,536 arm sets":
+    refusedWithin(rareShape(50), "needs more than 65536 arm sets", 60.0)
+    # Without the rare shape the same order of tests is decided pair by pair.
+    let plain = acceptContractSet(scanShape(1, 51, paired = true))
+    if plain.isErr:
+      checkpoint plain.error
+    check plain.isOk
