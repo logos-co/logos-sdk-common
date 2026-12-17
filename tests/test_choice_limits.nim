@@ -467,6 +467,15 @@ func item11Shape(kind: string, a: openArray[int]): string =
     for i in 0 ..< C:
       fs.add("c" & base36(i) & ": " & arms.join(" / "))
     result.add(request(fs))
+  of "tag": # two choices `uint8 / {f: "a0"} / ...` of N arms; the second in a list
+    let N = a[0]
+    result = Head
+    for c in ["a", "b"]:
+      var arms = @["uint8"]
+      for i in 0 ..< N:
+        arms.add("{f: \"" & c & base36(i) & "\"}")
+      result.add("demo." & c & " = " & arms.join(" / ") & "\n")
+    result.add(request(["v: [* demo.a]", "w: [* demo.b]"]))
   of "prof2":
     # B choices of 14 one-field arms, then C three-arm choices, one arm of F fields
     let (F, C, B) = (a[0], a[1], a[2])
@@ -1414,3 +1423,59 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       h
     check h.wasted < 2 * PrepareBudget
     check took < 160.0 * unit
+
+  test "[IMPL-DECISION G1073 item 12] a list of 20,000 elements through 4,000 one-literal arms: each element looks its arm up once":
+    # The walk that replaced building a map-field step per call (item 12)
+    # looked for another test, then collected the arms' values, at every
+    # element: 100,000 elements over 12,000 arms took 52 s, against 1.4 s in
+    # v0.1.13 (Fable's check of item 11's draft 2, point 4). A call now looks
+    # for its spine first and keeps each literal's arms. Here 500 of the
+    # literals, each in 40 elements: 2.4 to 5.0 units; 142 at that fix, 7 in
+    # v0.1.13.
+    let source = item11Shape("tag", [4_000])
+    let c = acceptDocument(source, pinnedContext())
+    require c.isOk
+    let p = planned(schemaSetFor(c.get.model, pinnedContext()))
+    let body = p.schemaSet.docs[0].find("demo.go_request").get.body
+    var es: seq[CborValue]
+    for i in 0 ..< 20_000:
+      es.add(
+        if i mod 50 == 49:
+          cbor(7'u64)
+        else:
+          cborMap(@[(cbor("f"), cbor("b" & base36((i * 7919) mod 500 * 8)))])
+      )
+    let x = cborMap(@[(cbor("v"), cborArray()), (cbor("w"), cborArray(es))])
+    let bytes = encodeCbor(x)
+    # The node identities a first normalization fills are not this test's.
+    check p.normalize(
+      0,
+      "demo.go_request",
+      cborMap(@[(cbor("v"), cborArray()), (cbor("w"), cborArray())]),
+    ).isOk
+    let t0 = cpuTime()
+    check p.validates(0, body, x)
+    let validated = seconds(t0)
+    let t1 = cpuTime()
+    check p.normalizeBytes(0, "demo.go_request", bytes).isOk
+    let normalized = seconds(t1)
+    let took = validated + normalized
+    echo "  ",
+      bytes.len,
+      " bytes validated in ",
+      validated.formatFloat(ffDecimal, 3),
+      " s, normalized in ",
+      normalized.formatFloat(ffDecimal, 3),
+      " s (",
+      (took / unit).formatFloat(ffDecimal, 1),
+      " units)"
+    check took < 16.0 * unit
+    # A literal no arm has, and one of the other choice's.
+    for (e, ok) in [
+      (cborMap(@[(cbor("f"), cbor("b" & base36(3_999)))]), true),
+      (cborMap(@[(cbor("f"), cbor("b" & base36(4_000)))]), false),
+      (cborMap(@[(cbor("f"), cbor("a0"))]), false),
+    ]:
+      check p.validates(
+        0, body, cborMap(@[(cbor("v"), cborArray()), (cbor("w"), cborArray(@[e, e]))])
+      ) == ok

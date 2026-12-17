@@ -113,3 +113,25 @@ suite "commitment: selection in the marked scope (DECISIONS G276, G1073)":
         wipe(v)
         wipe(text)
         wipe(pattern)
+
+  test "[IFC-0575] [IMPL-DECISION G1073 item 12] a call's spine lookup of a marked value leaves no copy of it":
+    if not scans:
+      skip()
+    else:
+      # Below a major-type root no step is built ahead for the call's own
+      # selector: the call walks the map fields over its spines, and looks the
+      # field's value up to keep the arms of its literal (`keptAt`).
+      let (s, n) =
+        body("demo.t = uint8 / {a: \"x\"} / {a: bstr .size 32, b: uint8}", "demo.t")
+      var a = initAnalyzer()
+      var work = 0
+      var h: Held
+      h.add(a.prepare(s, 0, n, work, 0))
+      check h.steps == 1
+      var v = cborMap((cbor("a"), cbor(canary)), (cbor("b"), cbor(1'u64)))
+      armWipeAudit(@[canary])
+      markedScope(true):
+        check s.validates(0, n, v)
+      check hits() == 0
+      disarmWipeAudit()
+      wipe(v)

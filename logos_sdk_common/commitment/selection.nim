@@ -1792,6 +1792,12 @@ type
       ## counts. Collected for each value, a value outside an enumeration with
       ## one open arm cost an element 0.2 s (Fable's second addendum B3).
     firstAt: Table[int, int] ## a field id -> its first step
+    byLit: Table[(int, int), seq[int]]
+      ## [IMPL] (DECISIONS G1073 item 12) a step and a literal id -> the arms
+      ## that outcome keeps, stored the first time a value takes it while the
+      ## call's limit has room, 16 and its arms each: collected for every
+      ## element, a list of 100,000 elements over 12,000 arms took 52 s
+      ## (Fable's check of item 11's draft 2, point 4)
     notMaps: seq[int] ## the arms the first step keeps for a value not a map
     last: int ## the arm the path ends at; -1 when it keeps none
     room: int ## the size past which recording stops
@@ -2270,14 +2276,27 @@ func walk(an: Analysis, cands: seq[int], start: StepFrom, v: CborValue): Opt[int
     start = s.get.at
   an.fieldWalk(cands, start.field, v)
 
-func keptAt(an: Analysis, p: Spine, j: int, x: CborValue): (seq[int], int) =
+func keptAt(
+    an: Analysis, cache: var WalkCache, p: Spine, j: int, x: CborValue
+): (seq[int], int) =
   ## The arms step `j` of `p` keeps for a map whose field there is `x`, as
   ## `fieldWalk` decides them, and the outcome: `x`'s literal id among the
   ## step's literals, else -1 (another value).
+  var lit = -1
+  if x.isScalar:
+    lit = an.literalId(x)
+    if lit >= 0:
+      p.byLit.withValue((j, lit), found):
+        return (found[], lit)
   var vals: seq[Closure]
   for q in p.starts[j] ..< p.starts[j + 1]:
     vals.add(an.arms[p.arms[q]].fields[p.armAt[q]].value)
-  let id = an.stepLiteral(vals, x)
+  var id = -1 # `stepLiteral`, from `lit`
+  if lit >= 0:
+    for v in vals:
+      if v.lits.binarySearch(lit) >= 0:
+        id = lit
+        break
   var kept: seq[int]
   if id < 0:
     p.others.withValue(j, found):
@@ -2289,6 +2308,9 @@ func keptAt(an: Analysis, p: Spine, j: int, x: CborValue): (seq[int], int) =
   for k, v in vals:
     if an.lits.isAcc(v, id):
       kept.add(p.arms[p.starts[j] + k])
+  if cache.kept + 16 + kept.len <= cache.maxKept:
+    p.byLit[(j, id)] = kept
+    cache.kept += 16 + kept.len
   (kept, id)
 
 func spineOf(
@@ -2351,7 +2373,7 @@ func spineWalk(
         if at >= 0 and (j < 0 or at < j):
           j = at
       if j >= 0:
-        (kept, code) = an.keptAt(p, j, given.getOrDefault(p.fields[j]))
+        (kept, code) = an.keptAt(cache, p, j, given.getOrDefault(p.fields[j]))
     if j < 0:
       return (if p.last < 0: Opt.none(int) else: Opt.some(p.last))
     if kept.len <= 1:
@@ -2425,6 +2447,13 @@ func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
         return sel.an[].spineWalk(
           cache, (cast[pointer](d), k, low(int)), arms[], d.at.field, v
         )
+      # [IMPL] (DECISIONS G1073 item 12) A spine this call keeps here means
+      # no other test makes progress: `stepAt` found none for an earlier
+      # value. Looked for again, it cost each element every arm twice (Fable's
+      # check of item 11's draft 2, point 4).
+      let way = (cast[pointer](d), k, low(int))
+      if stable and way in cache.spines:
+        return sel.an[].spineWalk(cache, way, arms[], 0, v)
       if built or cache.kept >= cache.maxKept:
         return sel.an[].walk(arms[], d.at, v)
       var work = 0
@@ -2438,13 +2467,10 @@ func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
       if step.isNone:
         let first = (if d.at.test == ptFieldLiteral: d.at.field else: 0)
         if stable:
-          return
-            sel.an[].spineWalk(cache, (cast[pointer](d), k, low(int)), arms[], first, v)
+          return sel.an[].spineWalk(cache, way, arms[], first, v)
         return sel.an[].fieldWalk(arms[], first, v)
       next = sel.an[].compile(step.get)
-      var size = KeptOverhead
-      for kept in step.get.kept:
-        size += kept.len
+      let size = step.get.tableEntries
       stable = cache.kept + size <= cache.maxKept
       if stable:
         cache.steps[key] = next
