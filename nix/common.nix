@@ -187,15 +187,15 @@ let
         inherit system;
         overlays = [ (import ./nim-overlay.nix) ];
       };
-      # The overlay's Nim, asserted against a package's nimble file; the SDK's own below.
+      # The overlay's Nim (`lcn-nim`), asserted against a package's nimble file; the SDK's own below.
       nimFor =
         nimbleFile:
         let
           requirement = nimRequirementOf nimbleFile;
         in
-        assert lib.assertMsg (meets requirement pkgs.nim-2_2.version)
-          "${baseNameOf nimbleFile} requires Nim ${requirement}, but nix/nim-overlay.nix provides ${pkgs.nim-2_2.version}";
-        pkgs.nim-2_2;
+        assert lib.assertMsg (meets requirement pkgs.lcn-nim.version)
+          "${baseNameOf nimbleFile} requires Nim ${requirement}, but nix/nim-overlay.nix provides ${pkgs.lcn-nim.version}";
+        pkgs.lcn-nim;
       nim = nimFor (tree.root + "/${tree.nimble}");
       nph = nixpkgs-nph.legacyPackages.${system}.nph;
       python = pkgs.python3.withPackages (ps: [
@@ -713,6 +713,58 @@ let
             bash ${../tools/sanitizer/reports.sh} self-test
             touch $out
           '';
+          # [IMPL] The Nim overlay on the pinned nixpkgs and on release-26.11 (`nixpkgs-nph`, locked for
+          # nph): `lcn-nim` is `nim-2_2`, the same Nim version as the pinned one (`nimFor` holds that
+          # against the nimble file), with exactly the patches listed, and `lcn-nim` and `nimble` evaluate
+          # with the overlay applied once and twice (26.11's `nim-unwrapped-2_2` is an alias that throws).
+          # Evaluation only: the derivations are named, not built. A patch nixpkgs renames or adds shows
+          # here.
+          nim-overlay =
+            let
+              overlay = import ./nim-overlay.nix;
+              with' =
+                np: n:
+                import np {
+                  inherit system;
+                  overlays = builtins.genList (_: overlay) n;
+                };
+              patchesOf = p: map (x: baseNameOf (toString x)) p.nim-unwrapped-2_2.patches;
+              named =
+                name: np: want:
+                lib.concatMap (
+                  n:
+                  let
+                    p = with' np n;
+                    what = "${name}, the overlay applied ${toString n} time(s)";
+                  in
+                  assert lib.assertMsg (
+                    p.lcn-nim.version == pkgs.lcn-nim.version
+                  ) "${what}: lcn-nim is ${p.lcn-nim.version}, not ${pkgs.lcn-nim.version}";
+                  assert lib.assertMsg (p.lcn-nim.drvPath == p.nim-2_2.drvPath) "${what}: lcn-nim is not nim-2_2";
+                  assert lib.assertMsg (
+                    patchesOf p == want
+                  ) "${what}: Nim's patches are ${toString (patchesOf p)}, not ${toString want}";
+                  [
+                    p.lcn-nim.drvPath
+                    p.nimble.drvPath
+                  ]
+                ) [ 1 2 ];
+              paths =
+                named "nixpkgs" nixpkgs [
+                  "NIM_CONFIG_DIR.patch"
+                  "nixbuild.patch"
+                ]
+                ++ named "nixpkgs-nph" nixpkgs-nph [
+                  "NIM_CONFIG_DIR.patch"
+                  "nixbuild.patch"
+                  "pcre.patch"
+                  "nimgrep.patch"
+                ];
+            in
+            pkgs.runCommand "nim-overlay" { } ''
+              # ${builtins.unsafeDiscardStringContext (toString paths)}
+              touch $out
+            '';
           # [DECISIONS G651] The lock reader's dependency directories (`mkDeps`), laid out by
           # nim-derivation.nix from a fixture lock: results pinned by version, unittest2 by revision
           # (version `#<rev>`), both at core's own locked revisions. No directory holds a `#` or
