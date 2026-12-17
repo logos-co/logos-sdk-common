@@ -10,7 +10,7 @@
 
 {.push raises: [].}
 
-import std/[algorithm, sequtils, sets, strutils]
+import std/[algorithm, atomics, locks, sequtils, sets, strutils]
 import ../cbor
 import ../base/hex
 import ../cddl/[model, syntax]
@@ -37,6 +37,11 @@ type
       ## exactly when its `_module` begins `logos_` or its `_interface` begins
       ## `logos.`, `logos-` or `logos_` (INTERFACE §1.3 l.251-252). A supporting
       ## schema defines no contract and is ordinary.
+    embedded*: bool
+      ## [IMPL] (DECISIONS G1075) The caller's own documents, compiled into it,
+      ## which every thread accepts again: the C-mapping check (INTERFACE §2,
+      ## §2.1) runs until this exact set has passed it once in the process.
+      ## Never for documents that arrive from outside.
 
   Contract* = object ## One accepted schema document.
     source*: string
@@ -460,8 +465,119 @@ proc checkSetRules(
     return err("the input set has more than 65,536 schema nodes (INTERFACE §5.3)")
   ok()
 
+# The C-mapping check, once per embedded set (DECISIONS G1075) ----------------------
+
+const EmbeddedSetCapacity* = 256
+  ## [IMPL] (DECISIONS G1075) how many embedded sets one process remembers as
+  ## checked; past that, each acceptance of another set checks it again
+
+var
+  embeddedLock: Lock
+  embeddedKeys: array[EmbeddedSetCapacity, Digest]
+  embeddedCount: int ## entries of `embeddedKeys` in use, under `embeddedLock`
+  cMappingRuns: Atomic[int]
+
+initLock(embeddedLock)
+
+func addNum(b: var seq[byte], x: int) =
+  for i in 0 ..< 8:
+    b.add(byte((uint64(x) shr (8 * i)) and 0xff))
+
+func addText(b: var seq[byte], x: string) =
+  b.addNum(x.len)
+  for c in x:
+    b.add(byte(c))
+
+func addName(b: var seq[byte], x: Opt[string]) =
+  if x.isSome:
+    b.add(1)
+    b.addText(x.get)
+  else:
+    b.add(0)
+
+func addDoc(b: var seq[byte], d: CDocument) =
+  b.addText($d.model.role)
+  b.addName(d.model.moduleName)
+  b.addText(d.model.namespace)
+  b.add(d.root)
+
+func embeddedKey(s: CSchemaSet): Digest =
+  ## What the C mapping of `s` depends on: the binding's module name, and the
+  ## role, `_module` name, namespace and root of each document by its place in
+  ## the set. A root alone covers neither the role nor the `_module` name.
+  ## Every count and length is written in, so no two sets give the same bytes.
+  var b: seq[byte]
+  b.addText("lcn.embedded-c-mapping.1") # [IMPL] this key's own format
+  b.addName(s.module)
+  if s.primary.isSome:
+    b.add(1)
+    b.addDoc(s.primary.get)
+  else:
+    b.add(0)
+  b.addNum(s.interfaces.len)
+  for d in s.interfaces:
+    b.addDoc(d)
+  b.addNum(s.supporting.len)
+  for d in s.supporting:
+    b.addDoc(d)
+  digestOfInput(b)
+
+proc checkedBefore(k: Digest): bool =
+  {.cast(gcsafe).}:
+    withLock embeddedLock:
+      for i in 0 ..< embeddedCount:
+        if embeddedKeys[i] == k:
+          return true
+  false
+
+proc recordChecked(k: Digest) =
+  ## Looks again under the lock, so threads that checked one set together
+  ## leave one entry.
+  {.cast(gcsafe).}:
+    withLock embeddedLock:
+      for i in 0 ..< embeddedCount:
+        if embeddedKeys[i] == k:
+          return
+      if embeddedCount < EmbeddedSetCapacity:
+        embeddedKeys[embeddedCount] = k
+        inc embeddedCount
+
+proc cMappingChecks*(): int =
+  ## [IMPL] (DECISIONS G1075) How many times this process has run the C-mapping
+  ## check of an accepted set.
+  cMappingRuns.load(moRelaxed)
+
+proc embeddedSetsChecked*(): int =
+  ## [IMPL] (DECISIONS G1075) How many embedded sets this process remembers as
+  ## having passed the C-mapping check, at most `EmbeddedSetCapacity`.
+  {.cast(gcsafe).}:
+    withLock embeddedLock:
+      result = embeddedCount
+
+proc checkRepresentable(s: CSchemaSet, embedded: bool): Result[void, string] =
+  ## [SPEC INTERFACE §2, §2.1] Every accepted set is representable in C: no two
+  ## identical C identifiers and no namespace-projection collision. [IMPL]
+  ## (DECISIONS G1075) An embedded set that has passed once in this process is
+  ## not checked again: the check gives the same answer for the same set.
+  let key =
+    if embedded:
+      let k = embeddedKey(s)
+      if checkedBefore(k):
+        return ok()
+      Opt.some(k)
+    else:
+      Opt.none(Digest)
+  discard cMappingRuns.fetchAdd(1, moRelaxed)
+  discard ?cDeclarations(s)
+  if key.isSome:
+    recordChecked(key.get)
+  ok()
+
 proc completeSet(
-    primary: Contract, ifaces, supp: openArray[Contract], ctx: SchemaContext
+    primary: Contract,
+    ifaces, supp: openArray[Contract],
+    ctx: SchemaContext,
+    embedded = false,
 ): Result[ContractSet, string] =
   ## The rules on an accepted primary document and its supplied dependencies as
   ## one construction input set.
@@ -485,9 +601,7 @@ proc completeSet(
       if c.root == r:
         set.interfaces.add(c)
   ?checkSetRules(Opt.some(set.primary), set.interfaces, set.supporting)
-  # [SPEC INTERFACE §2, §2.1] Every accepted set is representable in C: no two
-  # identical C identifiers and no namespace-projection collision.
-  discard ?cDeclarations(set.cSchemaSet)
+  ?checkRepresentable(set.cSchemaSet, embedded)
   ok(set)
 
 proc acceptContractSet*(
@@ -504,7 +618,7 @@ proc acceptContractSet*(
   ## participates in resolution.
   ?checkInputBytes(@[primary] & @interfaces & @supporting)
   let (ifaces, supp, ctx) = ?acceptDependencies(interfaces, supporting, opts)
-  completeSet(?acceptDocument(primary, ctx, opts), ifaces, supp, ctx)
+  completeSet(?acceptDocument(primary, ctx, opts), ifaces, supp, ctx, opts.embedded)
 
 proc acceptContractSetUsing*(
     primary: string, interfaces, supporting: openArray[Contract], opts = AcceptOptions()
@@ -539,7 +653,7 @@ proc acceptContractSetUsing*(
             " uses a supporting schema that is not supplied"
         )
   let ctx = dependencyContext(supp, interfaces)
-  completeSet(?acceptDocument(primary, ctx, opts), interfaces, supp, ctx)
+  completeSet(?acceptDocument(primary, ctx, opts), interfaces, supp, ctx, opts.embedded)
 
 func supportingOf*(s: ContractSet, c: Contract): seq[Contract] =
   ## [SPEC INTERFACE §1.1, §5.1] The supporting schemas of the set that `c`
@@ -735,6 +849,6 @@ proc acceptBinding*(
     )
     ?checkSetRules(Opt.none(Contract), ifaces, supp)
     b = ModuleBinding(module: module, interfaces: ifaces, supporting: supp)
-    discard ?cDeclarations(b.cSchemaSet)
+    ?checkRepresentable(b.cSchemaSet, opts.embedded)
   b.extends = ?acceptExtends(b, extends, opts)
   ok(b)

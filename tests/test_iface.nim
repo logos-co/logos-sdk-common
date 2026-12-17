@@ -1384,3 +1384,87 @@ suite "iface: shared error codes and invocation failures (INTERFACE §5.1)":
           check c.error.code == ecModule
           check c.error.message.isNone
           check c.error.detail.isNone
+
+# The C-mapping check, once per embedded set (DECISIONS G1075) ----------------------
+
+const raceSet =
+  "_module = \"race_module\"\nrace.ping_request = {}\nrace.ping_response = {}\n"
+
+var
+  raceAccepted: array[8, bool]
+  raceRoots: array[8, Digest]
+
+proc acceptRace(i: int) {.thread.} =
+  let r = acceptContractSet(raceSet, [], [], AcceptOptions(embedded: true))
+  raceAccepted[i] = r.isOk
+  if r.isOk:
+    raceRoots[i] = r.get.primary.root
+
+suite "iface: the C-mapping check, once per embedded set (DECISIONS G1075)":
+  let embedded = AcceptOptions(embedded: true)
+
+  test "[IMPL-DECISION G1075] the key: three documents with one root, and one interface as a set and as a binding, are each checked once":
+    let body = "gauge.read_request = {}\ngauge.read_response = { v: uint8 }\n"
+    let docs = [module(body, "one"), module(body, "two"), iface("gauge", body)]
+    # A root covers neither the role nor the `_module` name; the key does.
+    check docs.mapIt(rootOf(it)).deduplicate.len == 1
+    for d in docs:
+      let before = cMappingChecks()
+      check acceptContractSet(d, opts = embedded).isOk
+      check cMappingChecks() == before + 1
+    var before = cMappingChecks()
+    for d in docs:
+      check acceptContractSet(d, opts = embedded).isOk
+    check cMappingChecks() == before
+    before = cMappingChecks()
+    for _ in 0 .. 1:
+      check acceptBinding("gauge_module", Opt.none(string), [docs[2]], opts = embedded).isOk
+    check cMappingChecks() == before + 1
+
+  test "[IMPL-DECISION G1075] without `embedded` every acceptance checks, and a refused embedded set is never remembered":
+    let s = module(ping, "plain_module")
+    let before = cMappingChecks()
+    check acceptContractSet(s).isOk
+    check acceptContractSet(s).isOk
+    check cMappingChecks() == before + 2
+    let recorded = embeddedSetsChecked()
+    let bad = module(ping & "demo.bad_Name = uint8\n")
+    for _ in 0 .. 1:
+      check acceptContractSet(bad, opts = embedded).isErr
+    check embeddedSetsChecked() == recorded
+
+  test "[IMPL-DECISION G1075] eight threads accepting one embedded set at once get the same set and leave one entry; later acceptances do not check":
+    let (checks, recorded) = (cMappingChecks(), embeddedSetsChecked())
+    var threads: array[8, Thread[int]]
+    for i in 0 ..< threads.len:
+      createThread(threads[i], acceptRace, i)
+    joinThreads(threads)
+    check raceAccepted.allIt(it)
+    check raceRoots.allIt(it == raceRoots[0])
+    check cMappingChecks() - checks in 1 .. threads.len
+    check embeddedSetsChecked() == recorded + 1
+    let after = cMappingChecks()
+    check acceptContractSet(raceSet, opts = embedded).isOk
+    check cMappingChecks() == after
+
+  test "[IMPL-DECISION G1075] a full registry: an embedded set is still accepted, a refused one still refused, and each acceptance checks":
+    # Last in the file: it fills the process's registry.
+    proc letters(i: int): string =
+      $chr(ord('a') + i div 26) & $chr(ord('a') + i mod 26)
+
+    var i = 0
+    while embeddedSetsChecked() < EmbeddedSetCapacity:
+      check acceptContractSet(module(ping, "fill_" & letters(i)), opts = embedded).isOk
+      inc i
+    check embeddedSetsChecked() == EmbeddedSetCapacity
+    let fresh = module(ping, "after_full")
+    let before = cMappingChecks()
+    check acceptContractSet(fresh, opts = embedded).isOk
+    check acceptContractSet(fresh, opts = embedded).isOk
+    check cMappingChecks() == before + 2
+    check acceptContractSet(module(ping & "demo.bad_Name = uint8\n"), opts = embedded).isErr
+    check embeddedSetsChecked() == EmbeddedSetCapacity
+    # A set remembered before the registry filled is still not checked again.
+    let remembered = cMappingChecks()
+    check acceptContractSet(module(ping, "fill_aa"), opts = embedded).isOk
+    check cMappingChecks() == remembered

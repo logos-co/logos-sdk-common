@@ -95,8 +95,9 @@ proc loadSchema*(
 ): GeneratedSchema =
   ## The accepted set a generated module was made from. A failure means the
   ## module no longer matches this library's acceptance rules: regenerate it.
-  let s =
-    acceptContractSet(primary, interfaces, supporting, AcceptOptions(system: system))
+  let s = acceptContractSet(
+    primary, interfaces, supporting, AcceptOptions(system: system, embedded: true)
+  )
   doAssert s.isOk, "generated module: its schema set is not accepted: " & s.error
   loadSchemaSet(s.get)
 
@@ -108,7 +109,11 @@ proc loadBindingSchema*(
   ## implemented set. A failure means the module no longer matches this
   ## library's acceptance rules: regenerate it.
   let b = acceptBinding(
-    module, Opt.none(string), interfaces, supporting, AcceptOptions(system: system)
+    module,
+    Opt.none(string),
+    interfaces,
+    supporting,
+    AcceptOptions(system: system, embedded: true),
   )
   doAssert b.isOk, "generated module: its binding is not accepted: " & b.error
   let ctx = b.get.context

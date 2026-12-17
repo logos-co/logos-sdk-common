@@ -80,7 +80,7 @@ type FormatSchema = object
   body: SchemaNode ## `lcn.description.description`
 
 proc loadFormat(): FormatSchema =
-  let s = acceptContractSet(DescriptionDocument, [], [], AcceptOptions())
+  let s = acceptContractSet(DescriptionDocument, [], [], AcceptOptions(embedded: true))
   doAssert s.isOk, "description.cddl is not accepted: " & s.error
   let m = s.get.primary.model
   let d = m.find(DescriptionRoot)

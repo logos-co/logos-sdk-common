@@ -616,3 +616,21 @@ suite "run.schema: the App B examples decode against the generated types (RUNTIM
     let r = LogosNSRuntimeControlRouteRecord.decode(encodeCbor(v)).tryGet
     check r.target_provider.provider == "provider-storage-remote"
     check r.invocation.isSome and r.expires_at == Opt.some(2000000000000'u64)
+
+import logos_sdk_common/iface/accept
+
+var loadedOnSecondThread: bool
+
+proc loadOnSecondThread() {.thread.} =
+  loadedOnSecondThread = rcSchema().declares("logos.runtime_control.route_record")
+
+suite "run.schema: a second thread's first load (DECISIONS G1075)":
+  test "[IMPL-DECISION G1075] a generated set that passed the C-mapping check on one thread is not checked again on the next":
+    check rcSchema().declares("logos.runtime_control.route_record")
+      # loaded on this thread when the module started
+    let before = cMappingChecks()
+    var t: Thread[void]
+    createThread(t, loadOnSecondThread)
+    joinThread(t)
+    check loadedOnSecondThread
+    check cMappingChecks() == before
