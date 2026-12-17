@@ -330,6 +330,20 @@ proc seconds(t0: float): float =
   ## Other processes on a loaded machine do not count.
   cpuTime() - t0
 
+proc plannedNow(s: SchemaSet): PlannedSet =
+  ## `planned` with every document's node identities already computed, as
+  ## `planned` did before DECISIONS G1076: the bounds below time each call,
+  ## not the set's one-time preparation, which a first commitment now pays.
+  ## How long that took is printed.
+  result = planned(s)
+  let t0 = cpuTime()
+  for d in 0 ..< s.docs.len:
+    for x in s.docs[d].declarations:
+      if x.kind != dkMethod:
+        discard result.identityAt(d, x.body) # computes the whole document's
+        break
+  echo "  identities computed in ", seconds(t0).formatFloat(ffDecimal, 3), " s"
+
 let unit = block:
   ## [IMPL] The unit of every time bound below: the least of three processor
   ## times to accept `referenceShape(1_000)`, measured in the same run. It
@@ -573,7 +587,7 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       checkpoint set.error
     require set.isOk
     let v = set.get.validator
-    let p = planned(schemaSet(set.get))
+    let p = plannedNow(schemaSet(set.get))
     for count in [1_100, 11_000]:
       var items: seq[CborValue]
       for i in 0 ..< count:
@@ -628,7 +642,7 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     require set.isOk
     check set.get.primary.model.nodesOf.len <= MaxNodes
     let v = set.get.validator
-    let p = planned(schemaSet(set.get))
+    let p = plannedNow(schemaSet(set.get))
     var items: seq[CborValue]
     for i in 0 ..< 1_000:
       items.add(cbor(uint64(i)))
@@ -683,7 +697,7 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     # 8.6 units at most; 1,080 before.
     check accepted < 30.0 * unit
     check grown < 256 * 1024 * 1024
-    let p = planned(schemaSetFor(c.get.model, ctx))
+    let p = plannedNow(schemaSetFor(c.get.model, ctx))
     let body = c.get.model.find("demo.go_request").get.body
     var items: seq[CborValue]
     for i in 0 ..< 1_100:
@@ -949,7 +963,7 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     if c.isErr:
       checkpoint c.error
     require c.isOk
-    let p = planned(schemaSetFor(c.get.model, ctx))
+    let p = plannedNow(schemaSetFor(c.get.model, ctx))
     let body = c.get.model.find("demo.go_request").get.body
     var items: seq[CborValue]
     for i in 0 ..< 1_000:
