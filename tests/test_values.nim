@@ -1744,12 +1744,22 @@ suite "commitment: the prepared set (DECISIONS I101, G1073)":
         root: Digest
 
       proc other(j: ptr Job) {.thread.} =
-        let r = j.p[].normalize(0, "sensor.control.configure_request", j.v)
-        if r.isOk:
-          let root = valueRoot(r.get)
-          if root.isOk:
-            j.ok = true
-            j.root = root.get
+        block:
+          let r = j.p[].normalize(0, "sensor.control.configure_request", j.v)
+          if r.isOk:
+            let root = valueRoot(r.get)
+            if root.isOk:
+              j.ok = true
+              j.root = root.get
+        when defined(gcOrc):
+          # ORC keeps the cells whose count this thread lowered, which can be
+          # nodes of the set, in a list of possible cycle roots of this
+          # thread's own, and each cell keeps its index there. Nothing empties
+          # or frees that list when the thread ends (upstream draft 10), and
+          # the builder dropping such a node later would take it out of its
+          # own list at that index (upstream draft 5). A collection clears
+          # every index and frees the emptied list.
+          GC_fullCollect()
 
       let s = setOf(sensor, sensorContext())
       let supp = block:
