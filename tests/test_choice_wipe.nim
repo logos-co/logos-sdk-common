@@ -1,5 +1,6 @@
-## Erasure in choice selection (DECISIONS G276, G1073): a choice that tests a
-## marked payload's scalar, or a marked map's field, leaves no copy of it.
+## Erasure in choice selection and commitment (DECISIONS G276, G1073): a choice
+## that tests a marked payload's scalar, or a marked map's field, leaves no copy
+## of it, and nor does a commitment of a marked value.
 ##
 ## The free scan (`base/wipeaudit`) searches every block released while it is
 ## armed for a canary (32 random bytes per run). It sees the Nim heap only
@@ -12,6 +13,7 @@ import results
 import logos_sdk_common/base/[hex, wipe, wipeaudit]
 import logos_sdk_common/[cbor, commitment]
 import logos_sdk_common/commitment/selection
+import logos_sdk_common/hash/layout
 
 let canary = urandom(32)
 let scans = wipeAuditScans()
@@ -135,3 +137,55 @@ suite "commitment: selection in the marked scope (DECISIONS G276, G1073)":
       check hits() == 0
       disarmWipeAudit()
       wipe(v)
+
+suite "commitment: a commitment in the marked scope (DECISIONS G276)":
+  test "[IFC-0575] committing a marked text or byte string leaves no copy of it":
+    if not scans:
+      skip()
+    else:
+      # What core's Boundary does for a payload commitment: normalize, lay out,
+      # then wipe both trees. A text through 4,096 bytes is one direct object;
+      # past that, chunks of 4,096, with the canary in the second. The canary
+      # is in hex, 64 characters, and the byte string's is the raw 32 bytes.
+      let (s, _) = body("demo.t = {v: tstr, w: bstr}", "demo.t")
+      let p = planned(s)
+      var hexc = toHex(canary)
+      proc commit(v: CborValue) =
+        var r = p.normalize(0, "demo.t", v).get
+        var laid = layout(r)
+        wipe(r.node)
+        check laid.isOk
+        wipe(laid.value)
+
+      for (size, at) in [
+        (16, 0), (64, 0), (4096, 4096 - 64), (4160, 4096), (9000, 4096)
+      ]:
+        let n = min(64, size)
+        var text = newString(size)
+        for i in 0 ..< size:
+          text[i] =
+            if i >= at and i < at + n:
+              hexc[i - at]
+            else:
+              'x'
+        var pattern = newSeq[byte](n)
+        for i in 0 ..< n:
+          pattern[i] = byte(hexc[i])
+        var v = cborMap((cbor("v"), cbor(text)), (cbor("w"), cbor(canary)))
+        if size == 16:
+          # The control: outside the marked scope the trees are released as
+          # they are, and the scan finds the text.
+          armWipeAudit(@[pattern])
+          commit(v)
+          check wipeAuditHits() > 0
+          disarmWipeAudit()
+        armWipeAudit(@[pattern, canary])
+        markedScope(true):
+          commit(v)
+        checkpoint("a text of " & $size & " bytes")
+        check hits() == 0
+        disarmWipeAudit()
+        wipe(v)
+        wipe(text)
+        wipe(pattern)
+      wipe(hexc)

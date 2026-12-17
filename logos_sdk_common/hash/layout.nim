@@ -248,10 +248,12 @@ func stringNode(root, schema: Digest, text: bool, data: openArray[byte]): PhysNo
   if data.len <= StringChunk:
     let body =
       if text:
+        # [DECISIONS G276] The text moves into the payload, which the marked
+        # scope wipes: a copy here would be released as it is.
         var s = newString(data.len)
         for i, b in data:
           s[i] = char(b)
-        cbor(s)
+        CborValue(kind: ckText, text: move(s), validUtf8: true)
       else:
         cbor(data)
     return made(
