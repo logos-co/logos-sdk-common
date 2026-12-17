@@ -40,8 +40,9 @@ type
     embedded*: bool
       ## [IMPL] (DECISIONS G1075) The caller's own documents, compiled into it,
       ## which every thread accepts again: the C-mapping check (INTERFACE §2,
-      ## §2.1) runs until this exact set has passed it once in the process.
-      ## Never for documents that arrive from outside.
+      ## §2.1) runs until this exact set has passed it once in this copy of
+      ## the library (each module library in a process has its own). Never for
+      ## documents that arrive from outside.
 
   Contract* = object ## One accepted schema document.
     source*: string
@@ -468,7 +469,7 @@ proc checkSetRules(
 # The C-mapping check, once per embedded set (DECISIONS G1075) ----------------------
 
 const EmbeddedSetCapacity* = 256
-  ## [IMPL] (DECISIONS G1075) how many embedded sets one process remembers as
+  ## [IMPL] (DECISIONS G1075) how many embedded sets this library remembers as
   ## checked; past that, each acceptance of another set checks it again
 
 var
@@ -543,12 +544,12 @@ proc recordChecked(k: Digest) =
         inc embeddedCount
 
 proc cMappingChecks*(): int =
-  ## [IMPL] (DECISIONS G1075) How many times this process has run the C-mapping
-  ## check of an accepted set.
+  ## [IMPL] (DECISIONS G1075) How many times this copy of the library has run
+  ## the C-mapping check of an accepted set.
   cMappingRuns.load(moRelaxed)
 
 proc embeddedSetsChecked*(): int =
-  ## [IMPL] (DECISIONS G1075) How many embedded sets this process remembers as
+  ## [IMPL] (DECISIONS G1075) How many embedded sets this library remembers as
   ## having passed the C-mapping check, at most `EmbeddedSetCapacity`.
   {.cast(gcsafe).}:
     withLock embeddedLock:
@@ -557,8 +558,9 @@ proc embeddedSetsChecked*(): int =
 proc checkRepresentable(s: CSchemaSet, embedded: bool): Result[void, string] =
   ## [SPEC INTERFACE §2, §2.1] Every accepted set is representable in C: no two
   ## identical C identifiers and no namespace-projection collision. [IMPL]
-  ## (DECISIONS G1075) An embedded set that has passed once in this process is
-  ## not checked again: the check gives the same answer for the same set.
+  ## (DECISIONS G1075) An embedded set that has passed once in this copy of the
+  ## library is not checked again: the check gives the same answer for the same
+  ## set.
   let key =
     if embedded:
       let k = embeddedKey(s)

@@ -1394,6 +1394,25 @@ var
   raceAccepted: array[8, bool]
   raceRoots: array[8, Digest]
 
+const
+  # [IFC-0123] [IMPL-DECISION I62] An interface and the supporting schema it
+  # uses, both in the namespace `units`: every rule before the C mapping
+  # accepts them, and the C mapping refuses them (two documents project to one
+  # C namespace). With the interface in another namespace they are accepted.
+  unitsInterface =
+    "_interface = \"units\"\nunits.read_request = { n: units.count }\n" &
+    "units.read_response = {}\n"
+  unitsSupporting = "units.count = uint32\n"
+  gaugesInterface =
+    "_interface = \"gauges\"\ngauges.read_request = { n: units.count }\n" &
+    "gauges.read_response = {}\n"
+  # Two interfaces in one namespace, for a binding with no primary document.
+  unitsRead =
+    "_interface = \"units\"\nunits.read_request = {}\nunits.read_response = {}\n"
+  unitsWrite =
+    "_interface = \"units\"\nunits.write_request = {}\nunits.write_response = {}\n"
+  collision = "namespace-projection collision"
+
 proc acceptRace(i: int) {.thread.} =
   let r = acceptContractSet(raceSet, [], [], AcceptOptions(embedded: true))
   raceAccepted[i] = r.isOk
@@ -1421,17 +1440,35 @@ suite "iface: the C-mapping check, once per embedded set (DECISIONS G1075)":
       check acceptBinding("gauge_module", Opt.none(string), [docs[2]], opts = embedded).isOk
     check cMappingChecks() == before + 1
 
-  test "[IMPL-DECISION G1075] without `embedded` every acceptance checks, and a refused embedded set is never remembered":
+  test "[IMPL-DECISION G1075] without `embedded` every acceptance checks":
     let s = module(ping, "plain_module")
     let before = cMappingChecks()
     check acceptContractSet(s).isOk
     check acceptContractSet(s).isOk
     check cMappingChecks() == before + 2
+
+  test "[IFC-0123] [IMPL-DECISION I62] [IMPL-DECISION G1075] a set only the C mapping refuses: refused each time, embedded or not, checked each time and never remembered; as a set and as a binding":
+    check acceptContractSet(gaugesInterface, [], [unitsSupporting]).isOk
+    check acceptBinding("units_module", Opt.none(string), [unitsRead]).isOk
     let recorded = embeddedSetsChecked()
-    let bad = module(ping & "demo.bad_Name = uint8\n")
     for _ in 0 .. 1:
-      check acceptContractSet(bad, opts = embedded).isErr
+      let before = cMappingChecks()
+      let r = acceptContractSet(unitsInterface, [], [unitsSupporting], embedded)
+      check r.isErr and collision in r.error
+      check cMappingChecks() == before + 1
     check embeddedSetsChecked() == recorded
+    let r = acceptContractSet(unitsInterface, [], [unitsSupporting])
+    check r.isErr and collision in r.error
+    for _ in 0 .. 1:
+      let before = cMappingChecks()
+      let b = acceptBinding(
+        "units_module", Opt.none(string), [unitsRead, unitsWrite], opts = embedded
+      )
+      check b.isErr and collision in b.error
+      check cMappingChecks() == before + 1
+    check embeddedSetsChecked() == recorded
+    let b = acceptBinding("units_module", Opt.none(string), [unitsRead, unitsWrite])
+    check b.isErr and collision in b.error
 
   test "[IMPL-DECISION G1075] eight threads accepting one embedded set at once get the same set and leave one entry; later acceptances do not check":
     let (checks, recorded) = (cMappingChecks(), embeddedSetsChecked())
@@ -1462,7 +1499,11 @@ suite "iface: the C-mapping check, once per embedded set (DECISIONS G1075)":
     check acceptContractSet(fresh, opts = embedded).isOk
     check acceptContractSet(fresh, opts = embedded).isOk
     check cMappingChecks() == before + 2
-    check acceptContractSet(module(ping & "demo.bad_Name = uint8\n"), opts = embedded).isErr
+    for _ in 0 .. 1:
+      let checks = cMappingChecks()
+      let r = acceptContractSet(unitsInterface, [], [unitsSupporting], embedded)
+      check r.isErr and collision in r.error
+      check cMappingChecks() == checks + 1
     check embeddedSetsChecked() == EmbeddedSetCapacity
     # A set remembered before the registry filled is still not checked again.
     let remembered = cMappingChecks()

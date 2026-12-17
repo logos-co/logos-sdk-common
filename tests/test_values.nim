@@ -1655,6 +1655,9 @@ suite "commitment: the prepared set (DECISIONS I101, G1073)":
           var path: seq[PathSegment]
           proc walk(n: SchemaNode) =
             let known = p.identityAt(d, n)
+            # Every node has its identity: a node answered "none" would leave
+            # its caller hashing it for each value, which no root would show.
+            check known.isSome
             if known.isSome:
               inc nodes
               check known.get == nodeIdentity(doc, decl, path).get
@@ -1685,6 +1688,7 @@ suite "commitment: the prepared set (DECISIONS I101, G1073)":
     check nodes > 100
 
   test "[IMPL-DECISION G1076] identities wait for a commitment, which computes those of the documents its value reaches only: the module's own, and an imported one through a reference":
+    let foreign = foreignIdentityLookups()
     let ctx = sensorContext()
     let s = setOf(sensor, ctx)
     proc docOf(namespace: string): int =
@@ -1695,7 +1699,7 @@ suite "commitment: the prepared set (DECISIONS I101, G1073)":
 
     let supp = docOf(supporting.namespace)
     check supp > 0
-    check s.docs.len >= 3 # the module, its supporting schema and its interface
+    check s.docs.len >= 3 # the module, the common schema and the supporting schema
     let stays = diag("{}")
     let crosses = diag("""{"settings": {"kind": "sensor", "limit": 7}}""")
     block:
@@ -1729,7 +1733,7 @@ suite "commitment: the prepared set (DECISIONS I101, G1073)":
       )
       for d in 0 ..< s.docs.len:
         check p.identitiesFilled(d) == (d == 0 or d == supp)
-    check foreignIdentityLookups() == 0
+    check foreignIdentityLookups() == foreign # all on this thread
 
   test "[IMPL-DECISION G1076] a planned set handed to another thread after its builder's last use: the commitment there is the same, and it fills nothing (a hand-over, not shared use)":
     when defined(gcOrc) or defined(gcArc) or defined(gcAtomicArc):

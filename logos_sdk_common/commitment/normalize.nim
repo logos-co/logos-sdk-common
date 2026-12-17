@@ -336,8 +336,9 @@ func normalizeAt*(s: SchemaSet, site: Site, v: CborValue): Result[ValueNode, str
   s.normalizeWith(nil, site, v)
 
 func normalizeAt*(p: PlannedSet, site: Site, v: CborValue): Result[ValueNode, string] =
-  ## As `normalizeAt` over `p.schemaSet`, with the identities and selectors
-  ## `planned` built [IMPL] (DECISIONS I101, G1073): the same node.
+  ## As `normalizeAt` over `p.schemaSet`, with the selectors `planned` built
+  ## and the identities kept from a document's first commitment on the set's
+  ## thread [IMPL] (DECISIONS I101, G1073, G1076): the same node.
   p.schemaSet.normalizeWith(addr p, site, v)
 
 func normalize*(
@@ -361,7 +362,9 @@ func normalize*(
 
 func subtreeRoot*(p: PlannedSet, doc: int, declaration: string): Opt[Digest] =
   ## [SPEC COMMITMENT §4] The subtree root of the named type, request, response
-  ## or event declaration of `p.schemaSet.docs[doc]`, as `planned` computed it.
+  ## or event declaration of `p.schemaSet.docs[doc]`: the identity of its body,
+  ## which the set keeps once a commitment in that document computed it
+  ## (DECISIONS G1076), or computed here.
   let d = p.schemaSet.docs[doc].find(declaration)
   if d.isNone or d.get.kind == dkMethod:
     return Opt.none(Digest)
@@ -373,9 +376,10 @@ func subtreeRoot*(p: PlannedSet, doc: int, declaration: string): Opt[Digest] =
 func normalize*(
     p: PlannedSet, doc: int, declaration: string, v: CborValue
 ): Result[ValueRoot, string] =
-  ## As `normalize` over `p.schemaSet`, with the schema root, subtree roots,
-  ## identities and selectors `planned` built [IMPL] (DECISIONS I101, G1073):
-  ## the same root, without hashing the schema for each value.
+  ## As `normalize` over `p.schemaSet`, with the schema root and selectors
+  ## `planned` built and the subtree roots and identities the set keeps from the
+  ## document's first commitment on its thread [IMPL] (DECISIONS I101, G1073,
+  ## G1076): the same root, without hashing the schema for each value.
   # [IMPL] The set's models are read in place, not copied for each value.
   let d = p.schemaSet.docs[doc].find(declaration)
   if d.isNone or d.get.kind == dkMethod:
