@@ -1446,47 +1446,81 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     # looked for another test, then collected the arms' values, at every
     # element: 100,000 elements over 12,000 arms took 52 s, against 1.4 s in
     # v0.1.13 (Fable's check of item 11's draft 2, point 4). A call now looks
-    # for its spine first and keeps each literal's arms. Here 500 of the
-    # literals, each in 40 elements: 2.4 to 5.0 units; 142 at that fix, 7 in
-    # v0.1.13.
-    let source = item11Shape("tag", [4_000])
-    let c = acceptDocument(source, pinnedContext())
-    require c.isOk
-    let p = planned(schemaSetFor(c.get.model, pinnedContext()))
-    let body = p.schemaSet.docs[0].find("demo.go_request").get.body
-    var es: seq[CborValue]
-    for i in 0 ..< 20_000:
-      es.add(
-        if i mod 50 == 49:
-          cbor(7'u64)
-        else:
-          cborMap(@[(cbor("f"), cbor("b" & base36((i * 7919) mod 500 * 8)))])
+    # for its spine first and keeps each literal's arms: each element costs a
+    # lookup, and the first element of each literal a pass over the arms. Here
+    # 500 of the literals, each in 40 elements.
+    #
+    # Each time is the least of three, and the bound is in a reference of the
+    # test's own: the same 20,000 elements, 500 literals too, through a choice
+    # of 1,000 such arms, which the old walk never took (1.6 units in release
+    # with the fix and before it). A machine slows that walk with this one.
+    # In units of the suite's reference a single time moved far more: from
+    # 1.6 to 13.8 on the Mac, its iOS simulator and x86 Linux, and 16.6 on
+    # the CI's arm runner in release, beside a build. Against the reference,
+    # on x86 Linux, it takes 2.4 to 2.7 times it in release, 2.8 to 3.0 in
+    # debug, 1.6 under refc, 2.7 to 2.8 under asan, 3.8 under tsan and 2.6
+    # under msan; the old walk took 126 times it in release (179 units). The
+    # bound, 15, holds even if the arm runner had slowed only the pass over
+    # the arms, which would put it near 12. The bound in units, three times
+    # the arm runner's 16.6, fails the test if the reference were ever slow
+    # too.
+    proc tagList(arms, stride: int): (PlannedSet, SchemaNode, CborValue) =
+      ## The shape of `arms` arms and a list of 20,000 elements: every 50th a
+      ## number, the rest 500 literals `stride` arms apart.
+      let c = acceptDocument(item11Shape("tag", [arms]), pinnedContext())
+      doAssert c.isOk
+      let p = planned(schemaSetFor(c.get.model, pinnedContext()))
+      var es: seq[CborValue]
+      for i in 0 ..< 20_000:
+        es.add(
+          if i mod 50 == 49:
+            cbor(7'u64)
+          else:
+            cborMap(@[(cbor("f"), cbor("b" & base36((i * 7919) mod 500 * stride)))])
+        )
+      # The node identities a first normalization fills are not this test's.
+      doAssert p.normalize(
+        0,
+        "demo.go_request",
+        cborMap(@[(cbor("v"), cborArray()), (cbor("w"), cborArray())]),
+      ).isOk
+      (
+        p,
+        p.schemaSet.docs[0].find("demo.go_request").get.body,
+        cborMap(@[(cbor("v"), cborArray()), (cbor("w"), cborArray(es))]),
       )
-    let x = cborMap(@[(cbor("v"), cborArray()), (cbor("w"), cborArray(es))])
-    let bytes = encodeCbor(x)
-    # The node identities a first normalization fills are not this test's.
-    check p.normalize(
-      0,
-      "demo.go_request",
-      cborMap(@[(cbor("v"), cborArray()), (cbor("w"), cborArray())]),
-    ).isOk
-    let t0 = cpuTime()
-    check p.validates(0, body, x)
-    let validated = seconds(t0)
-    let t1 = cpuTime()
-    check p.normalizeBytes(0, "demo.go_request", bytes).isOk
-    let normalized = seconds(t1)
-    let took = validated + normalized
+
+    proc leastOfThree(p: PlannedSet, body: SchemaNode, x: CborValue): float =
+      ## The least of three processor times to validate `x` and normalize its
+      ## encoding.
+      let bytes = encodeCbor(x)
+      result = Inf
+      for _ in 0 ..< 3:
+        let t0 = cpuTime()
+        let ok =
+          p.validates(0, body, x) and p.normalizeBytes(0, "demo.go_request", bytes).isOk
+        let took = seconds(t0)
+        doAssert ok
+        result = min(result, took)
+
+    let (p, body, x) = tagList(4_000, 8)
+    let took = leastOfThree(p, body, x)
+    let reference = block:
+      let (q, qbody, y) = tagList(1_000, 2)
+      leastOfThree(q, qbody, y)
     echo "  ",
-      bytes.len,
-      " bytes validated in ",
-      validated.formatFloat(ffDecimal, 3),
-      " s, normalized in ",
-      normalized.formatFloat(ffDecimal, 3),
+      encodeCbor(x).len,
+      " bytes validated and normalized in ",
+      took.formatFloat(ffDecimal, 3),
       " s (",
       (took / unit).formatFloat(ffDecimal, 1),
-      " units)"
-    check took < 16.0 * unit
+      " units), ",
+      (took / reference).formatFloat(ffDecimal, 2),
+      " times the reference (",
+      reference.formatFloat(ffDecimal, 3),
+      " s)"
+    check took < 15.0 * reference
+    check took < 50.0 * unit
     # A literal no arm has, and one of the other choice's.
     for (e, ok) in [
       (cborMap(@[(cbor("f"), cbor("b" & base36(3_999)))]), true),
