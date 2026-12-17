@@ -5,7 +5,9 @@
 ## The free scan (`base/wipeaudit`) searches every block released while it is
 ## armed for a canary (32 random bytes per run). It sees the Nim heap only
 ## under orc and arc with `-d:useMalloc` (`test_choice_wipe.nims`), and not on
-## Windows: there the cases skip.
+## Windows: there the cases skip. The last case needs no scan and runs in every
+## build, so the suite always runs a case (the phone runner fails a suite that
+## runs none, `tools/mobile.py`).
 
 import std/sysrand
 import unittest2
@@ -189,3 +191,43 @@ suite "commitment: a commitment in the marked scope (DECISIONS G276)":
         wipe(text)
         wipe(pattern)
       wipe(hexc)
+
+suite "erasure: the marked scope's wipe of a value (DECISIONS G276)":
+  test "[IFC-0575] [IMPL-DECISION G276] the marked scope's wipe zeroes a value's text and byte string in place":
+    # No scan: the value's own storage is read before and after, so this case
+    # runs under every memory manager and on Windows. `wipe` zeroes a string to
+    # its capacity and then empties it, which keeps the storage (a shorter
+    # length never moves it): the capacity is checked unchanged before the
+    # storage is read through the pointers taken before the wipe.
+    const n = 48
+    var text = newString(n)
+    var bytes = newSeq[byte](n)
+    for i in 0 ..< n:
+      text[i] = char(ord('A') + i mod 26)
+      bytes[i] = byte(1 + i)
+    let v = cborMap((cbor("t"), cbor(text)), (cbor("b"), cbor(bytes)))
+    let (t, b) = (v.entries[0][1], v.entries[1][1])
+    let tp = cast[ptr UncheckedArray[byte]](addr t.text[0])
+    let bp = cast[ptr UncheckedArray[byte]](addr b.bytes[0])
+    let (tc, bc) = (t.text.capacity, b.bytes.capacity)
+    # Outside the marked scope, `wipeIfMarked` leaves the value as it is.
+    wipeIfMarked(v)
+    check t.text == text
+    check b.bytes == bytes
+    markedScope(true):
+      wipeIfMarked(v)
+    check v.entries.len == 0
+    check t.text.len == 0
+    check b.bytes.len == 0
+    check t.text.capacity == tc
+    check b.bytes.capacity == bc
+    if t.text.capacity == tc and b.bytes.capacity == bc:
+      var left = 0
+      for i in 0 ..< n:
+        if tp[i] != 0:
+          inc left
+        if bp[i] != 0:
+          inc left
+      check left == 0
+    wipe(text)
+    wipe(bytes)
