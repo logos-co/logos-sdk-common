@@ -4,7 +4,7 @@
 ## told apart by a field one lacks and the other requires) took 43 s to accept
 ## at 18 arms with the plan tree, and twice as long per further arm.
 
-import std/[algorithm, monotimes, random, strutils, times]
+import std/[algorithm, random, strutils, times]
 import unittest2
 import logos_sdk_common/[cbor, commitment]
 import logos_sdk_common/commitment/selection
@@ -298,6 +298,21 @@ func primitiveShape(lits, maps, arms: int): string =
     result.add(", ? g" & intToStr(i, 4) & ": bool")
   result.add(" }\n")
 
+func referenceShape(n: int): string =
+  ## A contract with no choice: a request of `n` fields, each a map of its
+  ## own (104 KB at 1,000).
+  result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\ndemo.go_request = {"
+  for i in 0 ..< n:
+    let k = intToStr(i, 5)
+    result.add((if i == 0: " " else: ", ") & "r" & k & ": demo.t" & k)
+  result.add(" }\n")
+  for i in 0 ..< n:
+    let k = intToStr(i, 5)
+    result.add(
+      "\ndemo.t" & k & " = { a" & k & ": uint8, b" & k & ": tstr .size (1..64)"
+    )
+    result.add(", ? c" & k & ": [* uint16] }\n")
+
 func deterministic(v: CborValue): seq[byte] =
   ## `v` with its map keys in deterministic order (RFC 8949 §4.2.1).
   if v.kind != ckMap:
@@ -309,13 +324,41 @@ func deterministic(v: CborValue): seq[byte] =
   )
   encodeCbor(cborMap(es))
 
-proc seconds(t0: MonoTime): float =
-  float((getMonoTime() - t0).inMicroseconds) / 1e6
+proc seconds(t0: float): float =
+  ## The processor time this thread took since `t0`, a `cpuTime()` reading
+  ## (on Windows, where C's `clock` is the wall clock, the time since `t0`).
+  ## Other processes on a loaded machine do not count.
+  cpuTime() - t0
+
+let unit = block:
+  ## [IMPL] The unit of every time bound below: the least of three processor
+  ## times to accept `referenceShape(1_000)`, measured in the same run. It
+  ## was 0.04 s on the Mac in release, 0.10 s in debug, 0.26 to 0.44 s in
+  ## debug under refc and 0.43 to 0.96 s under the sanitizers: a bound in
+  ## seconds that holds in all of them, and on a loaded CI runner, would not
+  ## tell the old code apart. In units, a test's time stays within a few
+  ## times of itself, though a loaded machine slows a large document more
+  ## than the reference. Each bound is at least three times the most its
+  ## test took in units over twenty runs (on the Mac in release and debug,
+  ## under orc and refc; on two Linux machines under orc and refc, loaded and
+  ## not; under asan, msan and tsan), and the comments give that most and
+  ## what the code before a fix took, in release on the Mac unless they say
+  ## otherwise.
+  let source = referenceShape(1_000)
+  var least = Inf
+  for _ in 0 ..< 3:
+    let t0 = cpuTime()
+    let c = acceptContractSet(source)
+    let took = seconds(t0)
+    doAssert c.isOk
+    least = min(least, took)
+  echo "the time unit: ", least.formatFloat(ffDecimal, 3), " s"
+  least
 
 proc refusedWithin(source: string, error: string, limit: float) =
-  ## `source` refused with `error`, within `limit` seconds.
+  ## `source` refused with `error`, within `limit` units.
   check source.len <= MaxDocumentBytes
-  let t0 = getMonoTime()
+  let t0 = cpuTime()
   let set = acceptContractSet(source)
   let refused = seconds(t0)
   check set.isErr
@@ -323,33 +366,33 @@ proc refusedWithin(source: string, error: string, limit: float) =
     checkpoint set.error
     check error in set.error
   echo "  ", source.len, " bytes: refused in ", refused.formatFloat(ffDecimal, 3), " s"
-  check refused < limit
+  check refused < limit * unit
 
 proc atLimits(
     source: string, values: openArray[CborValue], choice: string, limit: float
 ) =
   ## `source` accepted, its validator prepared, each of `values` validated and
   ## the description refused, naming the choice at `choice`, all within `limit`
-  ## seconds.
+  ## units.
   check source.len <= MaxDocumentBytes
-  let t0 = getMonoTime()
+  let t0 = cpuTime()
   let set = acceptContractSet(source)
   let accepted = seconds(t0)
   if set.isErr:
     checkpoint set.error
   require set.isOk
   check set.get.primary.model.nodesOf.len <= MaxNodes
-  let t1 = getMonoTime()
+  let t1 = cpuTime()
   let v = set.get.validator
   let prepared = seconds(t1)
-  let t2 = getMonoTime()
+  let t2 = cpuTime()
   for x in values:
     let r = v.checkParams("go", deterministic(x))
     if r.isErr:
       checkpoint toDiag(x) & ": " & r.error.msg
     check r.isOk
   let validated = seconds(t2)
-  let t3 = getMonoTime()
+  let t3 = cpuTime()
   let d = described(set.get).describe
   let refused = seconds(t3)
   # [IMPL-DECISION G1073] the plan tree has more than 4,096 nodes.
@@ -376,7 +419,7 @@ proc atLimits(
     " s, description refused in ",
     refused.formatFloat(ffDecimal, 3),
     " s"
-  check accepted + prepared + validated + refused < limit
+  check accepted + prepared + validated + refused < limit * unit
 
 suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
   test "[IMPL-DECISION G1073] audit 430's CM-02 contract, 51 arms: the most one group holds in 65,536 nodes":
@@ -384,7 +427,9 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     var values: seq[CborValue]
     for arm in [0, 1, 25, 50]:
       values.add(scanValue(1, 51, 0, arm))
-    atLimits(src, values, "demo.go_request []", 60.0)
+    # 72 units at most; the plan tree took 43 s at 18 arms, twice as long for
+    # each further arm.
+    atLimits(src, values, "demo.go_request []", 300.0)
 
   test "[IMPL-DECISION G1073] audit 430's CM-02 contract, 64 arms in two groups of 32":
     let src = scanShape(2, 32)
@@ -392,23 +437,27 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     for g in 0 .. 1:
       for arm in [0, 17, 31]:
         values.add(scanValue(2, 32, g, arm))
-    atLimits(src, values, "demo.go_request []", 60.0)
+    # 39 units at most.
+    atLimits(src, values, "demo.go_request []", 120.0)
 
   test "[IMPL-DECISION G1073] a choice of 30,000 text literals":
     let values =
       [cborMap(@[(cbor("c"), cbor("l0"))]), cborMap(@[(cbor("c"), cbor("l29999"))])]
+    # 20 units at most.
     atLimits(literalShape(30_000), values, "demo.color []", 60.0)
 
   test "[IMPL-DECISION G1073] a choice of 5,000 maps with a kind literal":
+    # 85 units at most.
     atLimits(
       kindShape(5_000),
       [kindValue(0), kindValue(2_500), kindValue(4_999)],
       "demo.go_request []",
-      60.0,
+      260.0,
     )
 
   test "[IMPL-DECISION G1073] the rare shape in audit 430's CM-02 contract: refused past 65,536 arm sets":
-    refusedWithin(rareShape(50), "needs more than " & searchBounds, 60.0)
+    # 97 units at most.
+    refusedWithin(rareShape(50), "needs more than " & searchBounds, 300.0)
     # Without the rare shape the same order of tests is decided pair by pair.
     let plain = acceptContractSet(scanShape(1, 51, paired = true))
     if plain.isErr:
@@ -419,7 +468,8 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     let source = workShape(4_600)
     # Within the §5.3 limits: a node per field and per map, and the choice.
     check source.count(':') + source.count('{') + 1 < MaxNodes
-    refusedWithin(source, "needs more than " & searchBounds, 60.0)
+    # 52 units at most.
+    refusedWithin(source, "needs more than " & searchBounds, 160.0)
 
   test "[IMPL-DECISION G1073] a message picking the last of 32,000 one-field arms: the walk keeps nothing":
     # Each step drops one arm, so the path has 31,999 steps, and the steps
@@ -433,7 +483,7 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     # the Mac in release, acceptance took 37 s, then 0.8 s.
     let source = chainShape(32_000)
     check source.len <= MaxDocumentBytes
-    let t00 = getMonoTime()
+    let t00 = cpuTime()
     let c = acceptContractSet(source)
     let accepted = seconds(t00)
     if c.isErr:
@@ -442,11 +492,14 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     let model = c.get.primary.model
     check model.nodesOf.len <= MaxNodes
     echo "  32,000 arms accepted in ", accepted.formatFloat(ffDecimal, 3), " s"
-    check accepted < 20.0
+    # 36 units at most; the old component walk took 820 in release (about
+    # 510 had it slowed the unit too, as it would), and in this test 785 to
+    # 930 in debug and 560 under refc.
+    check accepted < 120.0 * unit
     let p = planned(c.get.schemaSet)
     let body = model.find("demo.go_request").get.body
     let before = getTotalMem()
-    let t0 = getMonoTime()
+    let t0 = cpuTime()
     # A field no arm has leads, absent at every step, to the last arm, which
     # then refuses it.
     for (field, arm) in [(31_999, 31_999), (16_000, 16_000), (0, 0), (32_000, 31_999)]:
@@ -457,7 +510,8 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     let grown = getTotalMem() - before
     echo "  four messages walked in ",
       walked.formatFloat(ffDecimal, 3), " s, memory grew by ", grown div 1024, " KiB"
-    check walked < 10.0
+    # 1.8 units at most; at 8,000 arms one message took 19 before.
+    check walked < 6.0 * unit
     check grown < 64 * 1024 * 1024
 
   test "[IMPL-DECISION G1073] a list whose elements take different paths: what a call keeps stays within its limit":
@@ -483,7 +537,7 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     var kept = initWalkCache()
     var small = initWalkCache(maxKept = 1_000)
     var none = initWalkCache(maxKept = 0)
-    let t0 = getMonoTime()
+    let t0 = cpuTime()
     for (x, arm) in values:
       check sel.get.select(x, kept) == Opt.some(arm)
     let elapsed = seconds(t0)
@@ -503,7 +557,8 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     check kept.keptArms <= MaxKeptArms
     check small.keptArms <= 1_000
     check none.keptArms == 0
-    check elapsed < 60.0
+    # 0.15 units at most.
+    check elapsed < 5.0 * unit
 
   test "[IMPL-DECISION G1073] a list whose elements each walk the 32,000-arm chain: the path is built once per call":
     # Each element past the steps built ahead walked the rest of the chain
@@ -525,10 +580,10 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
         items.add(cborMap(@[(cbor("f" & intToStr(31_999 - i, 5)), cbor(7'u64))]))
       let x = encodeCbor(cborMap(@[(cbor("v"), cborArray(items))]))
       let before = getTotalMem()
-      let t0 = getMonoTime()
+      let t0 = cpuTime()
       check v.checkParams("go", x).isOk
       let validated = seconds(t0)
-      let t1 = getMonoTime()
+      let t1 = cpuTime()
       check p.normalizeBytes(0, "demo.go_request", x).isOk
       let committed = seconds(t1)
       let grown = getTotalMem() - before
@@ -543,7 +598,8 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
         " s, memory grew by ",
         grown div 1024,
         " KiB"
-      check validated + committed < 5.0 * float(count) / 1_100
+      # 0.75 and 2.6 units at most; each 1,100 elements took 360 before.
+      check validated + committed < 3.0 * unit * float(count) / 1_100
       check grown < 64 * 1024 * 1024
     # Off the path: a field no arm has leads to the last arm, which refuses
     # it; a value not a map is refused at the first step.
@@ -577,10 +633,10 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     for i in 0 ..< 1_000:
       items.add(cbor(uint64(i)))
     let x = encodeCbor(cborMap(@[(cbor("v"), cborArray(items))]))
-    let t0 = getMonoTime()
+    let t0 = cpuTime()
     check v.checkParams("go", x).isOk
     let validated = seconds(t0)
-    let t1 = getMonoTime()
+    let t1 = cpuTime()
     check p.normalizeBytes(0, "demo.go_request", x).isOk
     let committed = seconds(t1)
     echo "  ",
@@ -590,7 +646,8 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       " s, committed in ",
       committed.formatFloat(ffDecimal, 3),
       " s"
-    check validated + committed < 10.0
+    # 0.02 units at most; some 12,000 before.
+    check validated + committed < 2.0 * unit
 
   # [IMPL-DECISION G1073] One budget for a document's whole choice analysis
   # (Fable's addendum A3.1): valid shapes within §5.3 held gigabytes or took
@@ -608,7 +665,7 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     check source.len <= MaxDocumentBytes
     let ctx = pinnedContext()
     let before = getTotalMem()
-    let t0 = getMonoTime()
+    let t0 = cpuTime()
     let c = acceptDocument(source, ctx)
     let accepted = seconds(t0)
     let grown = getTotalMem() - before
@@ -623,7 +680,8 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       " s, memory grew by ",
       grown div 1024,
       " KiB"
-    check accepted < 20.0
+    # 8.6 units at most; 1,080 before.
+    check accepted < 30.0 * unit
     check grown < 256 * 1024 * 1024
     let p = planned(schemaSetFor(c.get.model, ctx))
     let body = c.get.model.find("demo.go_request").get.body
@@ -631,10 +689,10 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     for i in 0 ..< 1_100:
       items.add(cborMap(@[(cbor("f" & intToStr(15_999 - i, 5)), cbor(uint64(i)))]))
     let x = cborMap(@[(cbor("v"), cborArray(items))])
-    let t1 = getMonoTime()
+    let t1 = cpuTime()
     check p.validates(0, body, x)
     let validated = seconds(t1)
-    let t2 = getMonoTime()
+    let t2 = cpuTime()
     check p.normalizeBytes(0, "demo.go_request", encodeCbor(x)).isOk
     let committed = seconds(t2)
     echo "  1,100 elements validated in ",
@@ -642,7 +700,8 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       " s, committed in ",
       committed.formatFloat(ffDecimal, 3),
       " s"
-    check validated + committed < 10.0
+    # 0.5 units at most.
+    check validated + committed < 3.0 * unit
     let bad = cborMap(
       @[(cbor("v"), cborArray(@[cborMap(@[(cbor("f00009"), cbor(40_000'u64))])]))]
     )
@@ -656,7 +715,7 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     # which definitions have forward typedefs from a set built once.
     let source = enumFieldShape(16_000, 33_500)
     let before = getTotalMem()
-    let t0 = getMonoTime()
+    let t0 = cpuTime()
     let c = acceptContractSet(source)
     let accepted = seconds(t0)
     let grown = getTotalMem() - before
@@ -670,7 +729,9 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       " s, memory grew by ",
       grown div 1024,
       " KiB"
-    check accepted < 20.0
+    # 27 units at most; the old ordering took 1,000 in release, and in this
+    # test 632 to 1,810 in debug and 830 under refc.
+    check accepted < 120.0 * unit
     check grown < 512 * 1024 * 1024
 
   test "[IMPL-DECISION G1073] 10,900 arms that share a 21,900-literal enumeration: refused within the budget":
@@ -680,7 +741,8 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     let source = sharedEnumShape(10_900, 21_900)
     check source.count(':') + source.count('{') + 21_900 < MaxNodes
     let before = getTotalMem()
-    refusedWithin(source, "needs more than " & searchBounds, 60.0)
+    # 56 units at most; a quarter of the shape took 1,560 before.
+    refusedWithin(source, "needs more than " & searchBounds, 180.0)
     let grown = getTotalMem() - before
     echo "  memory grew by ", grown div 1024, " KiB"
     check grown < 512 * 1024 * 1024
@@ -689,11 +751,12 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     # Each choice's first arm reaches every later map, so the closures list
     # 1.3 x 10^8 maps: on the Mac in release, a quarter of the chain took
     # 18 s to accept, half of it 79 s and 855 MiB, the whole more than 300 s.
-    # Debug under refc takes about three times as long as under orc.
     let source = declChainShape(16_000)
     check source.len <= MaxDocumentBytes
     let before = getTotalMem()
-    refusedWithin(source, "needs more than " & searchBounds, 60.0)
+    # 237 units at most; half the chain took 1,760 before, the whole more than
+    # 6,700.
+    refusedWithin(source, "needs more than " & searchBounds, 750.0)
     let grown = getTotalMem() - before
     echo "  memory grew by ", grown div 1024, " KiB"
     check grown < 256 * 1024 * 1024
@@ -713,7 +776,7 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
         source.add(", ? f" & intToStr(i, 5) & ": uint8")
       source.add(" }\n")
     check source.len <= MaxDocumentBytes
-    let t0 = getMonoTime()
+    let t0 = cpuTime()
     let set = acceptContractSet(source)
     let accepted = seconds(t0)
     if set.isErr:
@@ -721,7 +784,14 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     check set.isOk
     echo "  ",
       source.len, " bytes accepted in ", accepted.formatFloat(ffDecimal, 3), " s"
-    check accepted < 60.0
+    # 213 units at most. The guard against a pair walk without the lookup of
+    # required fields is the budget, not this bound: each of the 26,000 pairs
+    # with a loose arm would walk some 13,000 fields at a unit each, about
+    # 3.4 x 10^8 units against 2^27, and the document would be refused on
+    # any machine. The bound is a ceiling; it does not tell apart a walk that
+    # charges nothing, as the old one did (G1073 item 3: 460 units of time in
+    # release, 4.6 times what this document takes now).
+    check accepted < 650.0 * unit
 
   test "[IMPL-DECISION G1073] a list whose elements each take their own chain of small spines: what a call keeps stays within its limit in memory too":
     # A spine of a few arms takes about 2 KB but counted a few units, so a
@@ -753,7 +823,7 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       bytes += encodeCbor(v).len
       values.add(v)
     let before = getOccupiedMem()
-    let t0 = getMonoTime()
+    let t0 = cpuTime()
     var cache = initWalkCache()
     var found = 0
     for v in values:
@@ -777,7 +847,8 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     check bytes > 900_000
     check cache.keptArms <= MaxKeptArms
     check grown < 32 * 1024 * 1024
-    check elapsed < 30.0
+    # 12 units at most.
+    check elapsed < 36.0 * unit
     # The arm with `z: 103` for a value with y03, and the one with `z: 14` for
     # a value with z alone.
     proc armWith(z: uint64): int =
@@ -830,7 +901,7 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     # now gathered once, and a closure lists one `tstr`.
     let source = taggedUnionShape(200, 500)
     let ctx = pinnedContext()
-    let t0 = getMonoTime()
+    let t0 = cpuTime()
     let c = acceptDocument(source, ctx)
     let accepted = seconds(t0)
     if c.isErr:
@@ -838,7 +909,8 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     require c.isOk
     echo "  ",
       source.len, " bytes accepted in ", accepted.formatFloat(ffDecimal, 3), " s"
-    check accepted < 10.0
+    # 4.9 units at most.
+    check accepted < 15.0 * unit
     let p = planned(schemaSetFor(c.get.model, ctx))
     let body = c.get.model.find("demo.go_request").get.body
     var es: seq[CborEntry]
@@ -885,10 +957,10 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
         cborMap(@[(cbor("b"), cbor("zzz")), (cbor("g"), cbor(uint64(i mod 256)))])
       )
     let x = cborMap(@[(cbor("v"), cborArray(items))])
-    let t0 = getMonoTime()
+    let t0 = cpuTime()
     check p.validates(0, body, x)
     let validated = seconds(t0)
-    let t1 = getMonoTime()
+    let t1 = cpuTime()
     check p.normalizeBytes(0, "demo.go_request", encodeCbor(x)).isOk
     let committed = seconds(t1)
     echo "  1,000 elements validated in ",
@@ -896,7 +968,8 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       " s, committed in ",
       committed.formatFloat(ffDecimal, 3),
       " s"
-    check validated + committed < 10.0
+    # 26 units at most; 100 elements took 450 before.
+    check validated + committed < 80.0 * unit
     for (v, ok) in [
       (cborMap(@[(cbor("b"), cbor(33_499'u64)), (cbor("f00489"), cbor(1'u64))]), true),
       (cborMap(@[(cbor("b"), cbor(7'u64)), (cbor("h"), cbor(1'u64))]), true),
@@ -914,7 +987,8 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     let source = primitiveShape(4_500, 1_299, 2_200)
     check source.len <= MaxDocumentBytes
     let before = getTotalMem()
-    refusedWithin(source, "needs more than " & searchBounds, 60.0)
+    # 74 units at most; accepted after 9,800 before.
+    refusedWithin(source, "needs more than " & searchBounds, 230.0)
     let grown = getTotalMem() - before
     echo "  memory grew by ", grown div 1024, " KiB"
     check grown < 512 * 1024 * 1024
