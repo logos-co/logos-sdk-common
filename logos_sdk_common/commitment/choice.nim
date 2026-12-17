@@ -30,6 +30,9 @@ type
     owner: int
       ## the thread that built it, the only one that fills `ids` (DECISIONS G1076)
     selectors: Table[(int, pointer), (SchemaNode, Selector)]
+    wasted: int
+      ## the work of steps built past the budget and taken out again
+      ## (`Analyzer.wasted`), for tests (`Held`)
     roots: seq[Digest]
     filled: seq[bool]
       ## per document: whether `ids` and `shared` hold its nodes yet
@@ -233,6 +236,7 @@ func planned*(s: SchemaSet): PlannedSet =
       if decl.kind != dkMethod:
         p[].addChoices(a, d, decl.body, work)
         p[].addEnds(d, m, ends, decl.body)
+  p.wasted = a.wasted
   PlannedSet(data: p)
 
 func fill(p: var Prepared, doc: int) =
@@ -304,6 +308,14 @@ func aliasEnd*(p: PlannedSet, doc: int, n: SchemaNode): Opt[int] =
   if node.isNil or cast[pointer](node) != cast[pointer](n):
     return Opt.none(int)
   Opt.some(at)
+
+func held*(p: PlannedSet): Held =
+  ## [IMPL] (DECISIONS G1073 item 11) What the set's selectors hold, counted
+  ## for tests (`Held`).
+  if not p.data.isNil:
+    for (_, sel) in p.data.selectors.values:
+      result.add(sel)
+    result.wasted = p.data.wasted
 
 func selectorIn*(
     p: ptr PlannedSet, s: SchemaSet, cache: var WalkCache, doc: int, n: SchemaNode

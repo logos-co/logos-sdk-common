@@ -136,6 +136,13 @@ const
     ## `MaxKeptArms` besides its lists: its own tables, some kilobytes, so
     ## that the limit bounds the memory and not only the count (Fable's
     ## addendum A3.2).
+  RootRatio* = 64
+    ## [IMPL-DECISION G1073 item 11] What a choice's root step may hold past
+    ## `PrepareBudget`, in entries for each arm, besides `KeptOverhead`
+    ## (`tableEntries`); a larger root is compact. So the tables past the
+    ## budget hold at most 64 x 65,536 x 8 bytes, 32 MiB, and their
+    ## overheads, for a set: its 65,536 nodes bound its arms (Fable's review of
+    ## item 11's plan, change 1, and its check of draft 2).
 
 # Closures ----------------------------------------------------------------------------
 
@@ -176,6 +183,22 @@ type
     ## of the document being analysed.
     lits: LitTable
     memo: Table[string, Closure]
+    leaves: Table[pointer, Closure]
+      ## [IMPL] (DECISIONS G1073) the closure of a node that is not a reference
+      ## or a choice, such as a field's value written inline, shared by every
+      ## choice that reaches it: made for each, they were most of what a set's
+      ## kept analyses held (Fable's review of item 11's plan, change 4). A
+      ## node is one document's, so it names its closure alone.
+    merged: Table[(pointer, string), (Closure, Closure)]
+      ## [IMPL] (DECISIONS G1073 item 11) an arm's value of a field that several
+      ## of its maps have, by the arm's closure and the field's name, with that
+      ## closure kept so its address names it: merged anew for each choice that
+      ## names the arm, they were most of what an arm of several maps held
+      ## (Fable's check of item 11's draft 2, point 2).
+    wasted: int
+      ## [IMPL] (DECISIONS G1073 item 11) the work of steps built past the
+      ## budget and taken out again, over the set: past `PrepareBudget` no
+      ## choice gets that allowance any more (Fable's check of draft 2, point 3)
     budget: Budget
 
   FieldLits = ref object
@@ -212,6 +235,11 @@ func newBudget(maxHeld, maxWork: int): Budget =
 
 func initAnalyzer*(maxHeld = MaxAnalysisHeld, maxWork = MaxSearchWork): Analyzer =
   Analyzer(lits: LitTable(), budget: newBudget(maxHeld, maxWork))
+
+func wasted*(a: Analyzer): int =
+  ## [IMPL] (DECISIONS G1073 item 11) The work of the steps `prepare` built
+  ## past the budget and took out again, over the set.
+  a.wasted
 
 func startDocument*(a: var Analyzer) =
   ## A new budget, for the next document's choices: each document is bounded
@@ -370,8 +398,12 @@ func closureOf(a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode): Closure 
   ## stops, and the budget refuses the choice (`verdict`).
   var k = Collector(c: Closure())
   if n.kind notin {snChoice, snLocalRef, snImportedRef}:
+    a.leaves.withValue(cast[pointer](n), found):
+      return found[]
     a.addLeaf(k, doc, n)
-    return k.finish
+    result = k.finish
+    a.leaves[cast[pointer](n)] = result
+    return
   let root = graphNode(s, doc, n)
   if root.isNone:
     k.c.wild = true
@@ -585,11 +617,18 @@ func analyze*(a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode): Analysis 
             inc g.required
         do:
           byField[id] = FieldGather(required: ord(not f.optional), first: v)
+    arm.fields = newSeqOfCap[FieldProfile](byField.len)
     for id, g in byField.mpairs:
       var value = g.first
       if g.many:
         value = g.k.finish
         a.budget.spend(held = value.size)
+        # The charges stay: the verdict is the same whether it is shared.
+        let key = (cast[pointer](arm.top), result.fieldNames[id])
+        a.merged.withValue(key, found):
+          value = found[][1]
+        do:
+          a.merged[key] = (arm.top, value)
       arm.fields.add(
         FieldProfile(field: id, absent: g.required < arm.top.maps.len, value: value)
       )
@@ -1054,6 +1093,19 @@ type
     outcomes*: seq[Outcome]
     kept*: seq[seq[int]]
     at*: StepFrom ## where the steps below it start looking
+    big*: bool
+      ## [IMPL] (DECISIONS G1073) its tables would list more than `stepAt`'s
+      ## `maxEntries`: only the outcomes that are not a literal or a length are
+      ## listed (absent, other, not applicable), and the value's own outcome is
+      ## found in the arms (`compactOutcome`)
+
+func tableEntries(s: Step): int =
+  ## [IMPL] (DECISIONS G1073) What a step's tables hold, in entries of 8
+  ## bytes: 16 for each outcome, one for each arm an outcome keeps, and
+  ## `KeptOverhead`.
+  result = KeptOverhead + 16 * s.outcomes.len
+  for k in s.kept:
+    result += k.len
 
 func sortedByEncoding(an: Analysis, ids: var seq[int]) =
   ## [SPEC COMMITMENT §3.1] Outcomes in a fixed order, so the plan never
@@ -1087,13 +1139,18 @@ func stepAt*(
     work: var int,
     start = StepFrom(),
     fields = true,
+    maxEntries = high(int),
 ): Opt[Step] =
   ## [SPEC COMMITMENT §3.1] The construction's node for the candidate arms
   ## `cands` (ascending, at least two): none when no test makes progress.
   ## `start` is the parent node's `at`, or the default at the root. `work`
   ## grows by the arm-test pairs looked at. Without `fields`, none also when
   ## only a map-field test would make progress: a call walks those steps
-  ## (`fieldWalk`, `spineWalk`) and never builds one.
+  ## (`fieldWalk`, `spineWalk`) and never builds one. A literal or length step
+  ## whose tables would list more than `maxEntries` (`tableEntries` without
+  ## `KeptOverhead`) is `big`: its
+  ## size is counted from the arms' own lists before anything is built, and
+  ## its literal and length outcomes are not built.
   let n = cands.len
   # 1. The CBOR major type.
   if start.test == ptMajorType:
@@ -1126,6 +1183,46 @@ func stepAt*(
       for id in an.arms[i].top.lits:
         if not seen.containsOrIncl(id):
           ls.add(id)
+    # [IMPL] (DECISIONS G1073) The tables' size, from the arms' own lists: an
+    # open arm counted once for each literal. Past `maxEntries`, only whether
+    # the step makes progress is found: no literal every arm can be.
+    var bound = 16 * (ls.len + 2) + 2 * n
+    for i in cands:
+      let c = an.arms[i].top
+      bound += (if c.wild or c.prims.len > 0: ls.len else: c.lits.len)
+    if bound > maxEntries:
+      ls.sort()
+      var count = newSeq[int](ls.len)
+      var other: seq[int]
+      for i in cands:
+        let c = an.arms[i].top
+        if c.wild:
+          for p in 0 ..< ls.len:
+            inc count[p]
+          other.add(i)
+          continue
+        if c.prims.len == 0:
+          for id in c.lits:
+            inc count[ls.binarySearch(id)]
+        else:
+          for p, id in ls:
+            if an.lits.isAcc(c, id):
+              inc count[p]
+          work += primWork(ls.len, c)
+          if an.lits.othAcc(c, ls):
+            other.add(i)
+      work += n
+      if n in count or other.len == n:
+        break scalar
+      return Opt.some(
+        Step(
+          test: ptScalarLiteral,
+          outcomes: @[Outcome(kind: ocOther), Outcome(kind: ocNotApplicable)],
+          kept: @[other, notScalar],
+          at: StepFrom(test: ptScalarLiteral),
+          big: true,
+        )
+      )
     an.sortedByEncoding(ls)
     var at: Table[int, int]
     for p, id in ls:
@@ -1181,6 +1278,35 @@ func stepAt*(
         if not seen.containsOrIncl(l):
           ls.add(l)
     ls.sort()
+    # [IMPL] (DECISIONS G1073) As the scalar step: the size first.
+    var bound = 16 * (ls.len + 2) + 2 * n
+    for i in cands:
+      let c = an.arms[i].top
+      bound += (if c.lenOth: ls.len else: c.lens.len)
+    if bound > maxEntries:
+      var count = newSeq[int](ls.len)
+      var other: seq[int]
+      for i in cands:
+        let c = an.arms[i].top
+        if c.lenOth:
+          for p in 0 ..< ls.len:
+            inc count[p]
+          other.add(i)
+        else:
+          for l in c.lens:
+            inc count[ls.binarySearch(l)]
+      work += n * (ls.len + 1)
+      if n in count or other.len == n:
+        break lengths
+      return Opt.some(
+        Step(
+          test: ptTupleLength,
+          outcomes: @[Outcome(kind: ocOther), Outcome(kind: ocNotApplicable)],
+          kept: @[other, notArray],
+          at: StepFrom(test: ptTupleLength),
+          big: true,
+        )
+      )
     var kept = newSeq[seq[int]](ls.len)
     var other: seq[int]
     for i in cands:
@@ -1280,17 +1406,28 @@ func stepAt*(
         for id in v.lits:
           if not seen.containsOrIncl(id):
             ls.add(id)
-    # Progress: build the outcomes.
-    an.sortedByEncoding(ls)
+    # Progress: build the outcomes, if their tables are within `maxEntries`,
+    # counted first from the present arms' own lists (an open value once for
+    # each literal) [IMPL] (DECISIONS G1073). A big step lists only the
+    # absent, other and not-applicable arms.
+    var bound = 16 * (ls.len + 3) + 3 * n
+    for i in present:
+      let a = an.arms[i]
+      let v = a.fields[a.fieldIndex(f)].value
+      bound += (if v.wild or v.prims.len > 0: ls.len else: v.lits.len)
+    let big = bound > maxEntries
+    if not big:
+      an.sortedByEncoding(ls)
     var sorted = ls
     sorted.sort()
     var s = Step(
       test: ptFieldLiteral,
       field: an.fieldNames[f],
       at: StepFrom(test: ptFieldLiteral, field: f),
+      big: big,
     )
     var absent, other, notMap: seq[int]
-    var byLit = newSeq[seq[int]](ls.len)
+    var byLit = newSeq[seq[int]](if big: 0 else: ls.len)
     for i in cands:
       let a = an.arms[i]
       let at = a.fieldIndex(f)
@@ -1300,17 +1437,20 @@ func stepAt*(
         notMap.add(i)
       if at >= 0:
         let v = a.fields[at].value
-        for p, id in ls:
-          if an.lits.isAcc(v, id):
-            byLit[p].add(i)
+        if not big:
+          for p, id in ls:
+            if an.lits.isAcc(v, id):
+              byLit[p].add(i)
         if an.lits.valueOth(v, sorted):
           other.add(i)
-    work += (n + prims) * (ls.len + 2)
+    # A big step looks each arm up once; the outcomes cost arms x literals.
+    work += (if big: 2 * n + present.len else: (n + prims) * (ls.len + 2))
     s.outcomes.add(Outcome(kind: ocAbsent))
     s.kept.add(absent)
-    for p, id in ls:
-      s.outcomes.add(Outcome(kind: ocLiteral, literal: an.lits.values[id]))
-      s.kept.add(byLit[p])
+    if not big:
+      for p, id in ls:
+        s.outcomes.add(Outcome(kind: ocLiteral, literal: an.lits.values[id]))
+        s.kept.add(byLit[p])
     s.outcomes.add(Outcome(kind: ocOther))
     s.kept.add(other)
     s.outcomes.add(Outcome(kind: ocNotApplicable))
@@ -1480,15 +1620,29 @@ type
     byLength: Table[uint64, int]
     absent, other, notApplicable: int ## outcomes; -1 when the test has none
     children: seq[DispatchChild]
+    compact: bool
+      ## a big step (`Step.big`): `children` holds the absent, other and
+      ## not-applicable outcomes, and a literal or length outcome's arms are
+      ## found among `cands` for each value (`compactOutcome`)
+    cands: seq[int] ## with `compact`: the step's candidate arms
 
   DispatchChild = object
     arms: seq[int] ## the arms the outcome keeps
     next: Dispatcher ## built ahead for two arms or more; else nil
 
-func compile*(an: Analysis, s: Step): Dispatcher =
+func compile*(an: Analysis, s: Step, cands: seq[int] = @[]): Dispatcher =
+  ## `s` as tables; a big step keeps its candidates, `cands`, instead.
   result = Dispatcher(
-    test: s.test, field: s.field, at: s.at, absent: -1, other: -1, notApplicable: -1
+    test: s.test,
+    field: s.field,
+    at: s.at,
+    absent: -1,
+    other: -1,
+    notApplicable: -1,
+    compact: s.big,
   )
+  if s.big:
+    result.cands = cands
   for k, o in s.outcomes:
     case o.kind
     of ocMajor:
@@ -1541,6 +1695,77 @@ func outcomeOf(d: Dispatcher, v: CborValue): int =
     else:
       d.lookupLiteral(value)
 
+func literalId(an: Analysis, x: CborValue): int =
+  ## The id of the scalar `x` in the literal table, else -1. In the marked
+  ## scope the encoding is zeroed after the lookup [DECISIONS G276].
+  var mine = encodedKey(x)
+  result = an.lits.ids.getOrDefault(mine, -1)
+  wipeIfMarked(mine)
+
+func compactKey(an: Analysis, d: Dispatcher, v: CborValue): (int, int) =
+  ## [IMPL] (DECISIONS G1073 item 11) At a compact step, the outcome of `v`:
+  ## `(k, -1)` for the outcome `d.children[k]` (absent, other or not
+  ## applicable), else `(-1, key)` for the literal id or length `key` some
+  ## candidate lists, as the step's tables would give it. Looks each candidate
+  ## up once, in place.
+  case d.test
+  of ptMajorType:
+    raiseAssert "a major-type step is never compact"
+  of ptScalarLiteral:
+    if not v.isScalar:
+      return (d.notApplicable, -1)
+    let id = an.literalId(v)
+    if id >= 0:
+      for i in d.cands:
+        if an.arms[i].top.hasLit(id):
+          return (-1, id)
+  of ptTupleLength:
+    if v.kind != ckArray:
+      return (d.notApplicable, -1)
+    let n = uint64(v.items.len)
+    for i in d.cands:
+      if an.arms[i].top.lens.binarySearch(n) >= 0:
+        return (-1, v.items.len)
+  of ptFieldLiteral:
+    if v.kind != ckMap:
+      return (d.notApplicable, -1)
+    var value: CborValue = nil
+    for (k, x) in v.entries:
+      if k.kind == ckText and k.text == d.field:
+        value = x
+    if value.isNil:
+      return (d.absent, -1)
+    if value.isScalar:
+      let id = an.literalId(value)
+      if id >= 0:
+        for i in d.cands:
+          let a = an.arms[i]
+          let at = a.fieldIndex(d.at.field)
+          if at >= 0 and a.fields[at].value.hasLit(id):
+            return (-1, id)
+  (d.other, -1)
+
+func compactArms(an: Analysis, d: Dispatcher, key: int): seq[int] =
+  ## The arms a compact step's outcome `key` keeps (`compactKey`): those of
+  ## its candidates that can be that literal or have that length.
+  case d.test
+  of ptMajorType:
+    raiseAssert "a major-type step is never compact"
+  of ptScalarLiteral:
+    for i in d.cands:
+      if an.lits.isAcc(an.arms[i].top, key):
+        result.add(i)
+  of ptTupleLength:
+    for i in d.cands:
+      if an.arms[i].top.lenAcc(uint64(key)):
+        result.add(i)
+  of ptFieldLiteral:
+    for i in d.cands:
+      let a = an.arms[i]
+      let at = a.fieldIndex(d.at.field)
+      if at >= 0 and an.lits.isAcc(a.fields[at].value, key):
+        result.add(i)
+
 type
   Selector* = object
     ## [IMPL] (DECISIONS G1073) How a choice selects an arm: its verdict and
@@ -1587,6 +1812,9 @@ type
       ## by the step and outcome the map-field steps start at, or by the spine,
       ## step and outcome a value left it at
     selectors: Table[(int, pointer), Selector]
+    outcomes: Table[(pointer, int), seq[int]]
+      ## a compact step's outcome, by the step and the literal or length: the
+      ## arms it keeps, found once per call while the limit has room
     kept: int ## the arms (and spines' fields and literals) kept
     maxKept: int
 
@@ -1601,34 +1829,75 @@ func keptArms*(c: WalkCache): int =
   ## fields they list, and `KeptOverhead` each.
   c.kept
 
-func expand(an: Analysis, d: Dispatcher, work: var int, budget: int): bool =
-  ## Builds the steps below `d`, breadth first, while `work` stays within
-  ## `budget`: whether every outcome of two arms or more got its step.
+func expand(
+    an: Analysis,
+    d: Dispatcher,
+    work: var int,
+    budget: int,
+    built: var seq[(Dispatcher, int)],
+): bool =
+  ## Builds the steps below `d` that are not built yet, breadth first, while
+  ## `work` stays within `budget`: whether every outcome of two arms or more
+  ## got its step. Each step is charged the work of finding it and its
+  ## entries (`tableEntries`). [IMPL] (DECISIONS G1073) A step whose entries do not
+  ## fit what is left is not built: its entries are not charged, so a later
+  ## small step still is (Fable's review of item 11's plan, change 2). Each
+  ## step built is recorded in `built`, by its parent and outcome.
   var queue = @[d]
   var head = 0
   result = true
   while head < queue.len:
     let x = queue[head]
     inc head
-    for c in x.children.mitems:
-      if c.arms.len >= 2:
-        if work >= budget:
-          result = false
-          continue
-        let s = an.stepAt(c.arms, work, x.at)
-        if s.isSome:
-          c.next = an.compile(s.get)
-          queue.add(c.next)
-        else:
-          result = false
+    for k in 0 ..< x.children.len:
+      if x.children[k].arms.len < 2:
+        continue
+      if not x.children[k].next.isNil:
+        queue.add(x.children[k].next)
+        continue
+      if work >= budget:
+        result = false
+        continue
+      let s = an.stepAt(
+        x.children[k].arms, work, x.at, maxEntries = budget - work - KeptOverhead
+      )
+      if s.isNone or s.get.big or work + s.get.tableEntries > budget:
+        result = false
+        continue
+      work += s.get.tableEntries
+      x.children[k].next = an.compile(s.get)
+      built.add((x, k))
+      queue.add(x.children[k].next)
+
+func heldSize(an: Analysis): int =
+  ## [IMPL] (DECISIONS G1073) About what a kept analysis holds, in entries: 8
+  ## for each field of each arm (Fable's review of item 11's plan, change 4).
+  for x in an.arms:
+    result += 8 * x.fields.len
 
 func prepare*(
-    a: var Analyzer, s: SchemaSet, doc: int, n: SchemaNode, work: var int, budget: int
+    a: var Analyzer,
+    s: SchemaSet,
+    doc: int,
+    n: SchemaNode,
+    work: var int,
+    budget: int,
+    rootRatio = RootRatio,
 ): Selector =
   ## The selector of the choice `n` of `s.docs[doc]`: its verdict, and its
   ## first steps built while `work` stays within `budget`. The root step is
   ## always built. When every step is built, the analysis is dropped: only
   ## steps past those built ahead read it (Fable's addendum A3.3).
+  ##
+  ## [IMPL] (DECISIONS G1073 item 11) The root's tables are built when they fit
+  ## what is left of `budget`, or `rootRatio` entries an arm and
+  ## `KeptOverhead`; else the root is compact (`Dispatcher.compact`), which
+  ## holds its arms and no table. Steps below it count against `budget`, and
+  ## may go past it by what the analysis would hold, which they replace; if
+  ## the choice still is not complete, those steps are dropped and the
+  ## analysis kept, without the lists only the verdict reads. Once the steps
+  ## dropped so add up to `budget` over the set (`Analyzer.wasted`), no choice
+  ## gets that allowance.
   let an = new Analysis
   an[] = a.analyze(s, doc, n)
   result = Selector(doc: doc, choice: n, verdict: an[].verdict)
@@ -1638,11 +1907,68 @@ func prepare*(
   var all: seq[int]
   for i in 0 ..< an.arms.len:
     all.add(i)
-  let first = an[].stepAt(all, work)
+  # Compact exactly when its entries (`tableEntries`) fit neither what is
+  # left of the budget nor `rootRatio` an arm and `KeptOverhead`: `stepAt`
+  # counts them without `KeptOverhead` (Fable's check of draft 2, point 1).
+  let limit = max(budget - work - KeptOverhead, rootRatio * all.len)
+  let first = an[].stepAt(all, work, maxEntries = limit)
   doAssert first.isSome, "a valid choice has a first step"
-  result.root = an[].compile(first.get)
-  if an[].expand(result.root, work, budget):
-    result.an = nil
+  result.root = an[].compile(first.get, all)
+  if not first.get.big:
+    work += first.get.tableEntries
+    var built: seq[(Dispatcher, int)]
+    if an[].expand(result.root, work, budget, built):
+      result.an = nil
+    elif budget > 0 and a.wasted < budget:
+      let mark = work
+      built.setLen(0)
+      if an[].expand(result.root, work, max(budget, work) + an[].heldSize, built):
+        result.an = nil
+      else:
+        for (x, k) in built:
+          x.children[k].next = nil
+        a.wasted += work - mark
+        work = mark
+  if not result.an.isNil:
+    an.allLits = @[]
+    an.allLens = @[]
+    an.fieldLits = nil
+    an.withField = @[]
+    for x in an.arms:
+      x.required = @[]
+
+type Held* = object
+  ## [IMPL] (DECISIONS G1073 item 11) What selectors hold, counted for tests:
+  ## the choices, their roots (compact or with tables), the steps built ahead,
+  ## their outcomes and kept arms, and the analyses kept, with their arms and
+  ## fields; for a planned set, the work of steps built past its budget and
+  ## taken out again (`Analyzer.wasted`).
+  choices*, compactRoots*, tableRoots*, steps*, outcomes*, kept*: int
+  analyses*, arms*, fields*: int
+  wasted*: int
+
+func add*(h: var Held, sel: Selector) =
+  inc h.choices
+  if not sel.an.isNil:
+    inc h.analyses
+    h.arms += sel.an.arms.len
+    for x in sel.an.arms:
+      h.fields += x.fields.len
+  if sel.root.isNil:
+    return
+  if sel.root.compact:
+    inc h.compactRoots
+  else:
+    inc h.tableRoots
+  var queue = @[sel.root]
+  while queue.len > 0:
+    let d = queue.pop()
+    inc h.steps
+    h.outcomes += d.children.len
+    for c in d.children:
+      h.kept += c.arms.len
+      if not c.next.isNil:
+        queue.add(c.next)
 
 func selectorFor*(c: var WalkCache, s: SchemaSet, doc: int, n: SchemaNode): Selector =
   ## The selector of a choice no planned set prepared, built once per call,
@@ -2048,17 +2374,43 @@ func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
   var d = sel.root
   var built = false
   var stable = true ## `d` is built ahead or kept: its address names it
+  var found: seq[int] ## a compact step's outcome, when the call keeps none
   while true:
-    let k = d.outcomeOf(v)
-    template child(): untyped =
-      d.children[k] # in place: a copy cost a step's arm list per value
-
-    if child.arms.len == 0:
+    # The outcome's arms, in place: a copy cost a step's arm list per value.
+    var k: int
+    var arms: ptr seq[int]
+    var ahead: Dispatcher ## its step built ahead, if any
+    if d.compact:
+      # [IMPL] (DECISIONS G1073 item 11) A compact root's literal or length
+      # outcome: its arms are found among the candidates, once per call while
+      # the call's limit has room. `k` below -1 names it among the step's
+      # outcomes, for the steps and spines past it.
+      let (c, key) = sel.an[].compactKey(d, v)
+      if c >= 0:
+        k = c
+      else:
+        k = -2 - key
+        let at = (cast[pointer](d), k)
+        if at notin cache.outcomes:
+          found = sel.an[].compactArms(d, key)
+          if cache.kept + 16 + found.len <= cache.maxKept:
+            cache.kept += 16 + found.len
+            cache.outcomes[at] = move(found)
+        cache.outcomes.withValue(at, kept):
+          arms = kept
+        do:
+          arms = addr found
+    else:
+      k = d.outcomeOf(v)
+    if arms.isNil:
+      arms = addr d.children[k].arms
+      ahead = d.children[k].next
+    if arms[].len == 0:
       return Opt.none(int)
-    if child.arms.len == 1:
-      return Opt.some(child.arms[0])
-    if not child.next.isNil:
-      d = child.next
+    if arms[].len == 1:
+      return Opt.some(arms[][0])
+    if not ahead.isNil:
+      d = ahead
       stable = true
       continue
     # Past the steps built ahead: map-field steps over the call's spines;
@@ -2071,10 +2423,10 @@ func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
     if next.isNil:
       if d.at.test == ptFieldLiteral and stable:
         return sel.an[].spineWalk(
-          cache, (cast[pointer](d), k, low(int)), child.arms, d.at.field, v
+          cache, (cast[pointer](d), k, low(int)), arms[], d.at.field, v
         )
       if built or cache.kept >= cache.maxKept:
-        return sel.an[].walk(child.arms, d.at, v)
+        return sel.an[].walk(arms[], d.at, v)
       var work = 0
       # [IMPL] (DECISIONS G1073) A map-field step is never built per call:
       # one that did not fit the cache was built again for every element of a
@@ -2082,14 +2434,13 @@ func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
       # arms (Fable's item 11 review, "a related cost"). The walk from the step's
       # field, or the first after another test, gives the same arm, over the
       # call's spines when `d` has an address that names it.
-      let step = sel.an[].stepAt(child.arms, work, d.at, fields = false)
+      let step = sel.an[].stepAt(arms[], work, d.at, fields = false)
       if step.isNone:
         let first = (if d.at.test == ptFieldLiteral: d.at.field else: 0)
         if stable:
-          return sel.an[].spineWalk(
-            cache, (cast[pointer](d), k, low(int)), child.arms, first, v
-          )
-        return sel.an[].fieldWalk(child.arms, first, v)
+          return
+            sel.an[].spineWalk(cache, (cast[pointer](d), k, low(int)), arms[], first, v)
+        return sel.an[].fieldWalk(arms[], first, v)
       next = sel.an[].compile(step.get)
       var size = KeptOverhead
       for kept in step.get.kept:

@@ -66,6 +66,19 @@ type Scan* = object
   lines*: seq[string] ## per distinct file: accepted, or the error
   when not defined(choiceScanOld):
     check*: ChoiceCheck ## the choices of the built ones (and of common)
+    held*: Held ## what their prepared sets hold, summed
+
+func add(t: var Held, h: Held) =
+  t.choices += h.choices
+  t.compactRoots += h.compactRoots
+  t.tableRoots += h.tableRoots
+  t.steps += h.steps
+  t.outcomes += h.outcomes
+  t.kept += h.kept
+  t.analyses += h.analyses
+  t.arms += h.arms
+  t.fields += h.fields
+  t.wasted += h.wasted
 
 proc scan*(dirs: openArray[string]): Scan =
   ## Every `.cddl` file below `dirs` built, and the choices of those that build
@@ -201,9 +214,12 @@ proc scan*(dirs: openArray[string]): Scan =
 
     let common = pinnedContext().commonModel
     add(r.checkChoices(schemaSetFor(common, pinnedContext()), 0), "common")
+    result.held.add(planned(schemaSetFor(common, pinnedContext())).held)
     for d in docs:
       if d.built:
         add(r.checkChoices(schemaSetFor(d.model, d.ctx), 0), d.path)
+        # [IMPL] (DECISIONS G1073 item 11) What each file's prepared set holds.
+        result.held.add(planned(schemaSetFor(d.model, d.ctx)).held)
     result.check = total
 
 when isMainModule:
@@ -229,6 +245,7 @@ when isMainModule:
     echo "choices ",
       r.check.choices, " (valid ", r.check.valid, "), values ", r.check.values,
       ", differences ", r.check.failures.len
+    echo "prepared: ", r.held
     for f in r.check.failures:
       echo "  ", f
     if r.check.failures.len > 0:

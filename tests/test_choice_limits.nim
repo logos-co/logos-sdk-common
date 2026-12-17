@@ -4,12 +4,13 @@
 ## told apart by a field one lacks and the other requires) took 43 s to accept
 ## at 18 arms with the plan tree, and twice as long per further arm.
 
-import std/[algorithm, random, strutils, times]
+import std/[algorithm, os, osproc, random, sequtils, strutils, times]
 import unittest2
 import logos_sdk_common/[cbor, commitment]
 import logos_sdk_common/commitment/selection
 import logos_sdk_common/codegen/describe
 import logos_sdk_common/iface/[accept, payload]
+import logos_sdk_common/testing/hosttools
 
 const
   MaxDocumentBytes = 1 shl 20 ## INTERFACE §5.3
@@ -366,6 +367,164 @@ proc plannedNow(s: SchemaSet): PlannedSet =
         discard result.identityAt(d, x.body) # computes the whole document's
         break
   echo "  identities computed in ", seconds(t0).formatFloat(ffDecimal, 3), " s"
+
+# Item 11's shapes ------------------------------------------------------------------
+
+const Head = "_module = \"demo_module\"\n\ndemo.go_response = {}\n"
+
+func enumeration(name, prefix: string, n: int): string =
+  result = "demo." & name & " = "
+  for i in 0 ..< n:
+    result.add((if i > 0: " / " else: "") & "\"" & prefix & base36(i) & "\"")
+  result.add("\n")
+
+func request(fields: openArray[string]): string =
+  "demo.go_request = {" & fields.join(", ") & "}\n"
+
+func item11Shape(kind: string, a: openArray[int]): string =
+  ## [IMPL-DECISION G1073 item 11] Fable's shapes for the prepared set's memory
+  ## (`tier5-plans/fable-checks/item11-shapes-2.py`, the same text).
+  case kind
+  of "b6", "scalar": # L literals in each of two enumerations, C choices over them
+    let (L, C) = (a[0], a[1])
+    result = Head & enumeration("e", "e", L) & enumeration("g", "g", L)
+    var fs: seq[string]
+    if kind == "b6":
+      result.add("demo.x = {a: demo.e, b: bool}\ndemo.y = {a: demo.g, c: bool}\n")
+      for i in 0 ..< C:
+        fs.add("c" & base36(i) & ": demo.x / demo.y")
+    else:
+      for i in 0 ..< C:
+        fs.add("c" & base36(i) & ": demo.e / demo.g")
+    result.add(request(fs))
+  of "wide", "widechild": # L literals in all, Y arms that take any text, C choices
+    let (L, Y, C) = (a[0], a[1], a[2])
+    result =
+      Head & enumeration("e", "e", L div 2) & enumeration("g", "g", L - L div 2) &
+      "demo.x = {f: demo.e}\ndemo.z = {f: demo.g}\n"
+    var arms = (if kind == "widechild": @["uint8"] else: @[]) & @["demo.x", "demo.z"]
+    for i in 0 ..< Y:
+      result.add("demo.a" & base36(i) & " = {f: tstr, g: \"" & base36(i) & "\"}\n")
+      arms.add("demo.a" & base36(i))
+    var fs: seq[string]
+    for i in 0 ..< C:
+      fs.add("c" & base36(i) & ": " & arms.join(" / "))
+    result.add(request(fs))
+  of "tuple": # lengths 1 .. N, odd ones in one arm, even ones in the other; C choices
+    let (N, C) = (a[0], a[1])
+    func t(n: int): string =
+      "[" & repeat("bool, ", n - 1) & "bool]"
+    var odd, even: seq[string]
+    for n in 1 .. N:
+      if n mod 2 == 1:
+        odd.add(t(n))
+      else:
+        even.add(t(n))
+    result =
+      Head & "demo.t = " & odd.join(" / ") & "\ndemo.u = " & even.join(" / ") & "\n"
+    var fs: seq[string]
+    for i in 0 ..< C:
+      fs.add("c" & base36(i) & ": demo.t / demo.u")
+    result.add(request(fs))
+  of "scan": # C choices of the same P arms, by reference: a field for every pair
+    let (P, C) = (a[0], a[1])
+    result = Head
+    for i in 0 ..< P:
+      var fs: seq[string]
+      for x in 0 ..< P:
+        for y in x + 1 ..< P:
+          if x != i:
+            fs.add((if y == i: "" else: "? ") & "p" & base36(x * P + y) & ": bool")
+      result.add("demo.s" & base36(i) & " = {" & fs.join(", ") & "}\n")
+    var arms: seq[string]
+    for j in 0 ..< P:
+      arms.add("demo.s" & base36(j))
+    var fs: seq[string]
+    for i in 0 ..< C:
+      fs.add("c" & base36(i) & ": " & arms.join(" / "))
+    result.add(request(fs))
+  of "scan2": # `scan`, each arm a choice of M maps of the same fields
+    let (P, C, M) = (a[0], a[1], a[2])
+    result = Head
+    for i in 0 ..< P:
+      var fs: seq[string]
+      for x in 0 ..< P:
+        for y in x + 1 ..< P:
+          if x != i:
+            fs.add((if y == i: "" else: "? ") & "p" & base36(x * P + y) & ": bool")
+      var maps: seq[string]
+      for m in 0 ..< M:
+        result.add(
+          "demo.s" & base36(i) & "m" & $m & " = {" & fs.join(", ") & ", k" & $m &
+            ": bool}\n"
+        )
+        maps.add("demo.s" & base36(i) & "m" & $m)
+      result.add("demo.s" & base36(i) & " = " & maps.join(" / ") & "\n")
+    var arms: seq[string]
+    for j in 0 ..< P:
+      arms.add("demo.s" & base36(j))
+    var fs: seq[string]
+    for i in 0 ..< C:
+      fs.add("c" & base36(i) & ": " & arms.join(" / "))
+    result.add(request(fs))
+  of "prof2":
+    # B choices of 14 one-field arms, then C three-arm choices, one arm of F fields
+    let (F, C, B) = (a[0], a[1], a[2])
+    var zs: seq[string]
+    for i in 0 ..< F:
+      zs.add("z" & base36(i) & ": bool")
+    result =
+      Head & "demo.p = {a: bool}\ndemo.q = {b: bool}\ndemo.r = {" & zs.join(", ") & "}\n"
+    var many: seq[string]
+    for i in 0 ..< 14:
+      result.add("demo.s" & base36(i) & " = {s" & base36(i) & ": bool}\n")
+      many.add("demo.s" & base36(i))
+    var fs: seq[string]
+    for i in 0 ..< B:
+      fs.add("a" & base36(i) & ": " & many.join(" / "))
+    for i in 0 ..< C:
+      fs.add("c" & base36(i) & ": demo.p / demo.q / demo.r")
+    result.add(request(fs))
+  else:
+    raiseAssert "no shape " & kind
+
+proc shapeHeld(source: string): (int, Held, PlannedSet) =
+  ## What preparing `source`'s set adds to the occupied memory (0 where the
+  ## allocator is malloc), what its selectors hold, and the set.
+  let c = acceptDocument(source, pinnedContext())
+  doAssert c.isOk, c.error
+  let s = schemaSetFor(c.get.model, pinnedContext())
+  GC_fullCollect()
+  let before = getOccupiedMem()
+  let p = planned(s)
+  GC_fullCollect()
+  (getOccupiedMem() - before, p.held, p)
+
+const peaks = declared(getMaxMem) and not deviceTarget
+  ## The peak is measured in a process of its own: not on a phone, where an
+  ## app starts no other process, nor where the allocator is malloc (the
+  ## sanitizers), where Nim keeps no peak.
+
+when peaks:
+  # A run with `--item11-shape:<kind>:<numbers>` prepares that shape alone and
+  # prints its peak: the tests below measure the peak in a process of its own.
+  if paramCount() >= 1 and paramStr(1).startsWith("--item11-shape:"):
+    let parts = paramStr(1)["--item11-shape:".len .. ^1].split(":")
+    let (held, _, _) =
+      shapeHeld(item11Shape(parts[0], parts[1].split(",").mapIt(parseInt(it))))
+    echo "held ", held, " peak ", getMaxMem()
+    quit 0
+
+  proc peakOf(kind, numbers: string): int =
+    ## The peak memory of preparing a shape, in a process of its own.
+    let (output, code) = execCmdEx(
+      quoteShell(getAppFilename()) & " --item11-shape:" & kind & ":" & numbers
+    )
+    doAssert code == 0, output
+    for line in output.splitLines:
+      if line.startsWith("held "):
+        return parseInt(line.split(" ")[3])
+    raiseAssert output
 
 let unit = block:
   ## [IMPL] The unit of every time bound below: the least of three processor
@@ -1082,3 +1241,176 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     let grown = getTotalMem() - before
     echo "  memory grew by ", grown div 1024, " KiB"
     check grown < 512 * 1024 * 1024
+
+  test "[IMPL-DECISION G1073 item 11] a prepared set past its budget keeps a large root compact: B6's shape and scalar roots":
+    # Each root had an outcome for each of 32,000 literals: B6's 300 choices
+    # (field roots) held 1,140 MiB per copy, and 200 scalar roots 760 MiB
+    # (Fable's second addendum B6; 4,150 and 515 of them, 15,795 and 1,964
+    # MiB, now 33.6 and 33.1). Past `PrepareBudget`, a root over `RootRatio`
+    # entries an arm keeps its arms and no table. Now about 30 and 34 MiB
+    # under orc, 40 and 45 under refc: the tables inside the budget.
+    let b6 = item11Shape("b6", [16_000, 300])
+    let (grown, h, p) = shapeHeld(b6)
+    echo "  B6, 300 choices (", b6.len, " bytes): ", grown div 1024, " KiB, ", h
+    check grown < 64 * 1024 * 1024
+    check h.compactRoots > 250
+    check h.analyses <= h.compactRoots
+    # Through a compact root: a literal of `demo.e` with `b`, of `demo.g`
+    # with `c`, not the other way round, and no literal of neither.
+    let body = p.schemaSet.docs[0].find("demo.go_request").get.body
+    proc value(at: int, x: CborValue): CborValue =
+      var es: seq[CborEntry]
+      for i in 0 ..< 300:
+        es.add(
+          (
+            cbor("c" & base36(i)),
+            (
+              if i == at: x
+              else: cborMap(@[(cbor("a"), cbor("e0")), (cbor("b"), cbor(true))])
+            ),
+          )
+        )
+      cborMap(es)
+
+    let last = base36(15_999)
+    let e = cborMap(@[(cbor("a"), cbor("e" & last)), (cbor("b"), cbor(true))])
+    let g = cborMap(@[(cbor("a"), cbor("g" & last)), (cbor("c"), cbor(false))])
+    let wrong = cborMap(@[(cbor("a"), cbor("g" & last)), (cbor("b"), cbor(true))])
+    let neither = cborMap(@[(cbor("a"), cbor("x")), (cbor("b"), cbor(true))])
+    for at in [0, 299]:
+      check p.validates(0, body, value(at, e))
+      check p.validates(0, body, value(at, g))
+      check not p.validates(0, body, value(at, wrong))
+      check not p.validates(0, body, value(at, neither))
+    check p.normalize(0, "demo.go_request", value(299, g)).isOk
+    let scalar = item11Shape("scalar", [16_000, 200])
+    let (grown2, h2, _) = shapeHeld(scalar)
+    echo "  scalar roots, 200 choices (",
+      scalar.len, " bytes): ", grown2 div 1024, " KiB, ", h2
+    check grown2 < 64 * 1024 * 1024
+    check h2.compactRoots > 150
+
+  test "[IMPL-DECISION G1073 item 11] arms that take any text, with or without a major-type root: no root or step past the budget holds arms x literals":
+    # Fable's review of item 11's plan, shapes 1 and 2: 18,400 literals and
+    # 4,600 arms `{f: tstr, g: "<n>"}`, so each literal keeps 4,601 arms.
+    # Seven such choices (685 KB) held 4,568 MiB per copy, 9.3 GiB at the
+    # peak; one under a major-type root, 660 MiB, 2.9 GiB at the peak. Now
+    # 17 and 11 MiB.
+    for (kind, numbers) in [
+      ("wide", @[18_400, 4_600, 7]), ("widechild", @[18_400, 4_600, 1])
+    ]:
+      let source = item11Shape(kind, numbers)
+      check source.len <= MaxDocumentBytes
+      let (grown, h, p) = shapeHeld(source)
+      echo "  ", kind, " (", source.len, " bytes): ", grown div 1024, " KiB, ", h
+      check grown < 48 * 1024 * 1024
+      check h.kept < 1_000_000
+      let body = p.schemaSet.docs[0].find("demo.go_request").get.body
+      let choices = numbers[2]
+      proc value(x: CborValue): CborValue =
+        var es: seq[CborEntry]
+        for i in 0 ..< choices:
+          es.add((cbor("c" & base36(i)), x))
+        cborMap(es)
+
+      check p.validates(0, body, value(cborMap(@[(cbor("f"), cbor("e0"))])))
+      check p.validates(
+        0, body, value(cborMap(@[(cbor("f"), cbor("g" & base36(9_199)))]))
+      )
+      check p.validates(
+        0,
+        body,
+        value(cborMap(@[(cbor("f"), cbor("any")), (cbor("g"), cbor(base36(4_599)))])),
+      )
+      check not p.validates(0, body, value(cborMap(@[(cbor("f"), cbor(5'u64))])))
+      check not p.validates(
+        0, body, value(cborMap(@[(cbor("f"), cbor("any")), (cbor("g"), cbor("zzz"))]))
+      )
+      check p.validates(0, body, value(cbor(7'u64))) == (kind == "widechild")
+      when peaks:
+        let peak = peakOf(kind, numbers.mapIt($it).join(","))
+        echo "  its peak, in a process of its own: ", peak div (1024 * 1024), " MiB"
+        check peak < 256 * 1024 * 1024
+
+  test "[IMPL-DECISION G1073 item 11] 14,400 choices of 209 tuple lengths: a large length root is compact too":
+    # Fable's review of item 11's plan, shape 3: 392 MiB per copy, now 38 MiB,
+    # most of it the tables inside the budget.
+    let source = item11Shape("tuple", [209, 14_400])
+    check source.len <= MaxDocumentBytes
+    let (grown, h, p) = shapeHeld(source)
+    echo "  tuples (", source.len, " bytes): ", grown div 1024, " KiB, ", h
+    check grown < 64 * 1024 * 1024
+    check h.compactRoots > 10_000
+    # Each value against the first and the last choice alone: the whole
+    # request, 14,400 fields, takes some 4 s to validate, before as now.
+    let body = p.schemaSet.docs[0].find("demo.go_request").get.body
+    for at in [0, 14_399]:
+      var node: SchemaNode
+      for f in body.fields:
+        if f.name == "c" & base36(at):
+          node = f.node
+      require not node.isNil
+      for (n, ok) in [(1, true), (208, true), (209, true), (210, false), (0, false)]:
+        check p.validates(0, node, cborArray(newSeqWith(n, cbor(true)))) == ok
+      check not p.validates(0, node, cbor(true))
+
+  test "[IMPL-DECISION G1073 item 11] kept analyses: each holds only what selection reads, and none is kept where its steps are smaller":
+    # Fable's review of item 11's plan, shape 4 and change 4: 1,000 choices of
+    # 24 arms by reference held 1,238 MiB per copy, now 213 MiB; 5,000 small
+    # choices after 40 costly ones hold 5 MiB as before (draft 1 of the plan,
+    # charging steps, kept their analyses: 418 MiB for 14,000).
+    let source = item11Shape("prof2", [200, 5_000, 40])
+    check source.len <= MaxDocumentBytes
+    let (grown, h, _) = shapeHeld(source)
+    echo "  small choices (", source.len, " bytes): ", grown div 1024, " KiB, ", h
+    check grown < 12 * 1024 * 1024
+    check h.analyses < 100
+    # No small root is compact, past the budget either: as draft 2 of the plan
+    # had it, 283 of the 504 choices in our own contracts were, each with its
+    # analysis kept (Fable's check of draft 2, point 1).
+    check h.compactRoots == 0
+    # Kept analyses without the lists only the verdict reads: 29 MiB (30 under
+    # refc), and 40 with them.
+    let scan = item11Shape("scan", [24, 120])
+    let (grown2, h2, _) = shapeHeld(scan)
+    echo "  24 arms by reference, 120 choices (",
+      scan.len, " bytes): ", grown2 div 1024, " KiB, ", h2
+    check grown2 < 35 * 1024 * 1024
+    check h2.analyses > 100
+    check h2.compactRoots == 0
+    # Each arm a choice of two maps (Fable's shape 4b): a field's value over
+    # both is merged once per arm, not once per choice that names it: 21 MiB
+    # (22 under refc), 82 merged per choice and 28 with the verdict's lists
+    # (Fable's check of draft 2, point 2; 512 choices held 649 MiB before, 111
+    # now).
+    let scan2 = item11Shape("scan2", [24, 80, 2])
+    let (grown3, h3, _) = shapeHeld(scan2)
+    echo "  24 arms of two maps, 80 choices (",
+      scan2.len, " bytes): ", grown3 div 1024, " KiB, ", h3
+    check grown3 < 26 * 1024 * 1024
+    check h3.analyses > 60
+
+  test "[IMPL-DECISION G1073 item 11] choices past the budget: the steps built past it and taken out again stop at `PrepareBudget`":
+    # Each choice past the budget built steps up to what its analysis would
+    # hold, found them not enough and took them out again: 434 choices of 32
+    # arms took 21 s to prepare in Fable's sketch of draft 2, 6.3 s with the
+    # allowance stopped (Fable's check of draft 2, point 3). Here 120 choices:
+    # 4.3 million of such work, 15.1 million without the stop, which took some
+    # 1.5 times as long. The time: 22 to 51 units.
+    let source = item11Shape("scan", [32, 120])
+    check source.len <= MaxDocumentBytes
+    let c = acceptDocument(source, pinnedContext())
+    require c.isOk
+    let s = schemaSetFor(c.get.model, pinnedContext())
+    let t0 = cpuTime()
+    let p = planned(s)
+    let took = seconds(t0)
+    let h = p.held
+    echo "  prepared in ",
+      took.formatFloat(ffDecimal, 3),
+      " s (",
+      (took / unit).formatFloat(ffDecimal, 1),
+      " units), ",
+      h
+    check h.wasted < 2 * PrepareBudget
+    check took < 160.0 * unit

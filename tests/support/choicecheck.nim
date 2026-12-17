@@ -35,10 +35,11 @@ proc agree*(
 ): (bool, string) =
   ## The verdict, the tree and the arm each value selects, by both ways: the
   ## reference construction and G1073's check, plan tree and selector (one
-  ## prepared ahead in full, one built per value). Each selector selects with
-  ## the call's cache (steps built for earlier values followed), with a new
-  ## one (one step built, then the walk) and with one that keeps no step (the
-  ## walk from the steps built ahead).
+  ## prepared ahead in full, one built per value, and one whose root is
+  ## compact wherever it can be: budget 0 and no table past it, G1073 item
+  ## 11). Each selector selects with the call's cache (steps built for earlier
+  ## values followed), with a new one (one step built, then the walk) and with
+  ## one that keeps no step (the walk from the steps built ahead).
   let old = s.referencePlan(doc, n)
   var a = initAnalyzer()
   let an = a.analyze(s, doc, n)
@@ -52,10 +53,10 @@ proc agree*(
     return (false, "tree " & tree.error)
   if planText(tree.get) != planText(old.get):
     return (false, "tree\n" & planText(tree.get) & "\n" & planText(old.get))
-  for budget in [0, PrepareBudget]:
+  for (budget, ratio) in [(0, RootRatio), (PrepareBudget, RootRatio), (0, 0)]:
     var work = 0
     var b = initAnalyzer()
-    let sel = b.prepare(s, doc, n, work, budget)
+    let sel = b.prepare(s, doc, n, work, budget, ratio)
     var cache = initWalkCache()
     var keepsNone = initWalkCache(maxKept = 0)
     for x in values:
@@ -67,8 +68,8 @@ proc agree*(
       if want != got or want != walked or want != unkept:
         return (
           false,
-          "value " & toDiag(x) & ": " & $got & ", walked " & $walked & ", unkept " &
-            $unkept & ", reference " & $want,
+          "budget " & $budget & ", ratio " & $ratio & ", value " & toDiag(x) & ": " &
+            $got & ", walked " & $walked & ", unkept " & $unkept & ", reference " & $want,
         )
     if keepsNone.keptArms != 0:
       return (false, "a cache of no arms kept " & $keepsNone.keptArms)

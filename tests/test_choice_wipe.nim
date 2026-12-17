@@ -11,6 +11,7 @@ import unittest2
 import results
 import logos_sdk_common/base/[hex, wipe, wipeaudit]
 import logos_sdk_common/[cbor, commitment]
+import logos_sdk_common/commitment/selection
 
 let canary = urandom(32)
 let scans = wipeAuditScans()
@@ -74,3 +75,41 @@ suite "commitment: selection in the marked scope (DECISIONS G276, G1073)":
       wipe(v)
       wipe(text)
       wipe(pattern)
+
+  test "[IFC-0575] [IMPL-DECISION G1073 item 11] a compact root's lookup of a marked value leaves no copy of it":
+    if not scans:
+      skip()
+    else:
+      # A choice no planned set prepared gets its root built for the call,
+      # within `RootRatio` entries an arm: past that it is compact, and each
+      # value's literal is looked up among the arms' own (`compactKey`).
+      var lits = "demo.e = \"x0\""
+      for i in 1 ..< 10:
+        lits.add(" / \"x" & $i & "\"")
+      for (source, name, marked) in [
+        (lits & "\ndemo.t = {a: demo.e} / {a: bstr .size 32, b: uint8}", "demo.t", 0),
+        (lits & "\ndemo.u = demo.e / tstr .size 64\ndemo.t = {v: demo.u}", "demo.u", 1),
+      ]:
+        let (s, n) = body(source, name)
+        var a = initAnalyzer()
+        var work = 0
+        var h: Held
+        h.add(a.prepare(s, 0, n, work, 0))
+        check h.compactRoots == 1
+        var text = toHex(canary)
+        var v =
+          if marked == 0:
+            cborMap((cbor("a"), cbor(canary)), (cbor("b"), cbor(1'u64)))
+          else:
+            cbor(text)
+        var pattern = newSeq[byte](text.len)
+        for i, c in text:
+          pattern[i] = byte(c)
+        armWipeAudit(@[canary, pattern])
+        markedScope(true):
+          check s.validates(0, n, v)
+        check hits() == 0
+        disarmWipeAudit()
+        wipe(v)
+        wipe(text)
+        wipe(pattern)
