@@ -53,8 +53,16 @@ when defined(posix):
     MethodsMarker = "LCN_CONFORM_REFUSAL_METHODS="
       ## `route_refusal`: `called/declared`, the methods checks 2 and 3
       ## called (those with a valid vector) of those declared
-    FirstAskMs = 2_000
-      ## how long `route_refusal` waits for the module's first route request
+    SanitizerSlow = when defined(asan) or defined(tsan) or defined(msan): 4 else: 1
+      ## how many times longer a sanitizer build waits for what will happen
+      ## [IMPL]; a bound a check is about is never scaled
+    FirstAskMs* = 2_000 * SanitizerSlow
+      ## how long `route_refusal` waits for the module's first route request.
+      ## A Nim kit module's first request from a new thread loads two Runtime
+      ## Control schemas on that thread, its kit's and this row's binding's:
+      ## about 50 ms in a debug build, 0.5 s in a sanitizer build on a fast
+      ## host and past 2 s on CI runners. A sanitizer build waits
+      ## `SanitizerSlow` times as long [IMPL].
     RefusalDestroyMs* = 2_000 ## `route_refusal` check 4: `_MODULE_destroy`'s bound
     LateAskMs* = 2_000
       ## `route_refusal` check 5: how long it watches for a request after
