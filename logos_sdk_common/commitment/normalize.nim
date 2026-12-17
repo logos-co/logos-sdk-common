@@ -126,12 +126,6 @@ func id(n: var Normalizer, site: Site): Digest =
     n.ids[k] = n.set[].identityOf(site)
   n.ids.getOrDefault(k)
 
-func fieldEntry(v: CborValue, name: string): CborValue =
-  for (k, x) in v.entries:
-    if k.kind == ckText and k.text == name:
-      return x
-  nil
-
 type Wrapper = object
   ## An imported reference or a choice the value passes through: its node wraps
   ## the inner value's node once that is built.
@@ -150,7 +144,8 @@ type Frame = object ## A map, list or tuple whose members are being normalized.
   memberId: Digest ## map and tuple: the identity of the member being built
   members: seq[ValueNode] ## map: field nodes; list: element values
   positions: seq[(Digest, ValueNode)] ## tuple
-  seen: int ## map: the fields present in `v`
+  at: seq[FieldAt] ## map: the fields `v` has, in schema order
+  seen: int ## map: how many of `at` were taken
 
 func rewrap(node: ValueNode, wrappers: seq[Wrapper]): ValueNode =
   ## `node` inside its reference and choice nodes, innermost first.
@@ -226,6 +221,8 @@ func enter(
     if s.kind == snTuple and (v.kind != ckArray or v.items.len != s.items.len):
       return err("a tuple of " & $s.items.len & " elements is expected")
     stack.add(Frame(site: site, id: id, v: v, depth: depth, wrappers: wrappers))
+    if s.kind == snMap:
+      stack[stack.high].at = s.fieldsAt(v)
     ok(ValueNode(nil))
 
 func finish(n: var Normalizer, f: Frame): ValueNode =
@@ -282,8 +279,10 @@ func value(
         let f = s.fields[stack[t].next]
         inc stack[t].next
         let fs = site.child(PathSegment(kind: psField, field: f.name), f.node)
-        let x = cv.fieldEntry(f.name)
-        if x.isNil:
+        # [IMPL] (DECISIONS G1073 item 13) The value's entries by field, found
+        # once when the map was entered (`fieldsAt`).
+        let seen = stack[t].seen
+        if seen >= stack[t].at.len or stack[t].at[seen].field != stack[t].next - 1:
           if not f.optional:
             return err("required field " & f.name & " is missing")
           stack[t].members.add(absentField(n.id(fs), f.name))
@@ -291,7 +290,7 @@ func value(
           inc stack[t].seen
           stack[t].memberId = n.id(fs)
           started = true
-          produced = ?n.enter(stack, fs, x, below)
+          produced = ?n.enter(stack, fs, cv.entries[stack[t].at[seen].entry][1], below)
       if not started and stack[t].seen != cv.entries.len:
         return err("the map has fields its schema does not define")
     of snList:

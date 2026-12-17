@@ -1350,8 +1350,7 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     echo "  tuples (", source.len, " bytes): ", grown div 1024, " KiB, ", h
     check grown < 64 * 1024 * 1024
     check h.compactRoots > 10_000
-    # Each value against the first and the last choice alone: the whole
-    # request, 14,400 fields, takes some 4 s to validate, before as now.
+    # Each value against the first and the last choice alone.
     let body = p.schemaSet.docs[0].find("demo.go_request").get.body
     for at in [0, 14_399]:
       var node: SchemaNode
@@ -1479,3 +1478,47 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       check p.validates(
         0, body, cborMap(@[(cbor("v"), cborArray()), (cbor("w"), cborArray(@[e, e]))])
       ) == ok
+
+  test "[IMPL-DECISION G1073 item 13] a map of 14,400 fields: each key of a value is looked up once":
+    # Validation looked each field up among the value's entries, and each
+    # entry among the schema's fields: 14,400 fields took 3.5 s to validate and
+    # 60,000 68 s, as many units as a field's square (Fable's answer on the
+    # tuple shape). Each key is now looked up by halves, once. Here 283 units
+    # before; now at most 0.82.
+    var fs: seq[string]
+    for i in 0 ..< 14_400:
+      fs.add("c" & base36(i) & ": bool")
+    let source = Head & request(fs)
+    check source.len <= MaxDocumentBytes
+    let c = acceptDocument(source, pinnedContext())
+    require c.isOk
+    let p = planned(schemaSetFor(c.get.model, pinnedContext()))
+    let body = p.schemaSet.docs[0].find("demo.go_request").get.body
+    proc value(extra: openArray[CborEntry] = [], skip = -1): CborValue =
+      var es: seq[CborEntry]
+      for i in 0 ..< 14_400:
+        if i != skip:
+          es.add((cbor("c" & base36(i)), cbor(i mod 2 == 0)))
+      es.add(@extra)
+      cborMap(es)
+
+    let x = value()
+    let bytes = encodeCbor(x)
+    check p.normalize(0, "demo.go_request", cborMap()).isErr # identities filled
+    let t0 = cpuTime()
+    check p.validates(0, body, x)
+    check p.normalizeBytes(0, "demo.go_request", bytes).isOk
+    # A key the map does not have, after all of its own; a required field
+    # missing, the last one.
+    check not p.validates(0, body, value([(cbor("zz"), cbor(true))]))
+    check not p.validates(0, body, value(skip = 14_399))
+    check p.normalize(0, "demo.go_request", value(skip = 14_399)).isErr
+    let took = seconds(t0)
+    echo "  ",
+      bytes.len,
+      " bytes, validated and normalized in ",
+      took.formatFloat(ffDecimal, 3),
+      " s (",
+      (took / unit).formatFloat(ffDecimal, 2),
+      " units)"
+    check took < 4.0 * unit

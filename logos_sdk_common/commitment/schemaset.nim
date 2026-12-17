@@ -4,7 +4,7 @@
 
 {.push raises: [].}
 
-import std/tables
+import std/[algorithm, tables]
 import ../cbor
 import ../hash/hashinput
 import ../base/hex
@@ -175,3 +175,45 @@ func capacity*(n: SchemaNode): uint64 =
     if hi >= 1:
       c += (if n.scalar == skTstr: Utf8OneByte else: 256)
     c
+
+func fieldIndex*(n: SchemaNode, name: string): int =
+  ## [IMPL] (DECISIONS G1073 item 13) The index of the field `name` of the map
+  ## `n`, else -1. A map's fields are in ascending name order
+  ## (`checkConstructed`, COMMITMENT §9.1), so it is looked up by halves.
+  var (lo, hi) = (0, n.fields.len)
+  while lo < hi:
+    let mid = (lo + hi) div 2
+    if n.fields[mid].name < name:
+      lo = mid + 1
+    else:
+      hi = mid
+  if lo < n.fields.len and n.fields[lo].name == name: lo else: -1
+
+type FieldAt* = tuple[field, entry: int]
+  ## An entry of a map value, by the field of its schema that it holds.
+
+func fieldsAt*(n: SchemaNode, v: CborValue): seq[FieldAt] =
+  ## [IMPL] (DECISIONS G1073 item 13) The entries of the map `v` whose key names
+  ## a field of the map `n`, in field order; of two with one key, the first, as
+  ## a walk over the entries finds it. Each key is looked up once
+  ## (`fieldIndex`): looked up for each field, a map of 14,400 fields took
+  ## 3.5 s to validate, and of 60,000 68 s (Fable's answer on the tuple shape).
+  result = newSeqOfCap[FieldAt](v.entries.len)
+  var sorted = true
+  for i in 0 ..< v.entries.len:
+    let k = v.entries[i][0]
+    if k.kind != ckText:
+      continue
+    let f = n.fieldIndex(k.text)
+    if f >= 0:
+      if result.len > 0 and result[^1].field >= f:
+        sorted = false
+      result.add((f, i))
+  if not sorted:
+    result.sort()
+    var w = 0
+    for i in 0 ..< result.len:
+      if w == 0 or result[i].field != result[w - 1].field:
+        result[w] = result[i]
+        inc w
+    result.setLen(w)

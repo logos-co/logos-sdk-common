@@ -407,18 +407,14 @@ func selectionPlan*(s: SchemaSet, doc: int, n: SchemaNode): Opt[SelectionPlan] =
 
 # Validation ------------------------------------------------------------------------
 
-func fieldValue(v: CborValue, name: string): CborValue =
-  for (k, x) in v.entries:
-    if k.kind == ckText and k.text == name:
-      return x
-  nil
-
 type ValidateFrame = object ## A map, list or tuple whose members are being validated.
   doc: int
   n: SchemaNode
   v: CborValue
   depth: int ## the maps and arrays above `v`
   next: int ## the next schema field or array element
+  at: seq[FieldAt] ## map: the fields the value has, in schema order
+  seen: int ## map: how many of `at` were taken
   member: bool ## entered as a member: its segment is the last one on the path
 
 type Entered = enum
@@ -484,8 +480,11 @@ func enterValidate(
   of snMap:
     if v.kind != ckMap:
       return eFailed
-    for (k, _) in v.entries:
-      if k.kind != ckText or not n.fields.anyIt(it.name == k.text):
+    var at = n.fieldsAt(v)
+    if at.len != v.entries.len: # an unknown key, or one given twice
+      for (k, _) in v.entries:
+        if k.kind == ckText and n.fieldIndex(k.text) >= 0:
+          continue
         # [DECISIONS G278, G1074] The unknown key comes from the payload: it
         # enters the path only as valid UTF-8 text without U+0000, and never for
         # a marked one (the marked scope, S4b3b-2 (b)); otherwise the path
@@ -493,7 +492,9 @@ func enterValidate(
         if not inMarkedScope() and k.kind == ckText and k.validUtf8 and '\0' notin k.text:
           path.add(k)
         return eFailed
-    stack.add(ValidateFrame(doc: doc, n: n, v: v, depth: depth, member: member))
+    stack.add(
+      ValidateFrame(doc: doc, n: n, v: v, depth: depth, at: move(at), member: member)
+    )
     ePushed
   of snList:
     if v.kind != ckArray:
@@ -539,17 +540,25 @@ func validateAt(
     case c.kind
     of snMap:
       # The next present field in schema order; a required one must be present.
-      var j = i
-      while j < c.fields.len and x.isNil:
-        x = cv.fieldValue(c.fields[j].name)
-        if x.isNil and not c.fields[j].optional:
+      # [IMPL] (DECISIONS G1073 item 13) From the value's entries by field,
+      # found once when the map was entered (`fieldsAt`): looked up for each
+      # field, a map cost its fields times its entries.
+      let seen = stack[t].seen
+      found = seen < stack[t].at.len
+      let j =
+        if found:
+          stack[t].at[seen].field
+        else:
+          c.fields.len
+      for k in i ..< j:
+        if not c.fields[k].optional:
           return false
-        inc j
-      stack[t].next = j
-      if not x.isNil:
-        found = true
-        child = c.fields[j - 1].node
-        path.add(cbor(c.fields[j - 1].name))
+      stack[t].next = j + 1
+      if found:
+        x = cv.entries[stack[t].at[seen].entry][1]
+        inc stack[t].seen
+        child = c.fields[j].node
+        path.add(cbor(c.fields[j].name))
     of snList:
       if i < cv.items.len:
         found = true
