@@ -31,9 +31,10 @@
 ##   has, and again. That is the path the tree would take, so it gives the same
 ##   arm and the same failure point. A planned set builds the first steps once,
 ##   within a work budget, as tables keyed by literal encoding (`Dispatcher`).
-##   Past them a call keeps the one step it builds next, while the arms the
-##   kept steps list stay within `MaxKeptArms`; the rest of the way is walked
-##   for that value alone (`walk`), and nothing of it is kept. The walk
+##   Past them a call builds the major-type, scalar and length steps it
+##   reaches and keeps them, as tables while the call's limit (`MaxKeptArms`)
+##   has room or within `RootRatio` entries an arm, else compact, as a root.
+##   The map fields are walked over the call's spines, never built. That walk
 ##   goes through the map fields once, in order: it keeps its field queue from
 ##   one step to the next and drops the arms the value rules out, so it costs
 ##   about the candidates' fields however many steps the path has.
@@ -2249,33 +2250,6 @@ func fieldWalk(
       present.setLen(kept)
       presentAt.setLen(kept)
 
-func walk(an: Analysis, cands: seq[int], start: StepFrom, v: CborValue): Opt[int] =
-  ## [IMPL] (DECISIONS G1073) The construction from the candidate arms `cands`
-  ## (ascending, at least two) and the step position `start`, for `v` alone,
-  ## with nothing kept: the arm `select` reaches. The steps before the map
-  ## fields are `stepAt`'s (a major type, scalar or length test makes progress
-  ## at most once on a path); the map-field steps are `fieldWalk`'s.
-  var
-    cands = cands
-    start = start
-    work = 0
-  while start.test != ptFieldLiteral:
-    # [IMPL] (DECISIONS G1073) Not the map-field step: built for one value, it
-    # can cost arms x literals (Fable's item 11 review, "a related cost").
-    # After a major type, scalar or length step the map fields start at the
-    # first field.
-    let s = an.stepAt(cands, work, start, fields = false)
-    if s.isNone:
-      return an.fieldWalk(cands, 0, v)
-    let k = an.compile(s.get).outcomeOf(v)
-    cands = s.get.kept[k]
-    if cands.len == 0:
-      return Opt.none(int)
-    if cands.len == 1:
-      return Opt.some(cands[0])
-    start = s.get.at
-  an.fieldWalk(cands, start.field, v)
-
 func keptAt(
     an: Analysis, cache: var WalkCache, p: Spine, j: int, x: CborValue
 ): (seq[int], int) =
@@ -2394,8 +2368,6 @@ func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
   if sel.root.isNil:
     return Opt.some(0)
   var d = sel.root
-  var built = false
-  var stable = true ## `d` is built ahead or kept: its address names it
   var found: seq[int] ## a compact step's outcome, when the call keeps none
   while true:
     # The outcome's arms, in place: a copy cost a step's arm list per value.
@@ -2433,17 +2405,16 @@ func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
       return Opt.some(arms[][0])
     if not ahead.isNil:
       d = ahead
-      stable = true
       continue
     # Past the steps built ahead: map-field steps over the call's spines;
     # other steps (a major type, scalar or length test), one this call built
-    # for an earlier value, else one built for this value and kept while the
-    # cache stays within `maxKept`, then the walk, which keeps nothing. Where
-    # only the map fields make progress, they are walked, never built.
+    # for an earlier value, else one built for this value and kept. Where only
+    # the map fields make progress, they are walked, never built. Every step
+    # `d` is built ahead or kept, so its address names it.
     let key = (cast[pointer](d), k)
     var next = cache.steps.getOrDefault(key)
     if next.isNil:
-      if d.at.test == ptFieldLiteral and stable:
+      if d.at.test == ptFieldLiteral:
         return sel.an[].spineWalk(
           cache, (cast[pointer](d), k, low(int)), arms[], d.at.field, v
         )
@@ -2452,32 +2423,38 @@ func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
       # value. Looked for again, it cost each element every arm twice (Fable's
       # check of item 11's draft 2, point 4).
       let way = (cast[pointer](d), k, low(int))
-      if stable and way in cache.spines:
+      if way in cache.spines:
         return sel.an[].spineWalk(cache, way, arms[], 0, v)
-      if built or cache.kept >= cache.maxKept:
-        return sel.an[].walk(arms[], d.at, v)
       var work = 0
       # [IMPL] (DECISIONS G1073) A map-field step is never built per call:
       # one that did not fit the cache was built again for every element of a
       # list: 14.5 s for four 6-byte elements whose step listed some 85 million
       # arms (Fable's item 11 review, "a related cost"). The walk from the step's
       # field, or the first after another test, gives the same arm, over the
-      # call's spines when `d` has an address that names it.
-      let step = sel.an[].stepAt(arms[], work, d.at, fields = false)
+      # call's spines.
+      # [IMPL] (DECISIONS G1073 item 12) A scalar or length step is kept
+      # whatever room is left: its tables when they fit it or `RootRatio`
+      # entries an arm, else compact, as a root. Charged its tables and kept
+      # only while they fit, a step was built again for every list element
+      # once they did not: 9.9 s for a 5,059-byte value (Fable's v0.1.14
+      # review). A choice has a few such steps, so its arms bound what they
+      # hold.
+      let step = sel.an[].stepAt(
+        arms[],
+        work,
+        d.at,
+        fields = false,
+        maxEntries =
+          max(cache.maxKept - cache.kept - KeptOverhead, RootRatio * arms[].len),
+      )
       if step.isNone:
         let first = (if d.at.test == ptFieldLiteral: d.at.field else: 0)
-        if stable:
-          return sel.an[].spineWalk(cache, way, arms[], first, v)
-        return sel.an[].fieldWalk(arms[], first, v)
-      next = sel.an[].compile(step.get)
+        return sel.an[].spineWalk(cache, way, arms[], first, v)
+      next = sel.an[].compile(step.get, arms[])
       let size = step.get.tableEntries
-      stable = cache.kept + size <= cache.maxKept
-      if stable:
-        cache.steps[key] = next
+      cache.steps[key] = next
+      if cache.kept + size <= cache.maxKept:
         cache.kept += size
-      built = true
-    else:
-      stable = true
     d = next
 
 func observe(test: PlanTest, field: string, v: CborValue, o: Outcome): bool =

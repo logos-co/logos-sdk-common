@@ -494,6 +494,24 @@ func item11Shape(kind: string, a: openArray[int]): string =
     for i in 0 ..< C:
       fs.add("c" & base36(i) & ": demo.p / demo.q / demo.r")
     result.add(request(fs))
+  of "callstep":
+    # [IMPL-DECISION G1073 item 12] Fable's v0.1.14 review: two choices that
+    # use up the set's budget, then C lists of `{x: uint8} / demo.l / demo.k`
+    # over two enumerations of L literals, whose literal steps a call builds.
+    let (L, C) = (a[0], a[1])
+    result =
+      Head & enumeration("l", "l", L) & enumeration("k", "k", L) &
+      enumeration("e", "e", 2_850)
+    for (name, f) in [("b", "t"), ("b2", "u")]:
+      var arms: seq[string]
+      for i in 0 ..< 1_400:
+        arms.add("{f: demo.e, " & f & ": " & $i & "}")
+      arms.add("{" & f & ": 9999}")
+      result.add("demo." & name & " = " & arms.join(" / ") & "\n")
+    var fs = @["a: [* demo.b]", "a2: [* demo.b2]"]
+    for i in 0 ..< C:
+      fs.add("c" & base36(i) & ": [* {x" & base36(i) & ": uint8} / demo.l / demo.k]")
+    result.add(request(fs))
   else:
     raiseAssert "no shape " & kind
 
@@ -1478,6 +1496,52 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       check p.validates(
         0, body, cborMap(@[(cbor("v"), cborArray()), (cbor("w"), cborArray(@[e, e]))])
       ) == ok
+
+  test "[IMPL-DECISION G1073 item 12] a literal step a call builds past its limit is kept: 1,000 elements in the 30th list":
+    # A step a call built was kept only while its tables fitted the call's
+    # limit, which charges 16 entries an outcome since item 12's follow-up;
+    # past it, each element of a list built the step again (Fable's v0.1.14
+    # review): 1,000 elements took 1.4 s here and 8.1 s over 10,000
+    # literals, against 49 ms and 53 ms in v0.1.13 (the Mac, release). A
+    # call now keeps every step it builds, compact past its limit, as a root.
+    # Here 35.5 units before; now at most 0.76.
+    let source = item11Shape("callstep", [2_000, 30])
+    let c = acceptDocument(source, pinnedContext())
+    require c.isOk
+    let p = planned(schemaSetFor(c.get.model, pinnedContext()))
+    let body = p.schemaSet.docs[0].find("demo.go_request").get.body
+    proc value(last: openArray[CborValue]): CborValue =
+      var es = @[(cbor("a"), cborArray()), (cbor("a2"), cborArray())]
+      for i in 0 ..< 29:
+        es.add((cbor("c" & base36(i)), cborArray(@[cbor("l0")])))
+      es.add((cbor("ct"), cborArray(@last)))
+      cborMap(es)
+
+    var xs: seq[CborValue]
+    for i in 0 ..< 1_000:
+      xs.add(cbor("l" & base36((i * 37) mod 2_000)))
+    let x = value(xs)
+    check p.normalize(0, "demo.go_request", value([])).isOk # identities filled
+    let t0 = cpuTime()
+    check p.validates(0, body, x)
+    let took = seconds(t0)
+    echo "  ",
+      encodeCbor(x).len,
+      " bytes validated in ",
+      took.formatFloat(ffDecimal, 3),
+      " s (",
+      (took / unit).formatFloat(ffDecimal, 2),
+      " units)"
+    check took < 4.0 * unit
+    # Each arm of the last list's choice, and a literal neither enumeration has.
+    for (e, ok) in [
+      (cbor("l" & base36(1_999)), true),
+      (cbor("k" & base36(1_999)), true),
+      (cborMap(@[(cbor("xt"), cbor(7'u64))]), true),
+      (cbor("l" & base36(2_000)), false),
+      (cbor("k0x"), false),
+    ]:
+      check p.validates(0, body, value([cbor("l1"), e, cbor("k1")])) == ok
 
   test "[IMPL-DECISION G1073 item 13] a map of 14,400 fields: each key of a value is looked up once":
     # Validation looked each field up among the value's entries, and each
