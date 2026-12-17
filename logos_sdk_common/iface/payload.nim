@@ -41,7 +41,8 @@ type
     maxDepth*: int ## [SPEC INTERFACE §4.5.1] the payload depth limit, >= 128
     sets: seq[PlannedSet]
       ## one per `documents` entry, prepared once: the selectors of its
-      ## choices, its roots and its identities (DECISIONS I101, G1073)
+      ## choices and its roots, and its identities once a commitment needs
+      ## them (DECISIONS I101, G1073, G1076)
 
 func newValidator(
     docs: seq[Contract], surface: CallSurface, ctx: SchemaContext, maxDepth: int

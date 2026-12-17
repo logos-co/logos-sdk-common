@@ -27,8 +27,9 @@ type
   Normalizer = object
     set: ptr SchemaSet
     prepared: ptr PlannedSet
-      ## [IMPL] (DECISIONS I101, G1073) the identities and selectors built once,
-      ## or nil: then each is computed once per value
+      ## [IMPL] (DECISIONS I101, G1073, G1076) the selectors built once and the
+      ## identities kept once computed, or nil: then each is computed once per
+      ## value
     ids: Table[string, Digest]
     walk: WalkCache
 

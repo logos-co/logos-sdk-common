@@ -10,7 +10,7 @@
 
 {.push raises: [].}
 
-import std/[sequtils, sets, tables]
+import std/[atomics, sequtils, sets, tables]
 import ../cbor
 import ../hash/hashinput
 import ./[schema, schemaset, selection]
@@ -27,8 +27,13 @@ export selection except
 type
   Prepared = object
     base: SchemaSet
+    owner: int
+      ## the thread that built it, the only one that fills `ids` (DECISIONS G1076)
     selectors: Table[(int, pointer), (SchemaNode, Selector)]
     roots: seq[Digest]
+    filled: seq[bool]
+      ## per document: whether `ids` and `shared` hold its nodes yet
+      ## (DECISIONS G1076)
     ids: Table[(int, pointer), (SchemaNode, Digest)]
     shared: HashSet[(int, pointer)]
       ## nodes met at more than one path, whose identity depends on the path:
@@ -42,19 +47,25 @@ type
     ## `planned`, so that no payload pays for the schema again:
     ## - the selector of every choice its values can reach (G1073);
     ## - each document's schema root;
-    ## - the schema identity of every node of every declaration body
-    ##   (COMMITMENT §4): the declaration's subtree root at the body, a leaf
-    ##   hash or a structural subtree root below it;
     ## - for every local reference, the declaration its chain of aliases ends
-    ##   at: the first whose body is not a local reference.
+    ##   at: the first whose body is not a local reference;
+    ## - [IMPL] (DECISIONS G1076) the schema identity of every node of every
+    ##   declaration body (COMMITMENT §4): the declaration's subtree root at
+    ##   the body, a leaf hash or a structural subtree root below it. Only
+    ##   commitments read them, so they are computed for a whole document the
+    ##   first time an identity of it is asked for, by the walk `planned` used
+    ##   to run, and kept.
     ## The set is a copy the object owns and never changes, and what was built
     ## depends on that set (its documents and imports), not on a node alone: it
     ## is only ever used with the set it was built from, and goes when it goes.
     ##
-    ## All of it sits behind one `ref`, which `planned` fills and nothing
-    ## changes after: copying a planned set, as a validator returned by value
-    ## from a thread's cache does, copies a reference, not the tables. The count
-    ## is not atomic, and each thread builds its own, as before.
+    ## All of it sits behind one `ref`: copying a planned set, as a validator
+    ## returned by value from a thread's cache does, copies a reference, not the
+    ## tables. `planned` fills all but the identities, which only the building
+    ## thread fills in later; another thread is answered "none" and computes
+    ## them per call. That guard adds no new race, but a set still belongs to
+    ## one thread at a time: the count is not atomic, every lookup copies a
+    ## node reference, and each thread builds its own, as before.
     data: ref Prepared
 
 # Planned sets ----------------------------------------------------------------------
@@ -204,11 +215,13 @@ func planned*(s: SchemaSet): PlannedSet =
   ## [IMPL] (DECISIONS I101, G1073) `s` prepared: the selector of every choice
   ## in the bodies of its documents' type, request, response and event
   ## declarations (every choice a value can reach, since references lead only to
-  ## declarations of the set), each document's schema root, the identity of
-  ## every node of those bodies, and where each local reference's chain of
-  ## aliases ends. A choice no plan separates gets a selector that rejects every
-  ## value at it, as validation does.
-  let p = (ref Prepared)(base: s)
+  ## declarations of the set), each document's schema root, and where each
+  ## local reference's chain of aliases ends. A choice no plan separates gets a
+  ## selector that rejects every value at it, as validation does. [IMPL]
+  ## (DECISIONS G1076) The identities of its nodes wait for `identityAt`.
+  let p = (ref Prepared)(base: s, filled: newSeq[bool](s.docs.len))
+  {.cast(noSideEffect).}:
+    p.owner = getThreadId()
   var a = initAnalyzer()
   var work = 0
   for d in 0 ..< s.docs.len:
@@ -219,10 +232,34 @@ func planned*(s: SchemaSet): PlannedSet =
     for decl in m.declarations:
       if decl.kind != dkMethod:
         p[].addChoices(a, d, decl.body, work)
-        var path: seq[PathSegment]
-        p[].addIds(d, m, decl, path, decl.body)
         p[].addEnds(d, m, ends, decl.body)
   PlannedSet(data: p)
+
+func fill(p: var Prepared, doc: int) =
+  ## [SPEC COMMITMENT §4] [IMPL] (DECISIONS G1076) The identity of every node of
+  ## every type, request, response and event body of `p.base.docs[doc]`, by the
+  ## walk `planned` ran for every document before.
+  let m = p.base.docs[doc]
+  for decl in m.declarations:
+    if decl.kind != dkMethod:
+      var path: seq[PathSegment]
+      p.addIds(doc, m, decl, path, decl.body)
+  p.filled[doc] = true
+
+var foreignLookups: Atomic[int]
+  ## identity lookups on a thread other than the planned set's builder
+
+proc foreignIdentityLookups*(): int =
+  ## [IMPL] (DECISIONS G1076) How many identity lookups this process made on a
+  ## thread other than the one that built the planned set: each computed its
+  ## identity for the call and filled nothing. A set belongs to one thread at a
+  ## time, so this stays 0; a test can check that it does.
+  foreignLookups.load(moRelaxed)
+
+func identitiesFilled*(p: PlannedSet, doc: int): bool =
+  ## [IMPL] (DECISIONS G1076) Whether the identities of `p.schemaSet.docs[doc]`
+  ## have been computed.
+  p.data.filled[doc]
 
 func schemaSet*(p: PlannedSet): lent SchemaSet =
   ## The set `p` was built from.
@@ -242,9 +279,17 @@ func schemaRootOf*(p: PlannedSet, doc: int): Digest =
   p.data.roots[doc]
 
 func identityAt*(p: PlannedSet, doc: int, n: SchemaNode): Opt[Digest] =
-  ## [SPEC COMMITMENT §4] The schema identity `planned` computed for the node
-  ## `n` of `p.schemaSet.docs[doc]`; none for a node it did not reach, or one met
-  ## at more than one path.
+  ## [SPEC COMMITMENT §4] The schema identity of the node `n` of
+  ## `p.schemaSet.docs[doc]`; none for a node of no declaration body, or one met
+  ## at more than one path. [IMPL] (DECISIONS G1076) The first lookup in a
+  ## document computes its identities, on the thread that built `p` only: any
+  ## other gets none, and its caller computes the identity itself.
+  {.cast(noSideEffect).}:
+    if p.data.owner != getThreadId():
+      discard foreignLookups.fetchAdd(1, moRelaxed)
+      return Opt.none(Digest)
+  if not p.data.filled[doc]:
+    p.data[].fill(doc)
   let (node, id) = p.data.ids.getOrDefault((doc, cast[pointer](n)))
   if node.isNil or cast[pointer](node) != cast[pointer](n):
     return Opt.none(Digest)

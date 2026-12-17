@@ -1683,3 +1683,92 @@ suite "commitment: the prepared set (DECISIONS I101, G1073)":
 
           walk(decl.body)
     check nodes > 100
+
+  test "[IMPL-DECISION G1076] identities wait for a commitment, which computes those of the documents its value reaches only: the module's own, and an imported one through a reference":
+    let ctx = sensorContext()
+    let s = setOf(sensor, ctx)
+    proc docOf(namespace: string): int =
+      for i, m in s.docs:
+        if m.namespace == namespace:
+          return i
+      -1
+
+    let supp = docOf(supporting.namespace)
+    check supp > 0
+    check s.docs.len >= 3 # the module, its supporting schema and its interface
+    let stays = diag("{}")
+    let crosses = diag("""{"settings": {"kind": "sensor", "limit": 7}}""")
+    block:
+      let p = planned(s)
+      for d in 0 ..< s.docs.len:
+        check not p.identitiesFilled(d)
+      samePrepared(
+        s.normalize(0, "sensor.control.configure_response", stays),
+        p.normalize(0, "sensor.control.configure_response", stays),
+        "sensor.control.configure_response",
+        stays,
+      )
+      for d in 0 ..< s.docs.len:
+        check p.identitiesFilled(d) == (d == 0)
+      samePrepared(
+        s.normalize(0, "sensor.control.configure_request", crosses),
+        p.normalize(0, "sensor.control.configure_request", crosses),
+        "sensor.control.configure_request",
+        crosses,
+      )
+      for d in 0 ..< s.docs.len:
+        check p.identitiesFilled(d) == (d == 0 or d == supp)
+    block:
+      # A value that leads into the supporting schema at once fills both.
+      let p = planned(s)
+      samePrepared(
+        s.normalize(0, "sensor.control.configure_request", crosses),
+        p.normalize(0, "sensor.control.configure_request", crosses),
+        "sensor.control.configure_request",
+        crosses,
+      )
+      for d in 0 ..< s.docs.len:
+        check p.identitiesFilled(d) == (d == 0 or d == supp)
+    check foreignIdentityLookups() == 0
+
+  test "[IMPL-DECISION G1076] a planned set handed to another thread after its builder's last use: the commitment there is the same, and it fills nothing (a hand-over, not shared use)":
+    when defined(gcOrc) or defined(gcArc) or defined(gcAtomicArc):
+      type Job = object
+        p: ptr PlannedSet
+        v: CborValue
+        ok: bool
+        root: Digest
+
+      proc other(j: ptr Job) {.thread.} =
+        let r = j.p[].normalize(0, "sensor.control.configure_request", j.v)
+        if r.isOk:
+          let root = valueRoot(r.get)
+          if root.isOk:
+            j.ok = true
+            j.root = root.get
+
+      let s = setOf(sensor, sensorContext())
+      let supp = block:
+        var at = -1
+        for i, m in s.docs:
+          if m.namespace == supporting.namespace:
+            at = i
+        at
+      var p = planned(s)
+      check p.normalize(0, "sensor.control.configure_response", diag("{}")).isOk
+      check p.identitiesFilled(0)
+      check not p.identitiesFilled(supp)
+      let crosses = diag("""{"settings": {"kind": "sensor", "limit": 7}}""")
+      let want =
+        valueRoot(s.normalize(0, "sensor.control.configure_request", crosses).get)
+      let before = foreignIdentityLookups()
+      var job = Job(p: addr p, v: crosses)
+      var t: Thread[ptr Job]
+      createThread(t, other, addr job)
+      joinThread(t) # the builder waits: one thread uses the set at a time
+      check job.ok
+      check job.root == want.get
+      check foreignIdentityLookups() > before
+      check not p.identitiesFilled(supp)
+    else:
+      skip() # refc: a set never leaves the heap of the thread that built it
