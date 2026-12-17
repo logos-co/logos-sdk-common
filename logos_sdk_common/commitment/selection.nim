@@ -1082,12 +1082,18 @@ func lowerField(a: ArmProfile, f: int): int =
   lo
 
 func stepAt*(
-    an: Analysis, cands: openArray[int], work: var int, start = StepFrom()
+    an: Analysis,
+    cands: openArray[int],
+    work: var int,
+    start = StepFrom(),
+    fields = true,
 ): Opt[Step] =
   ## [SPEC COMMITMENT §3.1] The construction's node for the candidate arms
   ## `cands` (ascending, at least two): none when no test makes progress.
   ## `start` is the parent node's `at`, or the default at the root. `work`
-  ## grows by the arm-test pairs looked at.
+  ## grows by the arm-test pairs looked at. Without `fields`, none also when
+  ## only a map-field test would make progress: a call walks those steps
+  ## (`fieldWalk`, `spineWalk`) and never builds one.
   let n = cands.len
   # 1. The CBOR major type.
   if start.test == ptMajorType:
@@ -1197,6 +1203,8 @@ func stepAt*(
   # 4. Map fields, in canonical field-name order (field ids are in that
   # order): the candidates' fields merged as they are needed, so that a step
   # costs what it looks at, not the size of every candidate's maps.
+  if not fields:
+    return Opt.none(Step)
   let first = (if start.test == ptFieldLiteral: start.field else: 0)
   var withMaps, notMaps = 0
   var next: HeapQueue[(int, int, int)] # (field, arm, its index in the arm's fields)
@@ -1920,8 +1928,13 @@ func walk(an: Analysis, cands: seq[int], start: StepFrom, v: CborValue): Opt[int
     start = start
     work = 0
   while start.test != ptFieldLiteral:
-    let s = an.stepAt(cands, work, start)
-    doAssert s.isSome, "a valid choice has a step at every node"
+    # [IMPL] (DECISIONS G1073) Not the map-field step: built for one value, it
+    # can cost arms x literals (Fable's item 11 review, "a related cost").
+    # After a major type, scalar or length step the map fields start at the
+    # first field.
+    let s = an.stepAt(cands, work, start, fields = false)
+    if s.isNone:
+      return an.fieldWalk(cands, 0, v)
     let k = an.compile(s.get).outcomeOf(v)
     cands = s.get.kept[k]
     if cands.len == 0:
@@ -2049,9 +2062,10 @@ func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
       stable = true
       continue
     # Past the steps built ahead: map-field steps over the call's spines;
-    # other steps, one this call built for an earlier value, else one built
-    # for this value and kept while the cache stays within `maxKept`, then the
-    # walk, which keeps nothing.
+    # other steps (a major type, scalar or length test), one this call built
+    # for an earlier value, else one built for this value and kept while the
+    # cache stays within `maxKept`, then the walk, which keeps nothing. Where
+    # only the map fields make progress, they are walked, never built.
     let key = (cast[pointer](d), k)
     var next = cache.steps.getOrDefault(key)
     if next.isNil:
@@ -2062,8 +2076,20 @@ func select*(sel: Selector, v: CborValue, cache: var WalkCache): Opt[int] =
       if built or cache.kept >= cache.maxKept:
         return sel.an[].walk(child.arms, d.at, v)
       var work = 0
-      let step = sel.an[].stepAt(child.arms, work, d.at)
-      doAssert step.isSome, "a valid choice has a step at every node"
+      # [IMPL] (DECISIONS G1073) A map-field step is never built per call:
+      # one that did not fit the cache was built again for every element of a
+      # list: 14.5 s for four 6-byte elements whose step listed some 85 million
+      # arms (Fable's item 11 review, "a related cost"). The walk from the step's
+      # field, or the first after another test, gives the same arm, over the
+      # call's spines when `d` has an address that names it.
+      let step = sel.an[].stepAt(child.arms, work, d.at, fields = false)
+      if step.isNone:
+        let first = (if d.at.test == ptFieldLiteral: d.at.field else: 0)
+        if stable:
+          return sel.an[].spineWalk(
+            cache, (cast[pointer](d), k, low(int)), child.arms, first, v
+          )
+        return sel.an[].fieldWalk(child.arms, first, v)
       next = sel.an[].compile(step.get)
       var size = KeptOverhead
       for kept in step.get.kept:

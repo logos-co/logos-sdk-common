@@ -233,6 +233,29 @@ func spineShape(d: int): string =
         result.add((if k == t: " y" else: " ? y") & intToStr(k, 2) & ": demo.bit,")
       result.add(" z: " & $(100 + t) & " }\n")
 
+func anyTextShape(literals, textArms: int): string =
+  ## Fable's item 11 review, "a related cost": two choices `demo.b1` and
+  ## `demo.b2` of the same arms, `uint8`, `{ f: demo.e }`, `{ f: demo.g }`
+  ## (two text enumerations of `literals` / 2 each) and `textArms` maps `{ f:
+  ## tstr, g: "kNNNN" }`, the second in a list. Below the major-type root,
+  ## the map-field step at `f` lists every text arm for every literal. The
+  ## first choice's spends the prepared set's budget, so the second has only
+  ## its root built ahead.
+  result = "_module = \"demo_module\"\n\ndemo.go_response = {}\n\n"
+  result.add("demo.go_request = { v: [* demo.b1], w: [* demo.b2] }\n\n")
+  for (name, prefix) in [("demo.e", "e"), ("demo.g", "g")]:
+    result.add(name & " =\n")
+    for i in 0 ..< literals div 2:
+      result.add((if i == 0: "  \"" else: "  / \"") & prefix & $i & "\"\n")
+    result.add("\n")
+  result.add("demo.x = { f: demo.e }\n\ndemo.z = { f: demo.g }\n\n")
+  var arms = "uint8 / demo.x / demo.z"
+  for i in 0 ..< textArms:
+    let a = "demo.a" & intToStr(i, 4)
+    result.add(a & " = { f: tstr, g: \"k" & intToStr(i, 4) & "\" }\n\n")
+    arms.add(" / " & a)
+  result.add("demo.b1 = " & arms & "\n\ndemo.b2 = " & arms & "\n")
+
 func taggedUnionShape(variants, choices: int): string =
   ## Fable's second addendum B2: a union `demo.ev` of `variants` maps `{ kind:
   ## "kN", p0: tstr, p1: tstr, p2: tstr }`, an arm of each of `choices`
@@ -991,6 +1014,59 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       (cborMap(@[(cbor("b"), cbor(33_500'u64)), (cbor("f00489"), cbor(1'u64))]), false),
     ]:
       check p.validates(0, body, cborMap(@[(cbor("v"), cborArray(@[v]))])) == ok
+
+  test "[IMPL-DECISION G1073] a list whose choice has only its major-type root built ahead: a call walks the map-field steps below it, it never builds them":
+    # Past the root, a call built the map-field step at `f` for each element
+    # and dropped it again, too large for its cache: it lists every text arm
+    # for every literal. In Fable's item 11 review (18,400 literals and 4,600
+    # text arms), a 6-byte element took 3.4 s and four took 14.1 s, with some
+    # 2.4 GB at the peak. A call now walks the map fields, as it already did
+    # below a map-field step.
+    let source = anyTextShape(3_000, 1_000)
+    check source.len <= MaxDocumentBytes
+    let ctx = pinnedContext()
+    let c = acceptDocument(source, ctx)
+    if c.isErr:
+      checkpoint c.error
+    require c.isOk
+    let p = plannedNow(schemaSetFor(c.get.model, ctx))
+    let body = c.get.model.find("demo.go_request").get.body
+    let elements = @[
+      cborMap(@[(cbor("f"), cbor("e7"))]),
+      cborMap(@[(cbor("f"), cbor("g1499"))]),
+      cborMap(@[(cbor("f"), cbor("free")), (cbor("g"), cbor("k0999"))]),
+      cborMap(@[(cbor("f"), cbor("e0")), (cbor("g"), cbor("k0000"))]),
+      cbor(7'u64),
+      cborMap(@[(cbor("f"), cbor("g3")), (cbor("g"), cbor("k0500"))]),
+      cborMap(@[(cbor("f"), cbor("g0"))]),
+      cborMap(@[(cbor("f"), cbor("e1")), (cbor("g"), cbor("k0001"))]),
+    ]
+    let x = cborMap(@[(cbor("v"), cborArray()), (cbor("w"), cborArray(elements))])
+    let t0 = cpuTime()
+    check p.validates(0, body, x)
+    let validated = seconds(t0)
+    let t1 = cpuTime()
+    check p.normalizeBytes(0, "demo.go_request", encodeCbor(x)).isOk
+    let committed = seconds(t1)
+    echo "  8 elements validated in ",
+      validated.formatFloat(ffDecimal, 3),
+      " s, committed in ",
+      committed.formatFloat(ffDecimal, 3),
+      " s"
+    # Each element took some 0.1 s before (about 3 units); now well under one.
+    check validated + committed < 2.0 * unit
+    # A literal neither enumeration has, with no `g`; a `g` no arm has; a
+    # value of no arm's type.
+    for (v, ok) in [
+      (cborMap(@[(cbor("f"), cbor("other"))]), false),
+      (cborMap(@[(cbor("f"), cbor("e7")), (cbor("g"), cbor("k5000"))]), false),
+      (cbor("e7"), false),
+      (cborMap(@[(cbor("f"), cbor("e2999"))]), false),
+      (cborMap(@[(cbor("f"), cbor("e1499"))]), true),
+    ]:
+      check p.validates(
+        0, body, cborMap(@[(cbor("v"), cborArray()), (cbor("w"), cborArray(@[v]))])
+      ) == ok
 
   test "[IMPL-DECISION G1073] 1,300 maps with their own text sizes against 4,500 text literals: refused within the budget":
     # The budget counted the literals two arms' values were asked about, not
