@@ -1466,11 +1466,15 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     # the CI's arm runner in release, beside a build. Against the reference,
     # on x86 Linux, it takes 2.4 to 2.7 times it in release, 2.8 to 3.0 in
     # debug, 1.6 under refc, 2.7 to 2.8 under asan, 3.8 under tsan and 2.6
-    # under msan; the old walk took 126 times it in release (179 units). The
-    # bound, 15, holds even if the arm runner had slowed only the pass over
-    # the arms, which would put it near 12. The bound in units, three times
-    # the arm runner's 16.6, fails the test if the reference were ever slow
-    # too.
+    # under msan; the old walk took 126 times it in release (179 units), and
+    # each half of the fix alone 56 to 63 times (without the spine first, or
+    # without the literals kept). The bound, 15, holds even if the arm runner
+    # had slowed only the pass over the arms, which would put it near 12. The
+    # bound in units, three times the arm runner's 16.6, fails the test if
+    # the reference were ever slow too. The reference's choices are built
+    # ahead within the set's budget, the test's are walked per call, and
+    # `held` keeps it so: a reference walked too would follow the walk
+    # (Fable's review of this bound).
     proc tagList(arms, stride: int): (PlannedSet, SchemaNode, CborValue) =
       ## The shape of `arms` arms and a list of 20,000 elements: every 50th a
       ## number, the rest 500 literals `stride` arms apart.
@@ -1511,9 +1515,11 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
         result = min(result, took)
 
     let (p, body, x) = tagList(4_000, 8)
+    check p.held.analyses > 0
     let took = leastOfThree(p, body, x)
     let reference = block:
       let (q, qbody, y) = tagList(1_000, 2)
+      check q.held.analyses == 0
       leastOfThree(q, qbody, y)
     echo "  ",
       encodeCbor(x).len,

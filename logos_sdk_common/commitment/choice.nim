@@ -69,11 +69,12 @@ type
     ## them per call. That guard adds no new race, but a set still belongs to
     ## one thread at a time: the count is not atomic, every lookup copies a
     ## node reference, and each thread builds its own, as before. Under ORC,
-    ## a thread that hands a set back runs `GC_fullCollect()` before it does:
-    ## a node whose count it lowered keeps its index in that thread's own list
-    ## of possible cycle roots, and the owner dropping it later would take it
-    ## out of the owner's list at that index (DECISIONS G1076; upstream
-    ## draft 5).
+    ## a thread that passes a set to another, over or back, runs
+    ## `GC_fullCollect()` first, once it holds nothing it took from the set: a
+    ## node whose count it lowered keeps its index in that thread's own list of
+    ## possible cycle roots, the other thread's last drop of it would remove
+    ## whatever entry its own list has at that index, and the first thread's
+    ## next collection would still walk it (DECISIONS G1076; upstream draft 5).
     data: ref Prepared
 
 # Planned sets ----------------------------------------------------------------------

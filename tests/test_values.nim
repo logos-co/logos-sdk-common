@@ -1756,9 +1756,9 @@ suite "commitment: the prepared set (DECISIONS I101, G1073)":
           # nodes of the set, in a list of possible cycle roots of this
           # thread's own, and each cell keeps its index there. Nothing empties
           # or frees that list when the thread ends (upstream draft 10), and
-          # the builder dropping such a node later would take it out of its
-          # own list at that index (upstream draft 5). A collection clears
-          # every index and frees the emptied list.
+          # the builder's last drop of such a node would remove whatever entry
+          # its own list has at that index (upstream draft 5). A collection
+          # clears every index and frees the emptied list.
           GC_fullCollect()
 
       let s = setOf(sensor, sensorContext())
@@ -1784,7 +1784,11 @@ suite "commitment: the prepared set (DECISIONS I101, G1073)":
         # thread left with its index in that thread's own list would not go
         # in, and its last drop would take out this list's entry at that index
         # (upstream draft 5). An entry of the test's own keeps the list, so
-        # that shows as a count, not a crash.
+        # that shows as a count, not a crash. The count rests on ORC listing a
+        # cell whose count drops, unless it has an index, and on 20 entries
+        # starting no collection: should a later Nim change that, the checks
+        # of the count itself fail, which is the measure's failure, not the
+        # library's.
         type Anchor = ref object
           next: Anchor
 
@@ -1800,7 +1804,9 @@ suite "commitment: the prepared set (DECISIONS I101, G1073)":
 
         let stayed = dropped(kept)
         check stayed > 0
-        GC_fullCollect() # none of the set's cells in this thread's list
+        # The rule for passing a set over, as for handing it back: none of the
+        # set's cells stays in this thread's list.
+        GC_fullCollect()
       let before = foreignIdentityLookups()
       var job = Job(p: addr p, v: crosses)
       var t: Thread[ptr Job]
