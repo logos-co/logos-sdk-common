@@ -1769,12 +1769,38 @@ suite "commitment: the prepared set (DECISIONS I101, G1073)":
             at = i
         at
       var p = planned(s)
-      check p.normalize(0, "sensor.control.configure_response", diag("{}")).isOk
-      check p.identitiesFilled(0)
-      check not p.identitiesFilled(supp)
+      var kept = planned(s) # the same set, which never leaves this thread
+      for x in [addr p, addr kept]:
+        check x[].normalize(0, "sensor.control.configure_response", diag("{}")).isOk
+        check x[].identitiesFilled(0)
+        check not x[].identitiesFilled(supp)
       let crosses = diag("""{"settings": {"kind": "sensor", "limit": 7}}""")
       let want =
         valueRoot(s.normalize(0, "sensor.control.configure_request", crosses).get)
+      when defined(gcOrc):
+        # Dropping a set puts the cells whose count it lowers, and that no list
+        # holds yet, in this thread's list of possible cycle roots. The set
+        # that comes back must drop as the one that stayed: a cell the other
+        # thread left with its index in that thread's own list would not go
+        # in, and its last drop would take out this list's entry at that index
+        # (upstream draft 5). An entry of the test's own keeps the list, so
+        # that shows as a count, not a crash.
+        type Anchor = ref object
+          next: Anchor
+
+        proc dropped(x: var PlannedSet): int =
+          GC_fullCollect()
+          let anchor = Anchor()
+          block:
+            var lowered = @[anchor]
+          check GC_prepareOrc() == 1
+          x = default(PlannedSet)
+          result = GC_prepareOrc() - 1
+          check anchor.next == nil
+
+        let stayed = dropped(kept)
+        check stayed > 0
+        GC_fullCollect() # none of the set's cells in this thread's list
       let before = foreignIdentityLookups()
       var job = Job(p: addr p, v: crosses)
       var t: Thread[ptr Job]
@@ -1784,5 +1810,7 @@ suite "commitment: the prepared set (DECISIONS I101, G1073)":
       check job.root == want.get
       check foreignIdentityLookups() > before
       check not p.identitiesFilled(supp)
+      when defined(gcOrc):
+        check dropped(p) == stayed
     else:
       skip() # refc: a set never leaves the heap of the thread that built it
