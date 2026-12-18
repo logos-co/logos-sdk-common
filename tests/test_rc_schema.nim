@@ -404,8 +404,50 @@ suite "run.schema: Runtime Types and Runtime Control (RUNTIME §9.2, §9.3)":
   test "[RUN-0439] logos.runtime_control.shutdown_runtime_response (§9.3 l.2215)":
     holds "logos.runtime_control.shutdown_runtime_response"
 
-  test "[RUN-0440] logos.runtime_control.execution_selection (§9.3 l.2217)":
+  test "[RUN-0440] logos.runtime_control.execution_selection (§9.3 l.2258)":
     holds "logos.runtime_control.execution_selection"
+    # [AMEND RUNTIME §9.3] `hosted_dynamic` accepts optional `shared_host: true`,
+    # rejects `shared_host: false`, and rejects `shared_host` on other strategies.
+    for shared in [Opt.none(bool), Opt.some(true)]:
+      let sel = LogosNSRuntimeControlExecutionSelection(
+        implementation: LogosNSRuntimeControlExecutionSelectionImplementationChoice(
+          kind:
+            LogosNSRuntimeControlExecutionSelectionImplementationChoiceKind.Hosted_dynamic,
+          arm_Hosted_dynamic: LogosNSRuntimeControlExecutionSelectionImplementationARHostedDynamicMap(
+            placement: LogosNSRuntimeControlExecutionSelectionImplementationARHostedDynamicPlacementChoice(
+              kind:
+                LogosNSRuntimeControlExecutionSelectionImplementationARHostedDynamicPlacementChoiceKind.Process
+            ),
+            shared_host: shared,
+          ),
+        )
+      )
+      let bytes = encode(sel).tryGet
+      check model.g.check(
+        "logos.runtime_control.execution_selection", decodeCbor(bytes).tryGet
+      ).isOk
+      let back = decode(LogosNSRuntimeControlExecutionSelection, bytes).tryGet
+      check back.implementation.kind ==
+        LogosNSRuntimeControlExecutionSelectionImplementationChoiceKind.Hosted_dynamic
+      check back.implementation.arm_Hosted_dynamic.shared_host == shared
+    check model.g.check(
+      "logos.runtime_control.execution_selection",
+      parseDiag(
+        """{"implementation": {"strategy": "hosted_dynamic", "placement": "process", "shared_host": false}}"""
+      ).tryGet,
+    ).isErr
+    check model.g.check(
+      "logos.runtime_control.execution_selection",
+      parseDiag(
+        """{"implementation": {"strategy": "direct_static", "shared_host": true}}"""
+      ).tryGet,
+    ).isErr
+    check model.g.check(
+      "logos.runtime_control.execution_selection",
+      parseDiag(
+        """{"implementation": {"strategy": "direct_dynamic", "shared_host": true}}"""
+      ).tryGet,
+    ).isErr
 
   test "[RUN-0441] logos.runtime_control.get_execution_summary_request (§9.3 l.2236)":
     holds "logos.runtime_control.get_execution_summary_request"

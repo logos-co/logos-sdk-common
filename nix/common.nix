@@ -328,7 +328,17 @@ let
           ) files
         );
 
-      specRaw = "${logos-lips}/docs/logos-core/raw";
+      # [DECISIONS D32] Provisional spec overlay applied to published 6cac8335 specs.
+      specOverlayName = "shared-module-host";
+      specOverlayPatch = ../spec/overlay/shared-module-host.patch;
+      specOverlayDigest = builtins.hashFile "sha256" specOverlayPatch;
+      specRaw = pkgs.runCommand "logos-specs-${specOverlayName}" {
+        nativeBuildInputs = [ pkgs.patch ];
+      } ''
+        cp -r ${logos-lips}/docs/logos-core/raw $out
+        chmod -R u+w $out
+        patch -d $out -p1 --fuzz=0 --no-backup-if-mismatch < ${specOverlayPatch}
+      '';
 
       # Requirement traceability and spec mirrors against the pinned specs;
       # pass --specs <dir> to compare with another revision.
@@ -338,6 +348,8 @@ let
         text = ''
           export SPECTRACE_SPECS="''${SPECTRACE_SPECS:-${specRaw}}"
           export SPECTRACE_REV="''${SPECTRACE_REV:-${revOf logos-lips}}"
+          export SPECTRACE_OVERLAY="''${SPECTRACE_OVERLAY:-${specOverlayName}}"
+          export SPECTRACE_OVERLAY_DIGEST="''${SPECTRACE_OVERLAY_DIGEST:-${specOverlayDigest}}"
           exec python3 ${../tools/spectrace/spectrace.py} "$@"
         '';
       };

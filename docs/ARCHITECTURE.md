@@ -2,7 +2,7 @@
 
 > **Audience:** authors of a Logos SDK in any language, contributors to this repository, and maintainers of the packages that depend on it (`logos-sdk-nim`, `logos-core-nim`, `logosd-nim`, `logos-sdk-rust`, `logos-sdk-cpp`).
 >
-> **Specification baseline:** logos-lips `draft/logos-core-module-specs` at `6cac8335` (the `logos-lips` flake input, and `SpecRevision` in `logos_sdk_common/pins.nim`). Checked against `master` `2a80d0c` (`v0.1.11` plus nine commits; the version in the Nimble file is still `0.1.11`).
+> **Specification baseline:** logos-lips `draft/logos-core-module-specs` at `6cac8335` (`SpecRevision` in `logos_sdk_common/pins.nim`) **plus** provisional overlay `spec/overlay/shared-module-host.patch` (`SpecOverlayName` / `SpecOverlayDigest`, `D32`; proposed amendment `logos-lips` `98328ef0`). Until the spec owner accepts the amendment, `v0.2.0-rc` builds from `master` do **not** conform to the published `6cac8335` Module Loader, Capability Authority, or Runtime Control contracts.
 >
 > **Companion documents:** [ROUTE-LEASE.md](ROUTE-LEASE.md) (route-lease rules for every SDK) and the [README](../README.md).
 

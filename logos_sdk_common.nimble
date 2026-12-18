@@ -1,6 +1,6 @@
 # Package
 
-version = "0.1.14"
+version = "0.2.0"
 author = "Logos Core Team"
 description =
   "Logos Core language-neutral SDK base: CBOR, CDDL, hashing, commitments, INTERFACE, binding descriptions, and conformance helpers"

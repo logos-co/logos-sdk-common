@@ -373,6 +373,7 @@ logos.runtime_control.execution_selection = {
         {
             strategy: "hosted_dynamic",
             placement: "process" / "sandbox" / "container",
+            ? shared_host: true,
         } /
         { strategy: "implementation-specific" },
 }

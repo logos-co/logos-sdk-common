@@ -1,5 +1,8 @@
 # logos-sdk-common
 
+> [!WARNING]
+> **Provisional Spec Overlay (`D32` — `shared-module-host`):** `master` builds on published specs at `6cac8335` plus `spec/overlay/shared-module-host.patch` (proposed amendment `logos-lips` `98328ef0`, awaiting spec-owner acceptance). Because the overlay extends the Module Loader, Capability Authority, and Runtime Control schemas, builds from `master` (`v0.2.0-rc`) do **not** conform to the published `6cac8335` contracts until the amendment is accepted. Conformant `6cac8335` releases live on `release/v0.1.x`.
+
 Language-neutral Logos Core Layer 1 library, schema/ABI tooling, binding-description generator (`lcn-common`), spec mirrors, conformance ledgers, and shared Nix/CI toolchain used by all Logos SDKs (`logos-sdk-nim`, `logos-sdk-rust`, `logos-sdk-cpp`), `logos-core-nim`, and `logosd-nim`.
 
 ## Packages and CLI

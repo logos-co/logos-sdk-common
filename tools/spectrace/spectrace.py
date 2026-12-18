@@ -83,6 +83,7 @@ class Unit:
     id: str | None = None
     fingerprint: str = ""
     retired: bool = False
+    overlay: str | None = None
     extra: dict = field(default_factory=dict)
 
     def finish(self) -> "Unit":
@@ -106,6 +107,8 @@ class Unit:
             d["lang"] = self.lang
         if self.retired:
             d["retired"] = True
+        if self.overlay:
+            d["overlay"] = self.overlay
         return d
 
     @staticmethod
@@ -121,6 +124,7 @@ class Unit:
             id=d["id"],
             fingerprint=d["fingerprint"],
             retired=d.get("retired", False),
+            overlay=d.get("overlay"),
         )
 
 
@@ -511,19 +515,37 @@ def load_ledger_for(lay: Layout, prefix: str) -> tuple[list[Unit], bool]:
     return [], False
 
 
-def load_ledger(path: Path) -> tuple[int, list[Unit]]:
+def load_ledger_meta(path: Path) -> tuple[int, int, list[Unit]]:
     if not path.exists():
-        return 1, []
+        return 1, 1, []
     lines = path.read_text(encoding="utf-8").splitlines()
     meta = json.loads(lines[0])
     # An extract has no `next`: it assigns no ids.
-    return meta.get("next", 0), [Unit.from_json(json.loads(l)) for l in lines[1:]]
+    return meta.get("next", 0), meta.get("next_overlay", 1), [Unit.from_json(json.loads(l)) for l in lines[1:]]
 
 
-def save_ledger(path: Path, spec: str, rev: str, next_id: int, units: list[Unit]) -> None:
+def load_ledger(path: Path) -> tuple[int, list[Unit]]:
+    next_id, _, units = load_ledger_meta(path)
+    return next_id, units
+
+
+def save_ledger(
+    path: Path,
+    spec: str,
+    rev: str,
+    next_id: int,
+    units: list[Unit],
+    next_overlay: int = 1,
+    overlay: str | None = None,
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    header: dict = {"spec": spec, "rev": rev, "next": next_id}
+    if next_overlay > 1 or overlay:
+        header["next_overlay"] = next_overlay
+    if overlay:
+        header["overlay"] = overlay
     with path.open("w", encoding="utf-8") as f:
-        f.write(json.dumps({"spec": spec, "rev": rev, "next": next_id}, ensure_ascii=False) + "\n")
+        f.write(json.dumps(header, ensure_ascii=False) + "\n")
         for u in units:
             f.write(json.dumps(u.to_json(), ensure_ascii=False) + "\n")
 
@@ -644,10 +666,22 @@ def extract_text_findings(lay: Layout, specs: Path) -> list[str]:
     return findings
 
 
-def assign(prefix: str, next_id: int, old: list[Unit], new: list[Unit]):
+def assign(
+    prefix: str,
+    next_id: int,
+    old: list[Unit],
+    new: list[Unit],
+    overlay: str | None = None,
+    next_overlay: int = 1,
+):
     """Gives each new unit the ID of the old unit it continues, else a fresh one.
 
-    Returns (next_id, units, report) where units includes retired old units.
+    When `overlay` is set (DECISIONS D32), newly added units take dedicated IDs
+    `<PREFIX>-A001`..`<PREFIX>-A999` from `next_overlay` (leaving `next_id`
+    unchanged) and record `overlay`, while modified units keep their base ID and
+    record `overlay`.
+
+    Returns (next_id, next_overlay, units, report) where units includes retired old units.
     """
     live_old = [u for u in old if not u.retired]
     by_fp: dict[tuple[str, str], list[Unit]] = {}
@@ -662,6 +696,7 @@ def assign(prefix: str, next_id: int, old: list[Unit], new: list[Unit]):
         cand = next((c for c in cands if c.id not in used), None)
         if cand:
             u.id = cand.id
+            u.overlay = cand.overlay
             used.add(cand.id)
             if cand.section != u.section:
                 report["moved"].append(u.id)
@@ -681,8 +716,14 @@ def assign(prefix: str, next_id: int, old: list[Unit], new: list[Unit]):
                 best, best_ratio = c, ratio
         if best is not None and (best_ratio >= 0.8 or u.kind == "cddl"):
             u.id = best.id
+            u.overlay = overlay or best.overlay
             used.add(best.id)
             report["changed"].append(u.id)
+        elif overlay:
+            u.id = f"{prefix}-A{next_overlay:03d}"
+            u.overlay = overlay
+            next_overlay += 1
+            report["added"].append(u.id)
         else:
             u.id = f"{prefix}-{next_id:04d}"
             next_id += 1
@@ -694,7 +735,7 @@ def assign(prefix: str, next_id: int, old: list[Unit], new: list[Unit]):
             report["retired"].append(u.id)
         u.retired = True
     units = sorted(new + retired, key=lambda u: u.id)
-    return next_id, units, report
+    return next_id, next_overlay, units, report
 
 
 def cmd_extract(args) -> int:
@@ -728,13 +769,25 @@ def own_ledgers(lay: Layout) -> list[tuple[str, str]]:
 def cmd_sync(args) -> int:
     lay, specs = layout_of(args, upstreams=False), Path(args.specs)
     rev = args.rev or spec_rev(specs)
+    overlay = getattr(args, "overlay", None) or None
     total = {"added": 0, "changed": 0, "retired": 0, "moved": 0}
     for fname, prefix in own_ledgers(lay):
         path = ledger_path(lay, prefix)
-        next_id, old = load_ledger(path)
+        next_id, next_overlay, old = load_ledger_meta(path)
         new = extract(specs / fname)
-        next_id, units, report = assign(prefix, next_id, old, new)
-        save_ledger(path, fname, rev, next_id, units)
+        next_id, next_overlay, units, report = assign(
+            prefix, next_id, old, new, overlay=overlay, next_overlay=next_overlay
+        )
+        has_overlay = any(u.overlay for u in units) or next_overlay > 1
+        save_ledger(
+            path,
+            fname,
+            rev,
+            next_id,
+            units,
+            next_overlay=next_overlay,
+            overlay=overlay if has_overlay else None,
+        )
         for k, v in report.items():
             total[k] += len(v)
             if v and not args.quiet:
@@ -754,9 +807,16 @@ def cmd_check(args) -> int:
         print(f"{lay.own} holds no ledger: nothing to check")
         return 0
     for fname, prefix in own_ledgers(lay):
-        next_id, old = load_ledger(ledger_path(lay, prefix))
+        next_id, next_overlay, old = load_ledger_meta(ledger_path(lay, prefix))
         new = extract(specs / fname)
-        _, _, report = assign(prefix, next_id, [Unit.from_json(u.to_json()) for u in old], new)
+        _, _, _, report = assign(
+            prefix,
+            next_id,
+            [Unit.from_json(u.to_json()) for u in old],
+            new,
+            overlay=getattr(args, "overlay", None) or None,
+            next_overlay=next_overlay,
+        )
         drift = report["added"] + report["changed"] + report["retired"]
         if drift:
             bad += 1
@@ -1098,7 +1158,13 @@ def module_path(lay: Layout, package: str, module: Path) -> tuple[Path, str]:
     return lay.root(package).joinpath(*parts), lay.shown(package, *parts)
 
 
-def pins_nim(pins: dict, lay: Layout, package: str) -> str:
+def pins_nim(
+    pins: dict,
+    lay: Layout,
+    package: str,
+    overlay: str | None = None,
+    overlay_digest: str | None = None,
+) -> str:
     """The Nim module of `package` holding its pins that carry a `code` name. A pin
     with a `mirror` is that mirror's whole text (a pinned document)."""
     out = [
@@ -1117,6 +1183,21 @@ def pins_nim(pins: dict, lay: Layout, package: str) -> str:
             raise SystemExit(f"the ledgers name {len(revs)} spec revisions; run `spectrace sync`")
         out.append("  # conformance/requirements/*.jsonl: the spec revision")
         out.append(f'  SpecRevision* = "{revs.pop()}"')
+        if overlay:
+            digest = overlay_digest
+            patch_path = lay.spec / "overlay" / f"{overlay}.patch"
+            if patch_path.is_file():
+                actual = hashlib.sha256(patch_path.read_bytes()).hexdigest()
+                if digest and digest != actual:
+                    raise SystemExit(
+                        f"spec overlay digest mismatch for {overlay}: env {digest} != {patch_path} {actual}"
+                    )
+                digest = actual
+            if not digest:
+                raise SystemExit(f"spec overlay {overlay} has no patch at {patch_path} and no digest")
+            out.append(f"  # spec/overlay/{overlay}.patch (DECISIONS D32)")
+            out.append(f'  SpecOverlayName* = "{overlay}"')
+            out.append(f'  SpecOverlayDigest* = "{digest}"')
     for p in pins.values():
         if "code" in p and p.get("package") != package:
             continue
@@ -1274,13 +1355,76 @@ def tokens_self_test() -> int:
     return 0
 
 
+def overlay_self_test() -> int:
+    """[DECISIONS D32; C3-C1] Overlay ID allocation, JSON round-trip, regex width, and pins metadata."""
+    import tempfile
+    from argparse import Namespace
+
+    failures = []
+    # 1. Regex width checks: 4-digit base IDs and A + 3-digit overlay IDs.
+    if TEST_ID_RE.findall("[RUN-0365] [LDR-A001] [CAP-A999] [LDR-A0001]") != ["RUN-0365", "LDR-A001", "CAP-A999"]:
+        failures.append("TEST_ID_RE must match base NNNN and overlay ANNN only")
+    if DEPLOY_UNIT_RE.findall("BCP-0084 BCP-A001 SEC-A012 BCP-A0001") != ["BCP-0084", "BCP-A001", "SEC-A012"]:
+        failures.append("DEPLOY_UNIT_RE must match base NNNN and overlay ANNN only")
+
+    # 2. Overlay ID allocation keeps base next_id untouched and preserves `overlay` across JSON.
+    u_base = Unit(kind="kw", section="§1", heading="1. A", line=10, text="A MUST hold.").finish()
+    u_base.id = "LDR-0001"
+    u_new = Unit(kind="kw", section="§6.1", heading="6.1 Host Groups", line=20, text="Loader MUST group.").finish()
+    next_id, next_ov, units, rep = assign("LDR", 42, [u_base], [u_base, u_new], overlay="shared-module-host", next_overlay=1)
+    if next_id != 42 or next_ov != 2 or rep["added"] != ["LDR-A001"]:
+        failures.append(f"unexpected overlay assign: next_id={next_id} next_ov={next_ov} rep={rep}")
+    rt = [Unit.from_json(u.to_json()) for u in units]
+    ov_u = next((u for u in rt if u.id == "LDR-A001"), None)
+    if ov_u is None or ov_u.overlay != "shared-module-host":
+        failures.append("overlay field not preserved across to_json/from_json")
+    _, _, _, rep2 = assign("LDR", next_id, rt, [u_base, u_new], overlay="shared-module-host", next_overlay=next_ov)
+    if rep2["added"] or rep2["changed"] or rep2["retired"]:
+        failures.append(f"re-check after overlay sync reported drift: {rep2}")
+
+    # 3. pins_nim emits SpecRevision + SpecOverlayName + SpecOverlayDigest and checks patch hash.
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        (tmp / "specs").mkdir()
+        (tmp / "spec" / "mirrors").mkdir(parents=True)
+        (tmp / "spec" / "overlay").mkdir(parents=True)
+        patch_bytes = b"--- a/x.md\n+++ b/x.md\n"
+        (tmp / "spec" / "overlay" / "shared-module-host.patch").write_bytes(patch_bytes)
+        want_sha = hashlib.sha256(patch_bytes).hexdigest()
+        (tmp / "spec" / "mirrors.toml").write_text("", encoding="utf-8")
+        (tmp / "spec" / "pins.toml").write_text("", encoding="utf-8")
+        (tmp / "COM" / "logos_sdk_common" / "testing").mkdir(parents=True)
+        save_ledger(tmp / "COM" / "conformance" / "requirements" / "IFC.jsonl", "spec-module-interface.md", "r6cac", 1, [])
+        args = Namespace(
+            root=str(tmp / "COM"), package="common",
+            common_root=None, sdk_root=None, core_root=None,
+            spec_dir=str(tmp / "spec"), lift_map=None, specs=str(tmp / "specs"),
+            write=True, base_spec=[], self_test=False, src_dir=".",
+            common_src_dir=None, sdk_src_dir=None,
+            overlay="shared-module-host", overlay_digest=want_sha,
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cmd_pins(args)
+        pins_txt = (tmp / "COM" / "logos_sdk_common" / "pins.nim").read_text(encoding="utf-8")
+        if rc != 0 or 'SpecRevision* = "r6cac"' not in pins_txt or 'SpecOverlayName* = "shared-module-host"' not in pins_txt or f'SpecOverlayDigest* = "{want_sha}"' not in pins_txt:
+            failures.append(f"overlay pins_nim check failed: rc={rc}\n{pins_txt}")
+
+    for f in failures:
+        print("self-test:", f)
+    if failures:
+        return 1
+    print("overlay self-test: 3 cases")
+    return 0
+
+
 def cmd_pins(args) -> int:
     """Every pinned value must still appear in the section it is pinned from, every
     pin must say which package consumes it, no pin name may be in two packages' sets
     (DECISIONS G459), and both packages' pins.nim and mirrored names (X0.3) must be
     generated from the current pins and mirrors."""
     if args.self_test:
-        return disjoint_self_test() or tokens_self_test() or pins_package_self_test()
+        return disjoint_self_test() or tokens_self_test() or pins_package_self_test() or overlay_self_test()
     if not args.specs:
         print("spectrace pins: --specs or $SPECTRACE_SPECS is required")
         return 2
@@ -1316,7 +1460,12 @@ def cmd_pins(args) -> int:
         if not found:
             print(f"pin {name}: {value} not found in {p['file']} {p['section']}")
             bad += 1
-    generated_modules = [(module_path(lay, package, PINS_NIM[package]), pins_nim(pins, lay, package)) for package in packages]
+    overlay = getattr(args, "overlay", None) or None
+    overlay_digest = getattr(args, "overlay_digest", None) or None
+    generated_modules = [
+        (module_path(lay, package, PINS_NIM[package]), pins_nim(pins, lay, package, overlay, overlay_digest))
+        for package in packages
+    ]
     generated_modules += [(module_path(lay, package, NAMES_NIM[package]), names_nim(lay, package)) for package in packages]
     for (target, path), generated in generated_modules:
         if args.write:
@@ -1333,7 +1482,7 @@ def cmd_pins(args) -> int:
 
 # Coverage gate -------------------------------------------------------------------
 
-TEST_ID_RE = re.compile(r"\[([A-Z]{3}-\d{4})\]")
+TEST_ID_RE = re.compile(r"\[([A-Z]{3}-(?:\d{4}|A\d{3}))\]")
 # `lc` units stay in the ledger, so tests may still cite them, but no claim
 # needs them covered: lowercase forms keep their ordinary meaning (G117, B1).
 GATED_KINDS = {"kw", "cddl", "block"}
@@ -2509,7 +2658,7 @@ DEPLOY_DUTY_HEADER = ["Spec", "Line", "Duty", "Answer", "Units"]
 DEPLOY_VERDICTS = {"Supported", "None", "Not supported"}
 DEPLOY_SPECS = {"R": "RUN", "T": "TRN", "CA": "CAP", "IF": "IFC", "CFG": "CFG", "PM": "PKG", "L": "LDR"}
 DEPLOY_LINE_RE = re.compile(r"l\.\d+(?:-\d+)?")
-DEPLOY_UNIT_RE = re.compile(r"\b[A-Z]{3}-\d{4}\b")
+DEPLOY_UNIT_RE = re.compile(r"\b[A-Z]{3}-(?:\d{4}|A\d{3})\b")
 DEPLOY_TIER_RE = re.compile(r"Tier (?:[1-5]|4b)")
 DEPLOY_ANCHOR_RE = re.compile(r"\]\(#([^)]+)\)")
 DEPLOY_FACTS_FENCE = "```json deployment-facts"
@@ -3451,6 +3600,18 @@ def main() -> int:
             required=env_specs is None and name not in ("mirror", "pins"),
             help="docs/logos-core/raw of the spec revision (default: $SPECTRACE_SPECS)",
         )
+        if name in ("sync", "check", "pins"):
+            p.add_argument(
+                "--overlay",
+                default=os.environ.get("SPECTRACE_OVERLAY"),
+                help="active spec overlay name (default: $SPECTRACE_OVERLAY; DECISIONS D32)",
+            )
+        if name == "pins":
+            p.add_argument(
+                "--overlay-digest",
+                default=os.environ.get("SPECTRACE_OVERLAY_DIGEST"),
+                help="expected SHA-256 hex digest of spec/overlay/<overlay>.patch (default: $SPECTRACE_OVERLAY_DIGEST)",
+            )
         if name == "sync":
             p.add_argument(
                 "--rev",

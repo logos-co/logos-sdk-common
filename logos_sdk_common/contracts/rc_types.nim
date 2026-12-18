@@ -10,7 +10,7 @@ import logos_sdk_common/codegen/common_types
 export nimrt, common_types
 
 const
-  primaryDocument = "; -- metadata --\x0A_module = \"logos_runtime_control\"\x0A\x0Alogos.runtime_control.cursor = tstr .size (1..512)\x0Alogos.runtime_control.inventory_collection =\x0A    \"modules\" / \"routes\" / \"remote-listeners\" / \"provider-exports\"\x0A\x0Alogos.runtime_control.reason = tstr .size (0..512)\x0Alogos.runtime_control.address_profile = tstr .size (1..128)\x0Alogos.runtime_control.decision_id = tstr .size (1..128)\x0Alogos.runtime_control.failure_code = tstr .size (1..64)\x0Alogos.runtime_control.host_name = tstr .size (1..255)\x0Alogos.runtime_control.port = uint16\x0Alogos.runtime_control.path = tstr .size (1..4096)\x0Alogos.runtime_control.server_name = tstr .size (1..255)\x0Alogos.runtime_control.alpn = tstr .size (1..255)\x0A\x0Alogos.runtime_control.state =\x0A    \"unloaded\" /\x0A    \"loaded\" /\x0A    \"ready\" /\x0A    \"stopping\" /\x0A    \"error\"\x0A\x0Alogos.runtime_control.mode =\x0A    \"direct\" /\x0A    \"local-transport\" /\x0A    \"remote-transport\"\x0A\x0Alogos.runtime_control.route_state =\x0A    \"establishing\" /\x0A    \"ready\" /\x0A    \"revoked\" /\x0A    \"failed\" /\x0A    \"closed\"\x0A\x0Alogos.runtime_control.unix_stream_runtime_address = {\x0A    transport: \"unix-stream\",\x0A    path: logos.runtime_control.path,\x0A    ? profile: logos.runtime_control.address_profile,\x0A}\x0A\x0Alogos.runtime_control.tls_tcp_runtime_address = {\x0A    transport: \"tls-tcp\",\x0A    host: logos.runtime_control.host_name,\x0A    port: logos.runtime_control.port,\x0A    ? server_name: logos.runtime_control.server_name,\x0A    ? profile: logos.runtime_control.address_profile,\x0A}\x0A\x0Alogos.runtime_control.quic_runtime_address = {\x0A    transport: \"quic\",\x0A    host: logos.runtime_control.host_name,\x0A    port: logos.runtime_control.port,\x0A    ? server_name: logos.runtime_control.server_name,\x0A    ? alpn: logos.runtime_control.alpn,\x0A    ? profile: logos.runtime_control.address_profile,\x0A}\x0A\x0Alogos.runtime_control.runtime_address =\x0A    logos.runtime_control.unix_stream_runtime_address /\x0A    logos.runtime_control.tls_tcp_runtime_address /\x0A    logos.runtime_control.quic_runtime_address\x0A\x0Alogos.runtime_control.runtime_endpoint = {\x0A    ? runtime_instance_id: logos.runtime.runtime_instance_id,\x0A    address: logos.runtime_control.runtime_address,\x0A}\x0A\x0Alogos.runtime_control.remote_listener_address =\x0A    logos.runtime_control.tls_tcp_runtime_address /\x0A    logos.runtime_control.quic_runtime_address\x0A\x0Alogos.runtime_control.remote_listener_record = {\x0A    address: logos.runtime_control.remote_listener_address,\x0A    enabled: bool,\x0A    runtime_control_enabled: bool,\x0A}\x0A\x0Alogos.runtime_control.provider_export_record = {\x0A    listener: logos.runtime_control.remote_listener_address,\x0A    provider: logos.runtime.module_provider_address,\x0A    enabled: bool,\x0A}\x0A\x0Alogos.runtime_control.remote_provider_target = {\x0A    runtime: logos.runtime_control.runtime_endpoint,\x0A    ? provider: logos.runtime.module_provider_id,\x0A    ? module: logos.runtime.module_name,\x0A}\x0A\x0Alogos.runtime_control.execution_state = {\x0A    revision: uint64,\x0A    intent: \"uninitialized\" / \"requested\" / \"stopped\",\x0A    ? intent_revision: uint64,\x0A}\x0A\x0Alogos.runtime_control.module_record = {\x0A    ? failure: logos.runtime_control.failure_code,\x0A    module: logos.runtime.module_name,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    ? remote: logos.runtime_control.remote_provider_target,\x0A    ? instance: logos.runtime.module_instance_id,\x0A    ? state_assignment: logos.runtime.module_state_assignment_id,\x0A    ? execution: logos.runtime_control.execution_state,\x0A    state: logos.runtime_control.state,\x0A    mode: logos.runtime_control.mode,\x0A    ? primary_contract: logos.schema_commitment,\x0A    ? implements: [* logos.schema_commitment],\x0A    ? extends: [* logos.schema_commitment],\x0A    ? reason: logos.runtime_control.reason,\x0A}\x0A\x0Alogos.runtime_control.invocation_descriptor =\x0A    {\x0A        kind: \"local-transport\",\x0A        profile: \"logos.local.unix-stream\",\x0A        path: logos.runtime_control.path,\x0A        ticket: bstr .size 32,\x0A    } /\x0A    {\x0A        kind: \"remote-transport\",\x0A        runtime: logos.runtime.runtime_instance_id,\x0A        provider: logos.runtime.module_provider_id,\x0A        endpoint: logos.runtime_control.remote_listener_address,\x0A        ticket: bstr .size 32,\x0A    }\x0A\x0Alogos.runtime_control.route_failure = {\x0A    code: logos.runtime_control.failure_code,\x0A    ? message: logos.runtime_control.reason,\x0A}\x0A\x0Alogos.runtime_control.error_code =\x0A    \"stale-revision\" /\x0A    \"configuration-rejected\" /\x0A    \"declaration-unavailable\"\x0A\x0Alogos.runtime_control.error = {\x0A    code: logos.runtime_control.error_code,\x0A    ? current_revision: uint64,\x0A}\x0A\x0Alogos.runtime_control.route_access = {\x0A    ? methods: [* bstr .size 32],\x0A    ? publish_events: [* bstr .size 32],\x0A    ? subscribe_events: [* bstr .size 32],\x0A}\x0A\x0Alogos.runtime_control.provider_requirement_cardinality =\x0A    \"single\" /\x0A    \"all-runtime-visible\"\x0A\x0Alogos.runtime_control.route_record = {\x0A    route: logos.runtime.route_id,\x0A    consumer: logos.runtime.module_instance_address,\x0A    target_provider: logos.runtime.module_provider_address,\x0A    module: logos.runtime.module_name,\x0A    ? instance: logos.runtime.module_instance_id,\x0A    ? expected_contract: logos.schema_commitment,\x0A    access: logos.runtime_control.route_access,\x0A    state: logos.runtime_control.route_state,\x0A    ? invocation: logos.runtime_control.invocation_descriptor,\x0A    ? decision_id: logos.runtime_control.decision_id,\x0A    ? expires_at: uint64,\x0A    ? failure: logos.runtime_control.route_failure,\x0A}\x0A\x0Alogos.runtime_control.establish_route_request = {\x0A    request_key: tstr .size (1..128),\x0A    contract: logos.schema_commitment,\x0A    cardinality: logos.runtime_control.provider_requirement_cardinality,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    access: logos.runtime_control.route_access,\x0A}\x0A\x0Alogos.runtime_control.route_continuation = {\x0A    provider: logos.runtime.module_provider_address,\x0A    target: logos.runtime_control.remote_provider_target,\x0A}\x0A\x0Alogos.runtime_control.establish_route_response = {\x0A    routes: [* logos.runtime_control.route_record],\x0A    continuations: [* logos.runtime_control.route_continuation],\x0A    partial: bool,\x0A}\x0A\x0Alogos.runtime_control.renew_route_request = {\x0A    request_key: tstr .size (1..128),\x0A    route: logos.runtime.route_id,\x0A}\x0A\x0Alogos.runtime_control.renew_route_response = {\x0A    route: logos.runtime_control.route_record,\x0A}\x0A\x0Alogos.runtime_control.describe_provider_request = {\x0A    provider: logos.runtime.module_provider_address,\x0A}\x0A\x0Alogos.runtime_control.describe_provider_response = {\x0A    provider: logos.runtime.module_provider_address,\x0A    surface: bstr .size (1..8388608),\x0A}\x0A\x0Alogos.runtime_control.get_self_request = {}\x0A\x0Alogos.runtime_control.get_self_response = {\x0A    consumer: logos.runtime.module_instance_address,\x0A}\x0A\x0Alogos.runtime_control.list_modules_request = {\x0A    ? module: logos.runtime.module_name,\x0A    ? instance: logos.runtime.module_instance_id,\x0A    ? cursor: logos.runtime_control.cursor,\x0A    ? limit: uint16,\x0A}\x0A\x0Alogos.runtime_control.list_modules_response = {\x0A    modules: [* logos.runtime_control.module_record],\x0A    ? next_cursor: logos.runtime_control.cursor,\x0A}\x0A\x0Alogos.runtime_control.list_routes_request = {\x0A    ? module: logos.runtime.module_name,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    ? cursor: logos.runtime_control.cursor,\x0A    ? limit: uint16,\x0A}\x0A\x0Alogos.runtime_control.list_routes_response = {\x0A    routes: [* logos.runtime_control.route_record],\x0A    ? next_cursor: logos.runtime_control.cursor,\x0A}\x0A\x0Alogos.runtime_control.list_remote_listeners_request = {\x0A    ? cursor: logos.runtime_control.cursor,\x0A    ? limit: uint16,\x0A}\x0A\x0Alogos.runtime_control.list_remote_listeners_response = {\x0A    listeners: [* logos.runtime_control.remote_listener_record],\x0A    ? next_cursor: logos.runtime_control.cursor,\x0A}\x0A\x0Alogos.runtime_control.set_remote_listener_request = {\x0A    listener: logos.runtime_control.remote_listener_record,\x0A}\x0A\x0Alogos.runtime_control.set_remote_listener_response = {\x0A    listener: logos.runtime_control.remote_listener_record,\x0A}\x0A\x0Alogos.runtime_control.list_provider_exports_request = {\x0A    ? listener: logos.runtime_control.remote_listener_address,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    ? cursor: logos.runtime_control.cursor,\x0A    ? limit: uint16,\x0A}\x0A\x0Alogos.runtime_control.list_provider_exports_response = {\x0A    exports: [* logos.runtime_control.provider_export_record],\x0A    ? next_cursor: logos.runtime_control.cursor,\x0A}\x0A\x0Alogos.runtime_control.set_provider_export_request = {\x0A    export: logos.runtime_control.provider_export_record,\x0A}\x0A\x0Alogos.runtime_control.set_provider_export_response = {\x0A    export: logos.runtime_control.provider_export_record,\x0A}\x0A\x0Alogos.runtime_control.close_route_request = {\x0A    route: logos.runtime.route_id,\x0A    ? reason: logos.runtime_control.reason,\x0A}\x0A\x0Alogos.runtime_control.close_route_response = {\x0A    route: logos.runtime.route_id,\x0A    state: logos.runtime_control.route_state,\x0A}\x0A\x0Alogos.runtime_control.create_module_request = {\x0A    request_key: tstr .size (1..128),\x0A    module: logos.runtime.module_name,\x0A}\x0A\x0Alogos.runtime_control.create_module_response =\x0A    {\x0A        module: logos.runtime.module_name,\x0A        instance: logos.runtime.module_instance_id,\x0A    } /\x0A    { error: logos.runtime_control.error }\x0A\x0Alogos.runtime_control.start_module_request = {\x0A    module: logos.runtime.module_name,\x0A    ? instance: logos.runtime.module_instance_id,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    ? expected_execution_revision: uint64,\x0A}\x0A\x0Alogos.runtime_control.start_module_response =\x0A    {\x0A        module: logos.runtime.module_name,\x0A        ? instance: logos.runtime.module_instance_id,\x0A        ? provider: logos.runtime.module_provider_address,\x0A        state: logos.runtime_control.state,\x0A    } /\x0A    { error: logos.runtime_control.error }\x0A\x0Alogos.runtime_control.stop_module_request = {\x0A    module: logos.runtime.module_name,\x0A    ? instance: logos.runtime.module_instance_id,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    ? expected_execution_revision: uint64,\x0A}\x0A\x0Alogos.runtime_control.stop_module_response =\x0A    {\x0A        module: logos.runtime.module_name,\x0A        ? instance: logos.runtime.module_instance_id,\x0A        ? provider: logos.runtime.module_provider_address,\x0A        state: logos.runtime_control.state,\x0A    } /\x0A    { error: logos.runtime_control.error }\x0A\x0Alogos.runtime_control.recover_module_request = {\x0A    module: logos.runtime.module_name,\x0A    instance: logos.runtime.module_instance_id,\x0A    expected_execution_revision: uint64,\x0A}\x0A\x0Alogos.runtime_control.recover_module_response =\x0A    {\x0A        module: logos.runtime.module_name,\x0A        instance: logos.runtime.module_instance_id,\x0A        state: logos.runtime_control.state,\x0A    } /\x0A    { error: logos.runtime_control.error }\x0A\x0Alogos.runtime_control.retire_module_request = {\x0A    target: logos.runtime.module_instance_address,\x0A    expected_execution_revision: uint64,\x0A}\x0A\x0Alogos.runtime_control.retire_module_response =\x0A    {} /\x0A    { error: logos.runtime_control.error }\x0A\x0Alogos.runtime_control.report_failure_request = {\x0A    ? reason: logos.runtime_control.reason,\x0A}\x0A\x0Alogos.runtime_control.report_failure_response = {}\x0A\x0Alogos.runtime_control.shutdown_runtime_request = {}\x0A\x0Alogos.runtime_control.shutdown_runtime_response = {}\x0A\x0Alogos.runtime_control.execution_selection = {\x0A    ? signer: {\x0A        profile: \"logos.package-signing.cose-sign1-slh-dsa-sha2-192s\",\x0A        public_key: bstr .size 48,\x0A    },\x0A    ? package: {\x0A        package: tstr .size (1..128),\x0A        version: tstr .size (1..128),\x0A    },\x0A    implementation:\x0A        { strategy: \"direct_static\" } /\x0A        { strategy: \"direct_dynamic\" } /\x0A        {\x0A            strategy: \"hosted_dynamic\",\x0A            placement: \"process\" / \"sandbox\" / \"container\",\x0A        } /\x0A        { strategy: \"implementation-specific\" },\x0A}\x0A\x0Alogos.runtime_control.get_execution_summary_request = {\x0A    target: logos.runtime.module_instance_address,\x0A}\x0A\x0Alogos.runtime_control.get_execution_summary_response = {\x0A    ? failure: logos.runtime_control.failure_code,\x0A    target: logos.runtime.module_instance_address,\x0A    state: logos.runtime_control.state,\x0A    execution: logos.runtime_control.execution_state,\x0A    ? selection: logos.runtime_control.execution_selection,\x0A    realization: \"current\" / \"absent\" / \"unknown\",\x0A}\x0A\x0Alogos.runtime_control.get_readiness_request = {\x0A    module: logos.runtime.module_name,\x0A    ? instance: logos.runtime.module_instance_id,\x0A    ? provider: logos.runtime.module_provider_address,\x0A}\x0A\x0Alogos.runtime_control.get_readiness_response = {\x0A    ? failure: logos.runtime_control.failure_code,\x0A    module: logos.runtime.module_name,\x0A    ? instance: logos.runtime.module_instance_id,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    ? execution: logos.runtime_control.execution_state,\x0A    state: logos.runtime_control.state,\x0A    ? reason: logos.runtime_control.reason,\x0A}\x0A\x0Alogos.runtime_control.permission_setting = {\x0A    permission: tstr .size (1..128),\x0A    constraints: bstr .size (1..1048576),\x0A}\x0A\x0Alogos.runtime_control.get_execution_permissions_request = {}\x0A\x0Alogos.runtime_control.get_execution_permissions_response = {\x0A    status: \"available\",\x0A    permissions: [* logos.runtime_control.permission_setting],\x0A} / {\x0A    status: \"unavailable\",\x0A}\x0A\x0Alogos.runtime_control.permission_settings_state = {\x0A    revision: uint64,\x0A    permissions: [* logos.runtime_control.permission_setting],\x0A    application: \"pending\" / \"applied\" / \"failed\",\x0A    ? failure: logos.runtime_control.failure_code,\x0A}\x0A\x0Alogos.runtime_control.get_permission_settings_request = {\x0A    target: logos.runtime.module_instance_address,\x0A}\x0A\x0Alogos.runtime_control.get_permission_settings_response = {\x0A    target: logos.runtime.module_instance_address,\x0A    state: logos.runtime_control.permission_settings_state,\x0A}\x0A\x0Alogos.runtime_control.update_permission_settings_request = {\x0A    target: logos.runtime.module_instance_address,\x0A    expected_revision: uint64,\x0A    permissions: [* logos.runtime_control.permission_setting],\x0A}\x0A\x0Alogos.runtime_control.update_permission_settings_response =\x0A    {\x0A        target: logos.runtime.module_instance_address,\x0A        state: logos.runtime_control.permission_settings_state,\x0A    } /\x0A    { error: logos.runtime_control.error }\x0A\x0Alogos.runtime_control.permission_settings_changed_event = {\x0A    target: logos.runtime.module_instance_address,\x0A    state: logos.runtime_control.permission_settings_state,\x0A}\x0A\x0Alogos.runtime_control.get_configuration_schema_request = {\x0A    target: logos.runtime.module_instance_address,\x0A}\x0A\x0Alogos.runtime_control.get_configuration_schema_response = {\x0A    target: logos.runtime.module_instance_address,\x0A    state_revision: uint64,\x0A    schema: logos.module_configuration.schema_binding,\x0A}\x0A\x0Alogos.runtime_control.get_configuration_summary_request = {\x0A    target: logos.runtime.module_instance_address,\x0A}\x0A\x0Alogos.runtime_control.get_configuration_summary_response = {\x0A    target: logos.runtime.module_instance_address,\x0A    state: logos.module_configuration.configuration_state_summary,\x0A}\x0A\x0Alogos.runtime_control.get_configuration_request = {\x0A    target: logos.runtime.module_instance_address,\x0A}\x0A\x0Alogos.runtime_control.get_configuration_response = {\x0A    target: logos.runtime.module_instance_address,\x0A    state: logos.module_configuration.configuration_state,\x0A}\x0A\x0Alogos.runtime_control.update_configuration_request =\x0A    {\x0A        target: logos.runtime.module_instance_address,\x0A        expected_state_revision: uint64,\x0A        expected_schema_commitment: logos.module_configuration.schema_commitment,\x0A        action: \"stage\",\x0A        value: logos.module_configuration.configuration_value,\x0A    } /\x0A    {\x0A        target: logos.runtime.module_instance_address,\x0A        expected_state_revision: uint64,\x0A        expected_schema_commitment: logos.module_configuration.schema_commitment,\x0A        action: \"discard\",\x0A    }\x0A\x0Alogos.runtime_control.update_configuration_response =\x0A    {\x0A        target: logos.runtime.module_instance_address,\x0A        state_revision: uint64,\x0A        ? staged: logos.module_configuration.value_record,\x0A    } /\x0A    { error: logos.runtime_control.error }\x0A\x0Alogos.runtime_control.apply_configuration_request = {\x0A    target: logos.runtime.module_instance_address,\x0A    expected_state_revision: uint64,\x0A}\x0A\x0Alogos.runtime_control.apply_configuration_response =\x0A    {\x0A        target: logos.runtime.module_instance_address,\x0A        state_revision: uint64,\x0A        applied_value_revision: uint64,\x0A    } /\x0A    { error: logos.runtime_control.error }\x0A\x0Alogos.runtime_control.configuration_state_changed_event = {\x0A    target: logos.runtime.module_instance_address,\x0A    state: logos.module_configuration.configuration_state_summary,\x0A}\x0A\x0Alogos.runtime_control.execution_state_changed_event = {\x0A    module: logos.runtime.module_name,\x0A    instance: logos.runtime.module_instance_id,\x0A    execution: logos.runtime_control.execution_state,\x0A}\x0A\x0Alogos.runtime_control.inventory_changed_event = {\x0A    collection: logos.runtime_control.inventory_collection,\x0A}\x0A\x0Alogos.runtime_control.module_state_changed_event = {\x0A    ? failure: logos.runtime_control.failure_code,\x0A    module: logos.runtime.module_name,\x0A    ? instance: logos.runtime.module_instance_id,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    old_state: logos.runtime_control.state,\x0A    new_state: logos.runtime_control.state,\x0A    ? reason: logos.runtime_control.reason,\x0A}\x0A\x0Alogos.runtime_control.route_state_changed_event = {\x0A    route: logos.runtime.route_id,\x0A    old_state: logos.runtime_control.route_state,\x0A    new_state: logos.runtime_control.route_state,\x0A    ? module: logos.runtime.module_name,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    ? reason: logos.runtime_control.reason,\x0A}\x0A"
+  primaryDocument = "; -- metadata --\x0A_module = \"logos_runtime_control\"\x0A\x0Alogos.runtime_control.cursor = tstr .size (1..512)\x0Alogos.runtime_control.inventory_collection =\x0A    \"modules\" / \"routes\" / \"remote-listeners\" / \"provider-exports\"\x0A\x0Alogos.runtime_control.reason = tstr .size (0..512)\x0Alogos.runtime_control.address_profile = tstr .size (1..128)\x0Alogos.runtime_control.decision_id = tstr .size (1..128)\x0Alogos.runtime_control.failure_code = tstr .size (1..64)\x0Alogos.runtime_control.host_name = tstr .size (1..255)\x0Alogos.runtime_control.port = uint16\x0Alogos.runtime_control.path = tstr .size (1..4096)\x0Alogos.runtime_control.server_name = tstr .size (1..255)\x0Alogos.runtime_control.alpn = tstr .size (1..255)\x0A\x0Alogos.runtime_control.state =\x0A    \"unloaded\" /\x0A    \"loaded\" /\x0A    \"ready\" /\x0A    \"stopping\" /\x0A    \"error\"\x0A\x0Alogos.runtime_control.mode =\x0A    \"direct\" /\x0A    \"local-transport\" /\x0A    \"remote-transport\"\x0A\x0Alogos.runtime_control.route_state =\x0A    \"establishing\" /\x0A    \"ready\" /\x0A    \"revoked\" /\x0A    \"failed\" /\x0A    \"closed\"\x0A\x0Alogos.runtime_control.unix_stream_runtime_address = {\x0A    transport: \"unix-stream\",\x0A    path: logos.runtime_control.path,\x0A    ? profile: logos.runtime_control.address_profile,\x0A}\x0A\x0Alogos.runtime_control.tls_tcp_runtime_address = {\x0A    transport: \"tls-tcp\",\x0A    host: logos.runtime_control.host_name,\x0A    port: logos.runtime_control.port,\x0A    ? server_name: logos.runtime_control.server_name,\x0A    ? profile: logos.runtime_control.address_profile,\x0A}\x0A\x0Alogos.runtime_control.quic_runtime_address = {\x0A    transport: \"quic\",\x0A    host: logos.runtime_control.host_name,\x0A    port: logos.runtime_control.port,\x0A    ? server_name: logos.runtime_control.server_name,\x0A    ? alpn: logos.runtime_control.alpn,\x0A    ? profile: logos.runtime_control.address_profile,\x0A}\x0A\x0Alogos.runtime_control.runtime_address =\x0A    logos.runtime_control.unix_stream_runtime_address /\x0A    logos.runtime_control.tls_tcp_runtime_address /\x0A    logos.runtime_control.quic_runtime_address\x0A\x0Alogos.runtime_control.runtime_endpoint = {\x0A    ? runtime_instance_id: logos.runtime.runtime_instance_id,\x0A    address: logos.runtime_control.runtime_address,\x0A}\x0A\x0Alogos.runtime_control.remote_listener_address =\x0A    logos.runtime_control.tls_tcp_runtime_address /\x0A    logos.runtime_control.quic_runtime_address\x0A\x0Alogos.runtime_control.remote_listener_record = {\x0A    address: logos.runtime_control.remote_listener_address,\x0A    enabled: bool,\x0A    runtime_control_enabled: bool,\x0A}\x0A\x0Alogos.runtime_control.provider_export_record = {\x0A    listener: logos.runtime_control.remote_listener_address,\x0A    provider: logos.runtime.module_provider_address,\x0A    enabled: bool,\x0A}\x0A\x0Alogos.runtime_control.remote_provider_target = {\x0A    runtime: logos.runtime_control.runtime_endpoint,\x0A    ? provider: logos.runtime.module_provider_id,\x0A    ? module: logos.runtime.module_name,\x0A}\x0A\x0Alogos.runtime_control.execution_state = {\x0A    revision: uint64,\x0A    intent: \"uninitialized\" / \"requested\" / \"stopped\",\x0A    ? intent_revision: uint64,\x0A}\x0A\x0Alogos.runtime_control.module_record = {\x0A    ? failure: logos.runtime_control.failure_code,\x0A    module: logos.runtime.module_name,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    ? remote: logos.runtime_control.remote_provider_target,\x0A    ? instance: logos.runtime.module_instance_id,\x0A    ? state_assignment: logos.runtime.module_state_assignment_id,\x0A    ? execution: logos.runtime_control.execution_state,\x0A    state: logos.runtime_control.state,\x0A    mode: logos.runtime_control.mode,\x0A    ? primary_contract: logos.schema_commitment,\x0A    ? implements: [* logos.schema_commitment],\x0A    ? extends: [* logos.schema_commitment],\x0A    ? reason: logos.runtime_control.reason,\x0A}\x0A\x0Alogos.runtime_control.invocation_descriptor =\x0A    {\x0A        kind: \"local-transport\",\x0A        profile: \"logos.local.unix-stream\",\x0A        path: logos.runtime_control.path,\x0A        ticket: bstr .size 32,\x0A    } /\x0A    {\x0A        kind: \"remote-transport\",\x0A        runtime: logos.runtime.runtime_instance_id,\x0A        provider: logos.runtime.module_provider_id,\x0A        endpoint: logos.runtime_control.remote_listener_address,\x0A        ticket: bstr .size 32,\x0A    }\x0A\x0Alogos.runtime_control.route_failure = {\x0A    code: logos.runtime_control.failure_code,\x0A    ? message: logos.runtime_control.reason,\x0A}\x0A\x0Alogos.runtime_control.error_code =\x0A    \"stale-revision\" /\x0A    \"configuration-rejected\" /\x0A    \"declaration-unavailable\"\x0A\x0Alogos.runtime_control.error = {\x0A    code: logos.runtime_control.error_code,\x0A    ? current_revision: uint64,\x0A}\x0A\x0Alogos.runtime_control.route_access = {\x0A    ? methods: [* bstr .size 32],\x0A    ? publish_events: [* bstr .size 32],\x0A    ? subscribe_events: [* bstr .size 32],\x0A}\x0A\x0Alogos.runtime_control.provider_requirement_cardinality =\x0A    \"single\" /\x0A    \"all-runtime-visible\"\x0A\x0Alogos.runtime_control.route_record = {\x0A    route: logos.runtime.route_id,\x0A    consumer: logos.runtime.module_instance_address,\x0A    target_provider: logos.runtime.module_provider_address,\x0A    module: logos.runtime.module_name,\x0A    ? instance: logos.runtime.module_instance_id,\x0A    ? expected_contract: logos.schema_commitment,\x0A    access: logos.runtime_control.route_access,\x0A    state: logos.runtime_control.route_state,\x0A    ? invocation: logos.runtime_control.invocation_descriptor,\x0A    ? decision_id: logos.runtime_control.decision_id,\x0A    ? expires_at: uint64,\x0A    ? failure: logos.runtime_control.route_failure,\x0A}\x0A\x0Alogos.runtime_control.establish_route_request = {\x0A    request_key: tstr .size (1..128),\x0A    contract: logos.schema_commitment,\x0A    cardinality: logos.runtime_control.provider_requirement_cardinality,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    access: logos.runtime_control.route_access,\x0A}\x0A\x0Alogos.runtime_control.route_continuation = {\x0A    provider: logos.runtime.module_provider_address,\x0A    target: logos.runtime_control.remote_provider_target,\x0A}\x0A\x0Alogos.runtime_control.establish_route_response = {\x0A    routes: [* logos.runtime_control.route_record],\x0A    continuations: [* logos.runtime_control.route_continuation],\x0A    partial: bool,\x0A}\x0A\x0Alogos.runtime_control.renew_route_request = {\x0A    request_key: tstr .size (1..128),\x0A    route: logos.runtime.route_id,\x0A}\x0A\x0Alogos.runtime_control.renew_route_response = {\x0A    route: logos.runtime_control.route_record,\x0A}\x0A\x0Alogos.runtime_control.describe_provider_request = {\x0A    provider: logos.runtime.module_provider_address,\x0A}\x0A\x0Alogos.runtime_control.describe_provider_response = {\x0A    provider: logos.runtime.module_provider_address,\x0A    surface: bstr .size (1..8388608),\x0A}\x0A\x0Alogos.runtime_control.get_self_request = {}\x0A\x0Alogos.runtime_control.get_self_response = {\x0A    consumer: logos.runtime.module_instance_address,\x0A}\x0A\x0Alogos.runtime_control.list_modules_request = {\x0A    ? module: logos.runtime.module_name,\x0A    ? instance: logos.runtime.module_instance_id,\x0A    ? cursor: logos.runtime_control.cursor,\x0A    ? limit: uint16,\x0A}\x0A\x0Alogos.runtime_control.list_modules_response = {\x0A    modules: [* logos.runtime_control.module_record],\x0A    ? next_cursor: logos.runtime_control.cursor,\x0A}\x0A\x0Alogos.runtime_control.list_routes_request = {\x0A    ? module: logos.runtime.module_name,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    ? cursor: logos.runtime_control.cursor,\x0A    ? limit: uint16,\x0A}\x0A\x0Alogos.runtime_control.list_routes_response = {\x0A    routes: [* logos.runtime_control.route_record],\x0A    ? next_cursor: logos.runtime_control.cursor,\x0A}\x0A\x0Alogos.runtime_control.list_remote_listeners_request = {\x0A    ? cursor: logos.runtime_control.cursor,\x0A    ? limit: uint16,\x0A}\x0A\x0Alogos.runtime_control.list_remote_listeners_response = {\x0A    listeners: [* logos.runtime_control.remote_listener_record],\x0A    ? next_cursor: logos.runtime_control.cursor,\x0A}\x0A\x0Alogos.runtime_control.set_remote_listener_request = {\x0A    listener: logos.runtime_control.remote_listener_record,\x0A}\x0A\x0Alogos.runtime_control.set_remote_listener_response = {\x0A    listener: logos.runtime_control.remote_listener_record,\x0A}\x0A\x0Alogos.runtime_control.list_provider_exports_request = {\x0A    ? listener: logos.runtime_control.remote_listener_address,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    ? cursor: logos.runtime_control.cursor,\x0A    ? limit: uint16,\x0A}\x0A\x0Alogos.runtime_control.list_provider_exports_response = {\x0A    exports: [* logos.runtime_control.provider_export_record],\x0A    ? next_cursor: logos.runtime_control.cursor,\x0A}\x0A\x0Alogos.runtime_control.set_provider_export_request = {\x0A    export: logos.runtime_control.provider_export_record,\x0A}\x0A\x0Alogos.runtime_control.set_provider_export_response = {\x0A    export: logos.runtime_control.provider_export_record,\x0A}\x0A\x0Alogos.runtime_control.close_route_request = {\x0A    route: logos.runtime.route_id,\x0A    ? reason: logos.runtime_control.reason,\x0A}\x0A\x0Alogos.runtime_control.close_route_response = {\x0A    route: logos.runtime.route_id,\x0A    state: logos.runtime_control.route_state,\x0A}\x0A\x0Alogos.runtime_control.create_module_request = {\x0A    request_key: tstr .size (1..128),\x0A    module: logos.runtime.module_name,\x0A}\x0A\x0Alogos.runtime_control.create_module_response =\x0A    {\x0A        module: logos.runtime.module_name,\x0A        instance: logos.runtime.module_instance_id,\x0A    } /\x0A    { error: logos.runtime_control.error }\x0A\x0Alogos.runtime_control.start_module_request = {\x0A    module: logos.runtime.module_name,\x0A    ? instance: logos.runtime.module_instance_id,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    ? expected_execution_revision: uint64,\x0A}\x0A\x0Alogos.runtime_control.start_module_response =\x0A    {\x0A        module: logos.runtime.module_name,\x0A        ? instance: logos.runtime.module_instance_id,\x0A        ? provider: logos.runtime.module_provider_address,\x0A        state: logos.runtime_control.state,\x0A    } /\x0A    { error: logos.runtime_control.error }\x0A\x0Alogos.runtime_control.stop_module_request = {\x0A    module: logos.runtime.module_name,\x0A    ? instance: logos.runtime.module_instance_id,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    ? expected_execution_revision: uint64,\x0A}\x0A\x0Alogos.runtime_control.stop_module_response =\x0A    {\x0A        module: logos.runtime.module_name,\x0A        ? instance: logos.runtime.module_instance_id,\x0A        ? provider: logos.runtime.module_provider_address,\x0A        state: logos.runtime_control.state,\x0A    } /\x0A    { error: logos.runtime_control.error }\x0A\x0Alogos.runtime_control.recover_module_request = {\x0A    module: logos.runtime.module_name,\x0A    instance: logos.runtime.module_instance_id,\x0A    expected_execution_revision: uint64,\x0A}\x0A\x0Alogos.runtime_control.recover_module_response =\x0A    {\x0A        module: logos.runtime.module_name,\x0A        instance: logos.runtime.module_instance_id,\x0A        state: logos.runtime_control.state,\x0A    } /\x0A    { error: logos.runtime_control.error }\x0A\x0Alogos.runtime_control.retire_module_request = {\x0A    target: logos.runtime.module_instance_address,\x0A    expected_execution_revision: uint64,\x0A}\x0A\x0Alogos.runtime_control.retire_module_response =\x0A    {} /\x0A    { error: logos.runtime_control.error }\x0A\x0Alogos.runtime_control.report_failure_request = {\x0A    ? reason: logos.runtime_control.reason,\x0A}\x0A\x0Alogos.runtime_control.report_failure_response = {}\x0A\x0Alogos.runtime_control.shutdown_runtime_request = {}\x0A\x0Alogos.runtime_control.shutdown_runtime_response = {}\x0A\x0Alogos.runtime_control.execution_selection = {\x0A    ? signer: {\x0A        profile: \"logos.package-signing.cose-sign1-slh-dsa-sha2-192s\",\x0A        public_key: bstr .size 48,\x0A    },\x0A    ? package: {\x0A        package: tstr .size (1..128),\x0A        version: tstr .size (1..128),\x0A    },\x0A    implementation:\x0A        { strategy: \"direct_static\" } /\x0A        { strategy: \"direct_dynamic\" } /\x0A        {\x0A            strategy: \"hosted_dynamic\",\x0A            placement: \"process\" / \"sandbox\" / \"container\",\x0A            ? shared_host: true,\x0A        } /\x0A        { strategy: \"implementation-specific\" },\x0A}\x0A\x0Alogos.runtime_control.get_execution_summary_request = {\x0A    target: logos.runtime.module_instance_address,\x0A}\x0A\x0Alogos.runtime_control.get_execution_summary_response = {\x0A    ? failure: logos.runtime_control.failure_code,\x0A    target: logos.runtime.module_instance_address,\x0A    state: logos.runtime_control.state,\x0A    execution: logos.runtime_control.execution_state,\x0A    ? selection: logos.runtime_control.execution_selection,\x0A    realization: \"current\" / \"absent\" / \"unknown\",\x0A}\x0A\x0Alogos.runtime_control.get_readiness_request = {\x0A    module: logos.runtime.module_name,\x0A    ? instance: logos.runtime.module_instance_id,\x0A    ? provider: logos.runtime.module_provider_address,\x0A}\x0A\x0Alogos.runtime_control.get_readiness_response = {\x0A    ? failure: logos.runtime_control.failure_code,\x0A    module: logos.runtime.module_name,\x0A    ? instance: logos.runtime.module_instance_id,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    ? execution: logos.runtime_control.execution_state,\x0A    state: logos.runtime_control.state,\x0A    ? reason: logos.runtime_control.reason,\x0A}\x0A\x0Alogos.runtime_control.permission_setting = {\x0A    permission: tstr .size (1..128),\x0A    constraints: bstr .size (1..1048576),\x0A}\x0A\x0Alogos.runtime_control.get_execution_permissions_request = {}\x0A\x0Alogos.runtime_control.get_execution_permissions_response = {\x0A    status: \"available\",\x0A    permissions: [* logos.runtime_control.permission_setting],\x0A} / {\x0A    status: \"unavailable\",\x0A}\x0A\x0Alogos.runtime_control.permission_settings_state = {\x0A    revision: uint64,\x0A    permissions: [* logos.runtime_control.permission_setting],\x0A    application: \"pending\" / \"applied\" / \"failed\",\x0A    ? failure: logos.runtime_control.failure_code,\x0A}\x0A\x0Alogos.runtime_control.get_permission_settings_request = {\x0A    target: logos.runtime.module_instance_address,\x0A}\x0A\x0Alogos.runtime_control.get_permission_settings_response = {\x0A    target: logos.runtime.module_instance_address,\x0A    state: logos.runtime_control.permission_settings_state,\x0A}\x0A\x0Alogos.runtime_control.update_permission_settings_request = {\x0A    target: logos.runtime.module_instance_address,\x0A    expected_revision: uint64,\x0A    permissions: [* logos.runtime_control.permission_setting],\x0A}\x0A\x0Alogos.runtime_control.update_permission_settings_response =\x0A    {\x0A        target: logos.runtime.module_instance_address,\x0A        state: logos.runtime_control.permission_settings_state,\x0A    } /\x0A    { error: logos.runtime_control.error }\x0A\x0Alogos.runtime_control.permission_settings_changed_event = {\x0A    target: logos.runtime.module_instance_address,\x0A    state: logos.runtime_control.permission_settings_state,\x0A}\x0A\x0Alogos.runtime_control.get_configuration_schema_request = {\x0A    target: logos.runtime.module_instance_address,\x0A}\x0A\x0Alogos.runtime_control.get_configuration_schema_response = {\x0A    target: logos.runtime.module_instance_address,\x0A    state_revision: uint64,\x0A    schema: logos.module_configuration.schema_binding,\x0A}\x0A\x0Alogos.runtime_control.get_configuration_summary_request = {\x0A    target: logos.runtime.module_instance_address,\x0A}\x0A\x0Alogos.runtime_control.get_configuration_summary_response = {\x0A    target: logos.runtime.module_instance_address,\x0A    state: logos.module_configuration.configuration_state_summary,\x0A}\x0A\x0Alogos.runtime_control.get_configuration_request = {\x0A    target: logos.runtime.module_instance_address,\x0A}\x0A\x0Alogos.runtime_control.get_configuration_response = {\x0A    target: logos.runtime.module_instance_address,\x0A    state: logos.module_configuration.configuration_state,\x0A}\x0A\x0Alogos.runtime_control.update_configuration_request =\x0A    {\x0A        target: logos.runtime.module_instance_address,\x0A        expected_state_revision: uint64,\x0A        expected_schema_commitment: logos.module_configuration.schema_commitment,\x0A        action: \"stage\",\x0A        value: logos.module_configuration.configuration_value,\x0A    } /\x0A    {\x0A        target: logos.runtime.module_instance_address,\x0A        expected_state_revision: uint64,\x0A        expected_schema_commitment: logos.module_configuration.schema_commitment,\x0A        action: \"discard\",\x0A    }\x0A\x0Alogos.runtime_control.update_configuration_response =\x0A    {\x0A        target: logos.runtime.module_instance_address,\x0A        state_revision: uint64,\x0A        ? staged: logos.module_configuration.value_record,\x0A    } /\x0A    { error: logos.runtime_control.error }\x0A\x0Alogos.runtime_control.apply_configuration_request = {\x0A    target: logos.runtime.module_instance_address,\x0A    expected_state_revision: uint64,\x0A}\x0A\x0Alogos.runtime_control.apply_configuration_response =\x0A    {\x0A        target: logos.runtime.module_instance_address,\x0A        state_revision: uint64,\x0A        applied_value_revision: uint64,\x0A    } /\x0A    { error: logos.runtime_control.error }\x0A\x0Alogos.runtime_control.configuration_state_changed_event = {\x0A    target: logos.runtime.module_instance_address,\x0A    state: logos.module_configuration.configuration_state_summary,\x0A}\x0A\x0Alogos.runtime_control.execution_state_changed_event = {\x0A    module: logos.runtime.module_name,\x0A    instance: logos.runtime.module_instance_id,\x0A    execution: logos.runtime_control.execution_state,\x0A}\x0A\x0Alogos.runtime_control.inventory_changed_event = {\x0A    collection: logos.runtime_control.inventory_collection,\x0A}\x0A\x0Alogos.runtime_control.module_state_changed_event = {\x0A    ? failure: logos.runtime_control.failure_code,\x0A    module: logos.runtime.module_name,\x0A    ? instance: logos.runtime.module_instance_id,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    old_state: logos.runtime_control.state,\x0A    new_state: logos.runtime_control.state,\x0A    ? reason: logos.runtime_control.reason,\x0A}\x0A\x0Alogos.runtime_control.route_state_changed_event = {\x0A    route: logos.runtime.route_id,\x0A    old_state: logos.runtime_control.route_state,\x0A    new_state: logos.runtime_control.route_state,\x0A    ? module: logos.runtime.module_name,\x0A    ? provider: logos.runtime.module_provider_address,\x0A    ? reason: logos.runtime_control.reason,\x0A}\x0A"
   interfaceDocuments: array[0, string] = []
   supportingDocuments: array[2, string] = ["logos.module_configuration.schema_commitment = {\x0A  commitment_model: \"logos.commitment-model.2026-10\",\x0A  schema_root: bstr .size 32,\x0A  schema_subtree_root: bstr .size 32,\x0A  hash_profile: \"logos.hash-profile.2026-08.choice-index\",\x0A  hash_suite: \"logos.hash-suite.blake3-256\",\x0A}\x0A\x0Alogos.module_configuration.value_commitment = {\x0A  schema_subtree_root: bstr .size 32,\x0A  value_root: bstr .size 32,\x0A}\x0A\x0Alogos.module_configuration.configuration_value =\x0A  bstr .size (1..8388608)\x0A\x0Alogos.module_configuration.schema_binding = {\x0A  document: tstr .size (1..1048576),\x0A  root: tstr .size (1..255),\x0A  schema_commitment: logos.module_configuration.schema_commitment,\x0A  ? live_reconfiguration: true,\x0A}\x0A\x0Alogos.module_configuration.configuration_declaration = {\x0A  schema: logos.module_configuration.schema_binding,\x0A  ? default_value: logos.module_configuration.configuration_value,\x0A}\x0A\x0Alogos.module_configuration.provenance =\x0A  \"package-default\" /\x0A  \"protected-provisioning\" /\x0A  \"runtime-control-update\"\x0A\x0Alogos.module_configuration.value_record = {\x0A  value: logos.module_configuration.configuration_value,\x0A  schema_commitment: logos.module_configuration.schema_commitment,\x0A  value_commitment: logos.module_configuration.value_commitment,\x0A  value_revision: uint64,\x0A  provenance: logos.module_configuration.provenance,\x0A}\x0A\x0Alogos.module_configuration.value_record_metadata = {\x0A  schema_commitment: logos.module_configuration.schema_commitment,\x0A  value_commitment: logos.module_configuration.value_commitment,\x0A  value_revision: uint64,\x0A  provenance: logos.module_configuration.provenance,\x0A}\x0A\x0Alogos.module_configuration.configuration_state = {\x0A  state_revision: uint64,\x0A  schema_commitment: logos.module_configuration.schema_commitment,\x0A  ? current: logos.module_configuration.value_record,\x0A  ? staged: logos.module_configuration.value_record,\x0A}\x0A\x0Alogos.module_configuration.configuration_state_summary = {\x0A  state_revision: uint64,\x0A  ? schema_commitment: logos.module_configuration.schema_commitment,\x0A  ? current: logos.module_configuration.value_record_metadata,\x0A  ? staged: logos.module_configuration.value_record_metadata,\x0A}\x0A\x0Alogos.module_configuration.configuration_input = {\x0A  value: logos.module_configuration.configuration_value,\x0A  schema_commitment: logos.module_configuration.schema_commitment,\x0A  value_revision: uint64,\x0A}\x0A", "logos.runtime.module_name = tstr .size (1..64)\x0Alogos.runtime.runtime_instance_id = tstr .size (1..128)\x0Alogos.runtime.module_instance_id = tstr .size (1..128)\x0Alogos.runtime.module_provider_id = tstr .size (1..128)\x0Alogos.runtime.route_id = tstr .size (1..128)\x0Alogos.runtime.module_state_assignment_id = tstr .size (1..128)\x0A\x0Alogos.runtime.module_instance_address = {\x0A    runtime_instance_id: logos.runtime.runtime_instance_id,\x0A    module_instance_id: logos.runtime.module_instance_id,\x0A}\x0A\x0Alogos.runtime.module_provider_address = {\x0A    ? runtime_instance_id: logos.runtime.runtime_instance_id,\x0A    provider: logos.runtime.module_provider_id,\x0A}\x0A"]
 
@@ -155,6 +155,7 @@ type
 
   LogosNSRuntimeControlExecutionSelectionImplementationARHostedDynamicMap* = object
     placement*: LogosNSRuntimeControlExecutionSelectionImplementationARHostedDynamicPlacementChoice
+    shared_host*: Opt[bool]
     strategy*: string = "hosted_dynamic"
 
   LogosNSRuntimeControlExecutionSelectionImplementationARImplementationSpecificMap* = object
@@ -2061,12 +2062,19 @@ proc fromChecked*(T: type LogosNSRuntimeControlExecutionSelectionImplementationA
 
 proc stepEncLogosNSRuntimeControlExecutionSelectionImplementationARHostedDynamicMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
   let x {.used.} = cast[ptr LogosNSRuntimeControlExecutionSelectionImplementationARHostedDynamicMap](src)
-  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](2))
+  var n = 2
+  if x.shared_host.isSome:
+    inc n
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](n))
   dst[] = node
   var k = 0
   node.entries[k].key = cbor("placement")
   w.later(stepEncLogosNSRuntimeControlExecutionSelectionImplementationARHostedDynamicPlacementChoice, addr x.placement, addr node.entries[k].value)
   inc k
+  if x.shared_host.isSome:
+    node.entries[k].key = cbor("shared_host")
+    node.entries[k].value = cbor(true)
+    inc k
   node.entries[k].key = cbor("strategy")
   node.entries[k].value = cbor("hosted_dynamic")
   inc k
@@ -2076,6 +2084,9 @@ proc stepDecLogosNSRuntimeControlExecutionSelectionImplementationARHostedDynamic
   r[] = LogosNSRuntimeControlExecutionSelectionImplementationARHostedDynamicMap()
   let f25 = v.lookup("placement").get
   w.later(stepDecLogosNSRuntimeControlExecutionSelectionImplementationARHostedDynamicPlacementChoice, f25, addr r.placement)
+  let f26 = v.lookup("shared_host")
+  if f26.isSome:
+    r.shared_host = Opt.some(true)
 
 proc toCbor*(x: LogosNSRuntimeControlExecutionSelectionImplementationARHostedDynamicMap): CborValue =
   runEnc(stepEncLogosNSRuntimeControlExecutionSelectionImplementationARHostedDynamicMap, addr x)
@@ -2220,16 +2231,16 @@ proc stepEncLogosNSRuntimeControlExecutionSelection*(w: var EncWork, src: pointe
 proc stepDecLogosNSRuntimeControlExecutionSelection*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlExecutionSelection](dst)
   r[] = LogosNSRuntimeControlExecutionSelection()
-  let f26 = v.lookup("implementation").get
-  w.later(stepDecLogosNSRuntimeControlExecutionSelectionImplementationChoice, f26, addr r.implementation)
-  let f27 = v.lookup("package")
-  if f27.isSome:
-    r.package = Opt.some(default(LogosNSRuntimeControlExecutionSelectionPackageMap))
-    w.later(stepDecLogosNSRuntimeControlExecutionSelectionPackageMap, f27.get, addr r.package.get)
-  let f28 = v.lookup("signer")
+  let f27 = v.lookup("implementation").get
+  w.later(stepDecLogosNSRuntimeControlExecutionSelectionImplementationChoice, f27, addr r.implementation)
+  let f28 = v.lookup("package")
   if f28.isSome:
+    r.package = Opt.some(default(LogosNSRuntimeControlExecutionSelectionPackageMap))
+    w.later(stepDecLogosNSRuntimeControlExecutionSelectionPackageMap, f28.get, addr r.package.get)
+  let f29 = v.lookup("signer")
+  if f29.isSome:
     r.signer = Opt.some(default(LogosNSRuntimeControlExecutionSelectionSignerMap))
-    w.later(stepDecLogosNSRuntimeControlExecutionSelectionSignerMap, f28.get, addr r.signer.get)
+    w.later(stepDecLogosNSRuntimeControlExecutionSelectionSignerMap, f29.get, addr r.signer.get)
 
 proc toCbor*(x: LogosNSRuntimeControlExecutionSelection): CborValue =
   runEnc(stepEncLogosNSRuntimeControlExecutionSelection, addr x)
@@ -2291,11 +2302,11 @@ proc stepEncLogosNSRuntimeControlExecutionState*(w: var EncWork, src: pointer, d
 proc stepDecLogosNSRuntimeControlExecutionState*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlExecutionState](dst)
   r[] = LogosNSRuntimeControlExecutionState()
-  let f29 = v.lookup("intent").get
-  w.later(stepDecLogosNSRuntimeControlExecutionStateIntentChoice, f29, addr r.intent)
-  let f30 = v.lookup("intent_revision")
-  if f30.isSome:
-    r.intent_revision = Opt.some(uint64(f30.get.uint))
+  let f30 = v.lookup("intent").get
+  w.later(stepDecLogosNSRuntimeControlExecutionStateIntentChoice, f30, addr r.intent)
+  let f31 = v.lookup("intent_revision")
+  if f31.isSome:
+    r.intent_revision = Opt.some(uint64(f31.get.uint))
   r.revision = uint64(v.lookup("revision").get.uint)
 
 proc toCbor*(x: LogosNSRuntimeControlExecutionState): CborValue =
@@ -2324,8 +2335,8 @@ proc stepEncLogosNSRuntimeControlExecutionStateChangedEvent*(w: var EncWork, src
 proc stepDecLogosNSRuntimeControlExecutionStateChangedEvent*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlExecutionStateChangedEvent](dst)
   r[] = LogosNSRuntimeControlExecutionStateChangedEvent()
-  let f31 = v.lookup("execution").get
-  w.later(stepDecLogosNSRuntimeControlExecutionState, f31, addr r.execution)
+  let f32 = v.lookup("execution").get
+  w.later(stepDecLogosNSRuntimeControlExecutionState, f32, addr r.execution)
   r.instance = decLogosNSRuntimeModuleInstanceId(v.lookup("instance").get)
   r.module = decLogosNSRuntimeModuleName(v.lookup("module").get)
 
@@ -2355,8 +2366,8 @@ proc stepEncLogosNSRuntimeControlGetConfigurationRequest*(w: var EncWork, src: p
 proc stepDecLogosNSRuntimeControlGetConfigurationRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlGetConfigurationRequest](dst)
   r[] = LogosNSRuntimeControlGetConfigurationRequest()
-  let f32 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f32, addr r.target)
+  let f33 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f33, addr r.target)
 
 proc toCbor*(x: LogosNSRuntimeControlGetConfigurationRequest): CborValue =
   runEnc(stepEncLogosNSRuntimeControlGetConfigurationRequest, addr x)
@@ -2381,10 +2392,10 @@ proc stepEncLogosNSRuntimeControlGetConfigurationResponse*(w: var EncWork, src: 
 proc stepDecLogosNSRuntimeControlGetConfigurationResponse*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlGetConfigurationResponse](dst)
   r[] = LogosNSRuntimeControlGetConfigurationResponse()
-  let f33 = v.lookup("state").get
-  w.later(stepDecLogosNSModuleConfigurationConfigurationState, f33, addr r.state)
-  let f34 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f34, addr r.target)
+  let f34 = v.lookup("state").get
+  w.later(stepDecLogosNSModuleConfigurationConfigurationState, f34, addr r.state)
+  let f35 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f35, addr r.target)
 
 proc toCbor*(x: LogosNSRuntimeControlGetConfigurationResponse): CborValue =
   runEnc(stepEncLogosNSRuntimeControlGetConfigurationResponse, addr x)
@@ -2406,8 +2417,8 @@ proc stepEncLogosNSRuntimeControlGetConfigurationSchemaRequest*(w: var EncWork, 
 proc stepDecLogosNSRuntimeControlGetConfigurationSchemaRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlGetConfigurationSchemaRequest](dst)
   r[] = LogosNSRuntimeControlGetConfigurationSchemaRequest()
-  let f35 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f35, addr r.target)
+  let f36 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f36, addr r.target)
 
 proc toCbor*(x: LogosNSRuntimeControlGetConfigurationSchemaRequest): CborValue =
   runEnc(stepEncLogosNSRuntimeControlGetConfigurationSchemaRequest, addr x)
@@ -2435,11 +2446,11 @@ proc stepEncLogosNSRuntimeControlGetConfigurationSchemaResponse*(w: var EncWork,
 proc stepDecLogosNSRuntimeControlGetConfigurationSchemaResponse*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlGetConfigurationSchemaResponse](dst)
   r[] = LogosNSRuntimeControlGetConfigurationSchemaResponse()
-  let f36 = v.lookup("schema").get
-  w.later(stepDecLogosNSModuleConfigurationSchemaBinding, f36, addr r.schema)
+  let f37 = v.lookup("schema").get
+  w.later(stepDecLogosNSModuleConfigurationSchemaBinding, f37, addr r.schema)
   r.state_revision = uint64(v.lookup("state_revision").get.uint)
-  let f37 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f37, addr r.target)
+  let f38 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f38, addr r.target)
 
 proc toCbor*(x: LogosNSRuntimeControlGetConfigurationSchemaResponse): CborValue =
   runEnc(stepEncLogosNSRuntimeControlGetConfigurationSchemaResponse, addr x)
@@ -2461,8 +2472,8 @@ proc stepEncLogosNSRuntimeControlGetConfigurationSummaryRequest*(w: var EncWork,
 proc stepDecLogosNSRuntimeControlGetConfigurationSummaryRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlGetConfigurationSummaryRequest](dst)
   r[] = LogosNSRuntimeControlGetConfigurationSummaryRequest()
-  let f38 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f38, addr r.target)
+  let f39 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f39, addr r.target)
 
 proc toCbor*(x: LogosNSRuntimeControlGetConfigurationSummaryRequest): CborValue =
   runEnc(stepEncLogosNSRuntimeControlGetConfigurationSummaryRequest, addr x)
@@ -2487,10 +2498,10 @@ proc stepEncLogosNSRuntimeControlGetConfigurationSummaryResponse*(w: var EncWork
 proc stepDecLogosNSRuntimeControlGetConfigurationSummaryResponse*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlGetConfigurationSummaryResponse](dst)
   r[] = LogosNSRuntimeControlGetConfigurationSummaryResponse()
-  let f39 = v.lookup("state").get
-  w.later(stepDecLogosNSModuleConfigurationConfigurationStateSummary, f39, addr r.state)
-  let f40 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f40, addr r.target)
+  let f40 = v.lookup("state").get
+  w.later(stepDecLogosNSModuleConfigurationConfigurationStateSummary, f40, addr r.state)
+  let f41 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f41, addr r.target)
 
 proc toCbor*(x: LogosNSRuntimeControlGetConfigurationSummaryResponse): CborValue =
   runEnc(stepEncLogosNSRuntimeControlGetConfigurationSummaryResponse, addr x)
@@ -2523,10 +2534,10 @@ proc stepEncLogosNSRuntimeControlGetExecutionPermissionsResponseARAvailableMap*(
   dst[] = node
   var k = 0
   node.entries[k].key = cbor("permissions")
-  let a41 = newCborArray(x.permissions.len)
-  node.entries[k].value = a41
-  for i42 in 0 ..< x.permissions.len:
-    w.later(stepEncLogosNSRuntimeControlPermissionSetting, addr x.permissions[i42], addr a41.items[i42])
+  let a42 = newCborArray(x.permissions.len)
+  node.entries[k].value = a42
+  for i43 in 0 ..< x.permissions.len:
+    w.later(stepEncLogosNSRuntimeControlPermissionSetting, addr x.permissions[i43], addr a42.items[i43])
   inc k
   node.entries[k].key = cbor("status")
   node.entries[k].value = cbor("available")
@@ -2535,10 +2546,10 @@ proc stepEncLogosNSRuntimeControlGetExecutionPermissionsResponseARAvailableMap*(
 proc stepDecLogosNSRuntimeControlGetExecutionPermissionsResponseARAvailableMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlGetExecutionPermissionsResponseARAvailableMap](dst)
   r[] = LogosNSRuntimeControlGetExecutionPermissionsResponseARAvailableMap()
-  let f43 = v.lookup("permissions").get
-  r.permissions.setLen(f43.items.len)
-  for i44 in 0 ..< f43.items.len:
-    w.later(stepDecLogosNSRuntimeControlPermissionSetting, f43.items[i44], addr r.permissions[i44])
+  let f44 = v.lookup("permissions").get
+  r.permissions.setLen(f44.items.len)
+  for i45 in 0 ..< f44.items.len:
+    w.later(stepDecLogosNSRuntimeControlPermissionSetting, f44.items[i45], addr r.permissions[i45])
 
 proc toCbor*(x: LogosNSRuntimeControlGetExecutionPermissionsResponseARAvailableMap): CborValue =
   runEnc(stepEncLogosNSRuntimeControlGetExecutionPermissionsResponseARAvailableMap, addr x)
@@ -2609,8 +2620,8 @@ proc stepEncLogosNSRuntimeControlGetExecutionSummaryRequest*(w: var EncWork, src
 proc stepDecLogosNSRuntimeControlGetExecutionSummaryRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlGetExecutionSummaryRequest](dst)
   r[] = LogosNSRuntimeControlGetExecutionSummaryRequest()
-  let f45 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f45, addr r.target)
+  let f46 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f46, addr r.target)
 
 proc toCbor*(x: LogosNSRuntimeControlGetExecutionSummaryRequest): CborValue =
   runEnc(stepEncLogosNSRuntimeControlGetExecutionSummaryRequest, addr x)
@@ -2684,21 +2695,21 @@ proc stepEncLogosNSRuntimeControlGetExecutionSummaryResponse*(w: var EncWork, sr
 proc stepDecLogosNSRuntimeControlGetExecutionSummaryResponse*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlGetExecutionSummaryResponse](dst)
   r[] = LogosNSRuntimeControlGetExecutionSummaryResponse()
-  let f46 = v.lookup("execution").get
-  w.later(stepDecLogosNSRuntimeControlExecutionState, f46, addr r.execution)
-  let f47 = v.lookup("failure")
-  if f47.isSome:
-    r.failure = Opt.some(decLogosNSRuntimeControlFailureCode(f47.get))
-  let f48 = v.lookup("realization").get
-  w.later(stepDecLogosNSRuntimeControlGetExecutionSummaryResponseRealizationChoice, f48, addr r.realization)
-  let f49 = v.lookup("selection")
-  if f49.isSome:
+  let f47 = v.lookup("execution").get
+  w.later(stepDecLogosNSRuntimeControlExecutionState, f47, addr r.execution)
+  let f48 = v.lookup("failure")
+  if f48.isSome:
+    r.failure = Opt.some(decLogosNSRuntimeControlFailureCode(f48.get))
+  let f49 = v.lookup("realization").get
+  w.later(stepDecLogosNSRuntimeControlGetExecutionSummaryResponseRealizationChoice, f49, addr r.realization)
+  let f50 = v.lookup("selection")
+  if f50.isSome:
     r.selection = Opt.some(default(LogosNSRuntimeControlExecutionSelection))
-    w.later(stepDecLogosNSRuntimeControlExecutionSelection, f49.get, addr r.selection.get)
-  let f50 = v.lookup("state").get
-  w.later(stepDecLogosNSRuntimeControlState, f50, addr r.state)
-  let f51 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f51, addr r.target)
+    w.later(stepDecLogosNSRuntimeControlExecutionSelection, f50.get, addr r.selection.get)
+  let f51 = v.lookup("state").get
+  w.later(stepDecLogosNSRuntimeControlState, f51, addr r.state)
+  let f52 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f52, addr r.target)
 
 proc toCbor*(x: LogosNSRuntimeControlGetExecutionSummaryResponse): CborValue =
   runEnc(stepEncLogosNSRuntimeControlGetExecutionSummaryResponse, addr x)
@@ -2720,8 +2731,8 @@ proc stepEncLogosNSRuntimeControlGetPermissionSettingsRequest*(w: var EncWork, s
 proc stepDecLogosNSRuntimeControlGetPermissionSettingsRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlGetPermissionSettingsRequest](dst)
   r[] = LogosNSRuntimeControlGetPermissionSettingsRequest()
-  let f52 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f52, addr r.target)
+  let f53 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f53, addr r.target)
 
 proc toCbor*(x: LogosNSRuntimeControlGetPermissionSettingsRequest): CborValue =
   runEnc(stepEncLogosNSRuntimeControlGetPermissionSettingsRequest, addr x)
@@ -2746,10 +2757,10 @@ proc stepEncLogosNSRuntimeControlGetPermissionSettingsResponse*(w: var EncWork, 
 proc stepDecLogosNSRuntimeControlGetPermissionSettingsResponse*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlGetPermissionSettingsResponse](dst)
   r[] = LogosNSRuntimeControlGetPermissionSettingsResponse()
-  let f53 = v.lookup("state").get
-  w.later(stepDecLogosNSRuntimeControlPermissionSettingsState, f53, addr r.state)
-  let f54 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f54, addr r.target)
+  let f54 = v.lookup("state").get
+  w.later(stepDecLogosNSRuntimeControlPermissionSettingsState, f54, addr r.state)
+  let f55 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f55, addr r.target)
 
 proc toCbor*(x: LogosNSRuntimeControlGetPermissionSettingsResponse): CborValue =
   runEnc(stepEncLogosNSRuntimeControlGetPermissionSettingsResponse, addr x)
@@ -2784,14 +2795,14 @@ proc stepEncLogosNSRuntimeControlGetReadinessRequest*(w: var EncWork, src: point
 proc stepDecLogosNSRuntimeControlGetReadinessRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlGetReadinessRequest](dst)
   r[] = LogosNSRuntimeControlGetReadinessRequest()
-  let f55 = v.lookup("instance")
-  if f55.isSome:
-    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f55.get))
-  r.module = decLogosNSRuntimeModuleName(v.lookup("module").get)
-  let f56 = v.lookup("provider")
+  let f56 = v.lookup("instance")
   if f56.isSome:
+    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f56.get))
+  r.module = decLogosNSRuntimeModuleName(v.lookup("module").get)
+  let f57 = v.lookup("provider")
+  if f57.isSome:
     r.provider = Opt.some(default(LogosNSRuntimeModuleProviderAddress))
-    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f56.get, addr r.provider.get)
+    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f57.get, addr r.provider.get)
 
 proc toCbor*(x: LogosNSRuntimeControlGetReadinessRequest): CborValue =
   runEnc(stepEncLogosNSRuntimeControlGetReadinessRequest, addr x)
@@ -2847,26 +2858,26 @@ proc stepEncLogosNSRuntimeControlGetReadinessResponse*(w: var EncWork, src: poin
 proc stepDecLogosNSRuntimeControlGetReadinessResponse*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlGetReadinessResponse](dst)
   r[] = LogosNSRuntimeControlGetReadinessResponse()
-  let f57 = v.lookup("execution")
-  if f57.isSome:
-    r.execution = Opt.some(default(LogosNSRuntimeControlExecutionState))
-    w.later(stepDecLogosNSRuntimeControlExecutionState, f57.get, addr r.execution.get)
-  let f58 = v.lookup("failure")
+  let f58 = v.lookup("execution")
   if f58.isSome:
-    r.failure = Opt.some(decLogosNSRuntimeControlFailureCode(f58.get))
-  let f59 = v.lookup("instance")
+    r.execution = Opt.some(default(LogosNSRuntimeControlExecutionState))
+    w.later(stepDecLogosNSRuntimeControlExecutionState, f58.get, addr r.execution.get)
+  let f59 = v.lookup("failure")
   if f59.isSome:
-    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f59.get))
-  r.module = decLogosNSRuntimeModuleName(v.lookup("module").get)
-  let f60 = v.lookup("provider")
+    r.failure = Opt.some(decLogosNSRuntimeControlFailureCode(f59.get))
+  let f60 = v.lookup("instance")
   if f60.isSome:
-    r.provider = Opt.some(default(LogosNSRuntimeModuleProviderAddress))
-    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f60.get, addr r.provider.get)
-  let f61 = v.lookup("reason")
+    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f60.get))
+  r.module = decLogosNSRuntimeModuleName(v.lookup("module").get)
+  let f61 = v.lookup("provider")
   if f61.isSome:
-    r.reason = Opt.some(decLogosNSRuntimeControlReason(f61.get))
-  let f62 = v.lookup("state").get
-  w.later(stepDecLogosNSRuntimeControlState, f62, addr r.state)
+    r.provider = Opt.some(default(LogosNSRuntimeModuleProviderAddress))
+    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f61.get, addr r.provider.get)
+  let f62 = v.lookup("reason")
+  if f62.isSome:
+    r.reason = Opt.some(decLogosNSRuntimeControlReason(f62.get))
+  let f63 = v.lookup("state").get
+  w.later(stepDecLogosNSRuntimeControlState, f63, addr r.state)
 
 proc toCbor*(x: LogosNSRuntimeControlGetReadinessResponse): CborValue =
   runEnc(stepEncLogosNSRuntimeControlGetReadinessResponse, addr x)
@@ -2905,8 +2916,8 @@ proc stepEncLogosNSRuntimeControlGetSelfResponse*(w: var EncWork, src: pointer, 
 proc stepDecLogosNSRuntimeControlGetSelfResponse*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlGetSelfResponse](dst)
   r[] = LogosNSRuntimeControlGetSelfResponse()
-  let f63 = v.lookup("consumer").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f63, addr r.consumer)
+  let f64 = v.lookup("consumer").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f64, addr r.consumer)
 
 proc toCbor*(x: LogosNSRuntimeControlGetSelfResponse): CborValue =
   runEnc(stepEncLogosNSRuntimeControlGetSelfResponse, addr x)
@@ -2934,8 +2945,8 @@ proc stepEncLogosNSRuntimeControlInventoryChangedEvent*(w: var EncWork, src: poi
 proc stepDecLogosNSRuntimeControlInventoryChangedEvent*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlInventoryChangedEvent](dst)
   r[] = LogosNSRuntimeControlInventoryChangedEvent()
-  let f64 = v.lookup("collection").get
-  w.later(stepDecLogosNSRuntimeControlInventoryCollection, f64, addr r.collection)
+  let f65 = v.lookup("collection").get
+  w.later(stepDecLogosNSRuntimeControlInventoryCollection, f65, addr r.collection)
 
 proc toCbor*(x: LogosNSRuntimeControlInventoryChangedEvent): CborValue =
   runEnc(stepEncLogosNSRuntimeControlInventoryChangedEvent, addr x)
@@ -3035,8 +3046,8 @@ proc stepEncLogosNSRuntimeControlInvocationDescriptorAR1Map*(w: var EncWork, src
 proc stepDecLogosNSRuntimeControlInvocationDescriptorAR1Map*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlInvocationDescriptorAR1Map](dst)
   r[] = LogosNSRuntimeControlInvocationDescriptorAR1Map()
-  let f65 = v.lookup("endpoint").get
-  w.later(stepDecLogosNSRuntimeControlRemoteListenerAddress, f65, addr r.endpoint)
+  let f66 = v.lookup("endpoint").get
+  w.later(stepDecLogosNSRuntimeControlRemoteListenerAddress, f66, addr r.endpoint)
   r.provider = decLogosNSRuntimeModuleProviderId(v.lookup("provider").get)
   r.runtime = decLogosNSRuntimeRuntimeInstanceId(v.lookup("runtime").get)
   r.ticket = v.lookup("ticket").get.bytes
@@ -3111,18 +3122,18 @@ proc stepEncLogosNSRuntimeControlListModulesRequest*(w: var EncWork, src: pointe
 proc stepDecLogosNSRuntimeControlListModulesRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlListModulesRequest](dst)
   r[] = LogosNSRuntimeControlListModulesRequest()
-  let f66 = v.lookup("cursor")
-  if f66.isSome:
-    r.cursor = Opt.some(decLogosNSRuntimeControlCursor(f66.get))
-  let f67 = v.lookup("instance")
+  let f67 = v.lookup("cursor")
   if f67.isSome:
-    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f67.get))
-  let f68 = v.lookup("limit")
+    r.cursor = Opt.some(decLogosNSRuntimeControlCursor(f67.get))
+  let f68 = v.lookup("instance")
   if f68.isSome:
-    r.limit = Opt.some(uint16(f68.get.uint))
-  let f69 = v.lookup("module")
+    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f68.get))
+  let f69 = v.lookup("limit")
   if f69.isSome:
-    r.module = Opt.some(decLogosNSRuntimeModuleName(f69.get))
+    r.limit = Opt.some(uint16(f69.get.uint))
+  let f70 = v.lookup("module")
+  if f70.isSome:
+    r.module = Opt.some(decLogosNSRuntimeModuleName(f70.get))
 
 proc toCbor*(x: LogosNSRuntimeControlListModulesRequest): CborValue =
   runEnc(stepEncLogosNSRuntimeControlListModulesRequest, addr x)
@@ -3141,10 +3152,10 @@ proc stepEncLogosNSRuntimeControlListModulesResponse*(w: var EncWork, src: point
   dst[] = node
   var k = 0
   node.entries[k].key = cbor("modules")
-  let a70 = newCborArray(x.modules.len)
-  node.entries[k].value = a70
-  for i71 in 0 ..< x.modules.len:
-    w.later(stepEncLogosNSRuntimeControlModuleRecord, addr x.modules[i71], addr a70.items[i71])
+  let a71 = newCborArray(x.modules.len)
+  node.entries[k].value = a71
+  for i72 in 0 ..< x.modules.len:
+    w.later(stepEncLogosNSRuntimeControlModuleRecord, addr x.modules[i72], addr a71.items[i72])
   inc k
   if x.next_cursor.isSome:
     node.entries[k].key = cbor("next_cursor")
@@ -3154,13 +3165,13 @@ proc stepEncLogosNSRuntimeControlListModulesResponse*(w: var EncWork, src: point
 proc stepDecLogosNSRuntimeControlListModulesResponse*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlListModulesResponse](dst)
   r[] = LogosNSRuntimeControlListModulesResponse()
-  let f72 = v.lookup("modules").get
-  r.modules.setLen(f72.items.len)
-  for i73 in 0 ..< f72.items.len:
-    w.later(stepDecLogosNSRuntimeControlModuleRecord, f72.items[i73], addr r.modules[i73])
-  let f74 = v.lookup("next_cursor")
-  if f74.isSome:
-    r.next_cursor = Opt.some(decLogosNSRuntimeControlCursor(f74.get))
+  let f73 = v.lookup("modules").get
+  r.modules.setLen(f73.items.len)
+  for i74 in 0 ..< f73.items.len:
+    w.later(stepDecLogosNSRuntimeControlModuleRecord, f73.items[i74], addr r.modules[i74])
+  let f75 = v.lookup("next_cursor")
+  if f75.isSome:
+    r.next_cursor = Opt.some(decLogosNSRuntimeControlCursor(f75.get))
 
 proc toCbor*(x: LogosNSRuntimeControlListModulesResponse): CborValue =
   runEnc(stepEncLogosNSRuntimeControlListModulesResponse, addr x)
@@ -3204,20 +3215,20 @@ proc stepEncLogosNSRuntimeControlListProviderExportsRequest*(w: var EncWork, src
 proc stepDecLogosNSRuntimeControlListProviderExportsRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlListProviderExportsRequest](dst)
   r[] = LogosNSRuntimeControlListProviderExportsRequest()
-  let f75 = v.lookup("cursor")
-  if f75.isSome:
-    r.cursor = Opt.some(decLogosNSRuntimeControlCursor(f75.get))
-  let f76 = v.lookup("limit")
+  let f76 = v.lookup("cursor")
   if f76.isSome:
-    r.limit = Opt.some(uint16(f76.get.uint))
-  let f77 = v.lookup("listener")
+    r.cursor = Opt.some(decLogosNSRuntimeControlCursor(f76.get))
+  let f77 = v.lookup("limit")
   if f77.isSome:
-    r.listener = Opt.some(default(LogosNSRuntimeControlRemoteListenerAddress))
-    w.later(stepDecLogosNSRuntimeControlRemoteListenerAddress, f77.get, addr r.listener.get)
-  let f78 = v.lookup("provider")
+    r.limit = Opt.some(uint16(f77.get.uint))
+  let f78 = v.lookup("listener")
   if f78.isSome:
+    r.listener = Opt.some(default(LogosNSRuntimeControlRemoteListenerAddress))
+    w.later(stepDecLogosNSRuntimeControlRemoteListenerAddress, f78.get, addr r.listener.get)
+  let f79 = v.lookup("provider")
+  if f79.isSome:
     r.provider = Opt.some(default(LogosNSRuntimeModuleProviderAddress))
-    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f78.get, addr r.provider.get)
+    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f79.get, addr r.provider.get)
 
 proc toCbor*(x: LogosNSRuntimeControlListProviderExportsRequest): CborValue =
   runEnc(stepEncLogosNSRuntimeControlListProviderExportsRequest, addr x)
@@ -3236,10 +3247,10 @@ proc stepEncLogosNSRuntimeControlListProviderExportsResponse*(w: var EncWork, sr
   dst[] = node
   var k = 0
   node.entries[k].key = cbor("exports")
-  let a79 = newCborArray(x.exports.len)
-  node.entries[k].value = a79
-  for i80 in 0 ..< x.exports.len:
-    w.later(stepEncLogosNSRuntimeControlProviderExportRecord, addr x.exports[i80], addr a79.items[i80])
+  let a80 = newCborArray(x.exports.len)
+  node.entries[k].value = a80
+  for i81 in 0 ..< x.exports.len:
+    w.later(stepEncLogosNSRuntimeControlProviderExportRecord, addr x.exports[i81], addr a80.items[i81])
   inc k
   if x.next_cursor.isSome:
     node.entries[k].key = cbor("next_cursor")
@@ -3249,13 +3260,13 @@ proc stepEncLogosNSRuntimeControlListProviderExportsResponse*(w: var EncWork, sr
 proc stepDecLogosNSRuntimeControlListProviderExportsResponse*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlListProviderExportsResponse](dst)
   r[] = LogosNSRuntimeControlListProviderExportsResponse()
-  let f81 = v.lookup("exports").get
-  r.exports.setLen(f81.items.len)
-  for i82 in 0 ..< f81.items.len:
-    w.later(stepDecLogosNSRuntimeControlProviderExportRecord, f81.items[i82], addr r.exports[i82])
-  let f83 = v.lookup("next_cursor")
-  if f83.isSome:
-    r.next_cursor = Opt.some(decLogosNSRuntimeControlCursor(f83.get))
+  let f82 = v.lookup("exports").get
+  r.exports.setLen(f82.items.len)
+  for i83 in 0 ..< f82.items.len:
+    w.later(stepDecLogosNSRuntimeControlProviderExportRecord, f82.items[i83], addr r.exports[i83])
+  let f84 = v.lookup("next_cursor")
+  if f84.isSome:
+    r.next_cursor = Opt.some(decLogosNSRuntimeControlCursor(f84.get))
 
 proc toCbor*(x: LogosNSRuntimeControlListProviderExportsResponse): CborValue =
   runEnc(stepEncLogosNSRuntimeControlListProviderExportsResponse, addr x)
@@ -3287,12 +3298,12 @@ proc stepEncLogosNSRuntimeControlListRemoteListenersRequest*(w: var EncWork, src
 proc stepDecLogosNSRuntimeControlListRemoteListenersRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlListRemoteListenersRequest](dst)
   r[] = LogosNSRuntimeControlListRemoteListenersRequest()
-  let f84 = v.lookup("cursor")
-  if f84.isSome:
-    r.cursor = Opt.some(decLogosNSRuntimeControlCursor(f84.get))
-  let f85 = v.lookup("limit")
+  let f85 = v.lookup("cursor")
   if f85.isSome:
-    r.limit = Opt.some(uint16(f85.get.uint))
+    r.cursor = Opt.some(decLogosNSRuntimeControlCursor(f85.get))
+  let f86 = v.lookup("limit")
+  if f86.isSome:
+    r.limit = Opt.some(uint16(f86.get.uint))
 
 proc toCbor*(x: LogosNSRuntimeControlListRemoteListenersRequest): CborValue =
   runEnc(stepEncLogosNSRuntimeControlListRemoteListenersRequest, addr x)
@@ -3311,10 +3322,10 @@ proc stepEncLogosNSRuntimeControlListRemoteListenersResponse*(w: var EncWork, sr
   dst[] = node
   var k = 0
   node.entries[k].key = cbor("listeners")
-  let a86 = newCborArray(x.listeners.len)
-  node.entries[k].value = a86
-  for i87 in 0 ..< x.listeners.len:
-    w.later(stepEncLogosNSRuntimeControlRemoteListenerRecord, addr x.listeners[i87], addr a86.items[i87])
+  let a87 = newCborArray(x.listeners.len)
+  node.entries[k].value = a87
+  for i88 in 0 ..< x.listeners.len:
+    w.later(stepEncLogosNSRuntimeControlRemoteListenerRecord, addr x.listeners[i88], addr a87.items[i88])
   inc k
   if x.next_cursor.isSome:
     node.entries[k].key = cbor("next_cursor")
@@ -3324,13 +3335,13 @@ proc stepEncLogosNSRuntimeControlListRemoteListenersResponse*(w: var EncWork, sr
 proc stepDecLogosNSRuntimeControlListRemoteListenersResponse*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlListRemoteListenersResponse](dst)
   r[] = LogosNSRuntimeControlListRemoteListenersResponse()
-  let f88 = v.lookup("listeners").get
-  r.listeners.setLen(f88.items.len)
-  for i89 in 0 ..< f88.items.len:
-    w.later(stepDecLogosNSRuntimeControlRemoteListenerRecord, f88.items[i89], addr r.listeners[i89])
-  let f90 = v.lookup("next_cursor")
-  if f90.isSome:
-    r.next_cursor = Opt.some(decLogosNSRuntimeControlCursor(f90.get))
+  let f89 = v.lookup("listeners").get
+  r.listeners.setLen(f89.items.len)
+  for i90 in 0 ..< f89.items.len:
+    w.later(stepDecLogosNSRuntimeControlRemoteListenerRecord, f89.items[i90], addr r.listeners[i90])
+  let f91 = v.lookup("next_cursor")
+  if f91.isSome:
+    r.next_cursor = Opt.some(decLogosNSRuntimeControlCursor(f91.get))
 
 proc toCbor*(x: LogosNSRuntimeControlListRemoteListenersResponse): CborValue =
   runEnc(stepEncLogosNSRuntimeControlListRemoteListenersResponse, addr x)
@@ -3374,19 +3385,19 @@ proc stepEncLogosNSRuntimeControlListRoutesRequest*(w: var EncWork, src: pointer
 proc stepDecLogosNSRuntimeControlListRoutesRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlListRoutesRequest](dst)
   r[] = LogosNSRuntimeControlListRoutesRequest()
-  let f91 = v.lookup("cursor")
-  if f91.isSome:
-    r.cursor = Opt.some(decLogosNSRuntimeControlCursor(f91.get))
-  let f92 = v.lookup("limit")
+  let f92 = v.lookup("cursor")
   if f92.isSome:
-    r.limit = Opt.some(uint16(f92.get.uint))
-  let f93 = v.lookup("module")
+    r.cursor = Opt.some(decLogosNSRuntimeControlCursor(f92.get))
+  let f93 = v.lookup("limit")
   if f93.isSome:
-    r.module = Opt.some(decLogosNSRuntimeModuleName(f93.get))
-  let f94 = v.lookup("provider")
+    r.limit = Opt.some(uint16(f93.get.uint))
+  let f94 = v.lookup("module")
   if f94.isSome:
+    r.module = Opt.some(decLogosNSRuntimeModuleName(f94.get))
+  let f95 = v.lookup("provider")
+  if f95.isSome:
     r.provider = Opt.some(default(LogosNSRuntimeModuleProviderAddress))
-    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f94.get, addr r.provider.get)
+    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f95.get, addr r.provider.get)
 
 proc toCbor*(x: LogosNSRuntimeControlListRoutesRequest): CborValue =
   runEnc(stepEncLogosNSRuntimeControlListRoutesRequest, addr x)
@@ -3409,22 +3420,22 @@ proc stepEncLogosNSRuntimeControlListRoutesResponse*(w: var EncWork, src: pointe
     node.entries[k].value = encLogosNSRuntimeControlCursor(x.next_cursor.get)
     inc k
   node.entries[k].key = cbor("routes")
-  let a96 = newCborArray(x.routes.len)
-  node.entries[k].value = a96
-  for i97 in 0 ..< x.routes.len:
-    w.later(stepEncLogosNSRuntimeControlRouteRecord, addr x.routes[i97], addr a96.items[i97])
+  let a97 = newCborArray(x.routes.len)
+  node.entries[k].value = a97
+  for i98 in 0 ..< x.routes.len:
+    w.later(stepEncLogosNSRuntimeControlRouteRecord, addr x.routes[i98], addr a97.items[i98])
   inc k
 
 proc stepDecLogosNSRuntimeControlListRoutesResponse*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlListRoutesResponse](dst)
   r[] = LogosNSRuntimeControlListRoutesResponse()
-  let f95 = v.lookup("next_cursor")
-  if f95.isSome:
-    r.next_cursor = Opt.some(decLogosNSRuntimeControlCursor(f95.get))
-  let f98 = v.lookup("routes").get
-  r.routes.setLen(f98.items.len)
-  for i99 in 0 ..< f98.items.len:
-    w.later(stepDecLogosNSRuntimeControlRouteRecord, f98.items[i99], addr r.routes[i99])
+  let f96 = v.lookup("next_cursor")
+  if f96.isSome:
+    r.next_cursor = Opt.some(decLogosNSRuntimeControlCursor(f96.get))
+  let f99 = v.lookup("routes").get
+  r.routes.setLen(f99.items.len)
+  for i100 in 0 ..< f99.items.len:
+    w.later(stepDecLogosNSRuntimeControlRouteRecord, f99.items[i100], addr r.routes[i100])
 
 proc toCbor*(x: LogosNSRuntimeControlListRoutesResponse): CborValue =
   runEnc(stepEncLogosNSRuntimeControlListRoutesResponse, addr x)
@@ -3496,10 +3507,10 @@ proc stepEncLogosNSRuntimeControlModuleRecord*(w: var EncWork, src: pointer, dst
     inc k
   if x.extends.isSome:
     node.entries[k].key = cbor("extends")
-    let a101 = newCborArray(x.extends.get.len)
-    node.entries[k].value = a101
-    for i102 in 0 ..< x.extends.get.len:
-      w.later(stepEncSchemaCommitment, addr x.extends.get[i102], addr a101.items[i102])
+    let a102 = newCborArray(x.extends.get.len)
+    node.entries[k].value = a102
+    for i103 in 0 ..< x.extends.get.len:
+      w.later(stepEncSchemaCommitment, addr x.extends.get[i103], addr a102.items[i103])
     inc k
   if x.failure.isSome:
     node.entries[k].key = cbor("failure")
@@ -3507,10 +3518,10 @@ proc stepEncLogosNSRuntimeControlModuleRecord*(w: var EncWork, src: pointer, dst
     inc k
   if x.implements.isSome:
     node.entries[k].key = cbor("implements")
-    let a106 = newCborArray(x.implements.get.len)
-    node.entries[k].value = a106
-    for i107 in 0 ..< x.implements.get.len:
-      w.later(stepEncSchemaCommitment, addr x.implements.get[i107], addr a106.items[i107])
+    let a107 = newCborArray(x.implements.get.len)
+    node.entries[k].value = a107
+    for i108 in 0 ..< x.implements.get.len:
+      w.later(stepEncSchemaCommitment, addr x.implements.get[i108], addr a107.items[i108])
     inc k
   if x.instance.isSome:
     node.entries[k].key = cbor("instance")
@@ -3549,51 +3560,51 @@ proc stepEncLogosNSRuntimeControlModuleRecord*(w: var EncWork, src: pointer, dst
 proc stepDecLogosNSRuntimeControlModuleRecord*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlModuleRecord](dst)
   r[] = LogosNSRuntimeControlModuleRecord()
-  let f100 = v.lookup("execution")
-  if f100.isSome:
+  let f101 = v.lookup("execution")
+  if f101.isSome:
     r.execution = Opt.some(default(LogosNSRuntimeControlExecutionState))
-    w.later(stepDecLogosNSRuntimeControlExecutionState, f100.get, addr r.execution.get)
-  let f103 = v.lookup("extends")
-  if f103.isSome:
+    w.later(stepDecLogosNSRuntimeControlExecutionState, f101.get, addr r.execution.get)
+  let f104 = v.lookup("extends")
+  if f104.isSome:
     r.extends = Opt.some(default(seq[SchemaCommitment]))
-    r.extends.get.setLen(f103.get.items.len)
-    for i104 in 0 ..< f103.get.items.len:
-      w.later(stepDecSchemaCommitment, f103.get.items[i104], addr r.extends.get[i104])
-  let f105 = v.lookup("failure")
-  if f105.isSome:
-    r.failure = Opt.some(decLogosNSRuntimeControlFailureCode(f105.get))
-  let f108 = v.lookup("implements")
-  if f108.isSome:
+    r.extends.get.setLen(f104.get.items.len)
+    for i105 in 0 ..< f104.get.items.len:
+      w.later(stepDecSchemaCommitment, f104.get.items[i105], addr r.extends.get[i105])
+  let f106 = v.lookup("failure")
+  if f106.isSome:
+    r.failure = Opt.some(decLogosNSRuntimeControlFailureCode(f106.get))
+  let f109 = v.lookup("implements")
+  if f109.isSome:
     r.implements = Opt.some(default(seq[SchemaCommitment]))
-    r.implements.get.setLen(f108.get.items.len)
-    for i109 in 0 ..< f108.get.items.len:
-      w.later(stepDecSchemaCommitment, f108.get.items[i109], addr r.implements.get[i109])
-  let f110 = v.lookup("instance")
-  if f110.isSome:
-    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f110.get))
-  let f111 = v.lookup("mode").get
-  w.later(stepDecLogosNSRuntimeControlMode, f111, addr r.mode)
+    r.implements.get.setLen(f109.get.items.len)
+    for i110 in 0 ..< f109.get.items.len:
+      w.later(stepDecSchemaCommitment, f109.get.items[i110], addr r.implements.get[i110])
+  let f111 = v.lookup("instance")
+  if f111.isSome:
+    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f111.get))
+  let f112 = v.lookup("mode").get
+  w.later(stepDecLogosNSRuntimeControlMode, f112, addr r.mode)
   r.module = decLogosNSRuntimeModuleName(v.lookup("module").get)
-  let f112 = v.lookup("primary_contract")
-  if f112.isSome:
-    r.primary_contract = Opt.some(default(SchemaCommitment))
-    w.later(stepDecSchemaCommitment, f112.get, addr r.primary_contract.get)
-  let f113 = v.lookup("provider")
+  let f113 = v.lookup("primary_contract")
   if f113.isSome:
-    r.provider = Opt.some(default(LogosNSRuntimeModuleProviderAddress))
-    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f113.get, addr r.provider.get)
-  let f114 = v.lookup("reason")
+    r.primary_contract = Opt.some(default(SchemaCommitment))
+    w.later(stepDecSchemaCommitment, f113.get, addr r.primary_contract.get)
+  let f114 = v.lookup("provider")
   if f114.isSome:
-    r.reason = Opt.some(decLogosNSRuntimeControlReason(f114.get))
-  let f115 = v.lookup("remote")
+    r.provider = Opt.some(default(LogosNSRuntimeModuleProviderAddress))
+    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f114.get, addr r.provider.get)
+  let f115 = v.lookup("reason")
   if f115.isSome:
+    r.reason = Opt.some(decLogosNSRuntimeControlReason(f115.get))
+  let f116 = v.lookup("remote")
+  if f116.isSome:
     r.remote = Opt.some(default(LogosNSRuntimeControlRemoteProviderTarget))
-    w.later(stepDecLogosNSRuntimeControlRemoteProviderTarget, f115.get, addr r.remote.get)
-  let f116 = v.lookup("state").get
-  w.later(stepDecLogosNSRuntimeControlState, f116, addr r.state)
-  let f117 = v.lookup("state_assignment")
-  if f117.isSome:
-    r.state_assignment = Opt.some(decLogosNSRuntimeModuleStateAssignmentId(f117.get))
+    w.later(stepDecLogosNSRuntimeControlRemoteProviderTarget, f116.get, addr r.remote.get)
+  let f117 = v.lookup("state").get
+  w.later(stepDecLogosNSRuntimeControlState, f117, addr r.state)
+  let f118 = v.lookup("state_assignment")
+  if f118.isSome:
+    r.state_assignment = Opt.some(decLogosNSRuntimeModuleStateAssignmentId(f118.get))
 
 proc toCbor*(x: LogosNSRuntimeControlModuleRecord): CborValue =
   runEnc(stepEncLogosNSRuntimeControlModuleRecord, addr x)
@@ -3646,24 +3657,24 @@ proc stepEncLogosNSRuntimeControlModuleStateChangedEvent*(w: var EncWork, src: p
 proc stepDecLogosNSRuntimeControlModuleStateChangedEvent*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlModuleStateChangedEvent](dst)
   r[] = LogosNSRuntimeControlModuleStateChangedEvent()
-  let f118 = v.lookup("failure")
-  if f118.isSome:
-    r.failure = Opt.some(decLogosNSRuntimeControlFailureCode(f118.get))
-  let f119 = v.lookup("instance")
+  let f119 = v.lookup("failure")
   if f119.isSome:
-    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f119.get))
+    r.failure = Opt.some(decLogosNSRuntimeControlFailureCode(f119.get))
+  let f120 = v.lookup("instance")
+  if f120.isSome:
+    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f120.get))
   r.module = decLogosNSRuntimeModuleName(v.lookup("module").get)
-  let f120 = v.lookup("new_state").get
-  w.later(stepDecLogosNSRuntimeControlState, f120, addr r.new_state)
-  let f121 = v.lookup("old_state").get
-  w.later(stepDecLogosNSRuntimeControlState, f121, addr r.old_state)
-  let f122 = v.lookup("provider")
-  if f122.isSome:
-    r.provider = Opt.some(default(LogosNSRuntimeModuleProviderAddress))
-    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f122.get, addr r.provider.get)
-  let f123 = v.lookup("reason")
+  let f121 = v.lookup("new_state").get
+  w.later(stepDecLogosNSRuntimeControlState, f121, addr r.new_state)
+  let f122 = v.lookup("old_state").get
+  w.later(stepDecLogosNSRuntimeControlState, f122, addr r.old_state)
+  let f123 = v.lookup("provider")
   if f123.isSome:
-    r.reason = Opt.some(decLogosNSRuntimeControlReason(f123.get))
+    r.provider = Opt.some(default(LogosNSRuntimeModuleProviderAddress))
+    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f123.get, addr r.provider.get)
+  let f124 = v.lookup("reason")
+  if f124.isSome:
+    r.reason = Opt.some(decLogosNSRuntimeControlReason(f124.get))
 
 proc toCbor*(x: LogosNSRuntimeControlModuleStateChangedEvent): CborValue =
   runEnc(stepEncLogosNSRuntimeControlModuleStateChangedEvent, addr x)
@@ -3720,10 +3731,10 @@ proc stepEncLogosNSRuntimeControlPermissionSettingsChangedEvent*(w: var EncWork,
 proc stepDecLogosNSRuntimeControlPermissionSettingsChangedEvent*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlPermissionSettingsChangedEvent](dst)
   r[] = LogosNSRuntimeControlPermissionSettingsChangedEvent()
-  let f124 = v.lookup("state").get
-  w.later(stepDecLogosNSRuntimeControlPermissionSettingsState, f124, addr r.state)
-  let f125 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f125, addr r.target)
+  let f125 = v.lookup("state").get
+  w.later(stepDecLogosNSRuntimeControlPermissionSettingsState, f125, addr r.state)
+  let f126 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f126, addr r.target)
 
 proc toCbor*(x: LogosNSRuntimeControlPermissionSettingsChangedEvent): CborValue =
   runEnc(stepEncLogosNSRuntimeControlPermissionSettingsChangedEvent, addr x)
@@ -3779,10 +3790,10 @@ proc stepEncLogosNSRuntimeControlPermissionSettingsState*(w: var EncWork, src: p
     node.entries[k].value = encLogosNSRuntimeControlFailureCode(x.failure.get)
     inc k
   node.entries[k].key = cbor("permissions")
-  let a128 = newCborArray(x.permissions.len)
-  node.entries[k].value = a128
-  for i129 in 0 ..< x.permissions.len:
-    w.later(stepEncLogosNSRuntimeControlPermissionSetting, addr x.permissions[i129], addr a128.items[i129])
+  let a129 = newCborArray(x.permissions.len)
+  node.entries[k].value = a129
+  for i130 in 0 ..< x.permissions.len:
+    w.later(stepEncLogosNSRuntimeControlPermissionSetting, addr x.permissions[i130], addr a129.items[i130])
   inc k
   node.entries[k].key = cbor("revision")
   node.entries[k].value = cbor(uint64(x.revision))
@@ -3791,15 +3802,15 @@ proc stepEncLogosNSRuntimeControlPermissionSettingsState*(w: var EncWork, src: p
 proc stepDecLogosNSRuntimeControlPermissionSettingsState*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlPermissionSettingsState](dst)
   r[] = LogosNSRuntimeControlPermissionSettingsState()
-  let f126 = v.lookup("application").get
-  w.later(stepDecLogosNSRuntimeControlPermissionSettingsStateApplicationChoice, f126, addr r.application)
-  let f127 = v.lookup("failure")
-  if f127.isSome:
-    r.failure = Opt.some(decLogosNSRuntimeControlFailureCode(f127.get))
-  let f130 = v.lookup("permissions").get
-  r.permissions.setLen(f130.items.len)
-  for i131 in 0 ..< f130.items.len:
-    w.later(stepDecLogosNSRuntimeControlPermissionSetting, f130.items[i131], addr r.permissions[i131])
+  let f127 = v.lookup("application").get
+  w.later(stepDecLogosNSRuntimeControlPermissionSettingsStateApplicationChoice, f127, addr r.application)
+  let f128 = v.lookup("failure")
+  if f128.isSome:
+    r.failure = Opt.some(decLogosNSRuntimeControlFailureCode(f128.get))
+  let f131 = v.lookup("permissions").get
+  r.permissions.setLen(f131.items.len)
+  for i132 in 0 ..< f131.items.len:
+    w.later(stepDecLogosNSRuntimeControlPermissionSetting, f131.items[i132], addr r.permissions[i132])
   r.revision = uint64(v.lookup("revision").get.uint)
 
 proc toCbor*(x: LogosNSRuntimeControlPermissionSettingsState): CborValue =
@@ -3835,10 +3846,10 @@ proc stepDecLogosNSRuntimeControlProviderExportRecord*(w: var DecWork, v: CborVa
   let r = cast[ptr LogosNSRuntimeControlProviderExportRecord](dst)
   r[] = LogosNSRuntimeControlProviderExportRecord()
   r.enabled = asBool(v.lookup("enabled").get)
-  let f132 = v.lookup("listener").get
-  w.later(stepDecLogosNSRuntimeControlRemoteListenerAddress, f132, addr r.listener)
-  let f133 = v.lookup("provider").get
-  w.later(stepDecLogosNSRuntimeModuleProviderAddress, f133, addr r.provider)
+  let f133 = v.lookup("listener").get
+  w.later(stepDecLogosNSRuntimeControlRemoteListenerAddress, f133, addr r.listener)
+  let f134 = v.lookup("provider").get
+  w.later(stepDecLogosNSRuntimeModuleProviderAddress, f134, addr r.provider)
 
 proc toCbor*(x: LogosNSRuntimeControlProviderExportRecord): CborValue =
   runEnc(stepEncLogosNSRuntimeControlProviderExportRecord, addr x)
@@ -3911,17 +3922,17 @@ proc stepEncLogosNSRuntimeControlQuicRuntimeAddress*(w: var EncWork, src: pointe
 proc stepDecLogosNSRuntimeControlQuicRuntimeAddress*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlQuicRuntimeAddress](dst)
   r[] = LogosNSRuntimeControlQuicRuntimeAddress()
-  let f134 = v.lookup("alpn")
-  if f134.isSome:
-    r.alpn = Opt.some(decLogosNSRuntimeControlAlpn(f134.get))
+  let f135 = v.lookup("alpn")
+  if f135.isSome:
+    r.alpn = Opt.some(decLogosNSRuntimeControlAlpn(f135.get))
   r.host = decLogosNSRuntimeControlHostName(v.lookup("host").get)
   r.port = decLogosNSRuntimeControlPort(v.lookup("port").get)
-  let f135 = v.lookup("profile")
-  if f135.isSome:
-    r.profile = Opt.some(decLogosNSRuntimeControlAddressProfile(f135.get))
-  let f136 = v.lookup("server_name")
+  let f136 = v.lookup("profile")
   if f136.isSome:
-    r.server_name = Opt.some(decLogosNSRuntimeControlServerName(f136.get))
+    r.profile = Opt.some(decLogosNSRuntimeControlAddressProfile(f136.get))
+  let f137 = v.lookup("server_name")
+  if f137.isSome:
+    r.server_name = Opt.some(decLogosNSRuntimeControlServerName(f137.get))
 
 proc toCbor*(x: LogosNSRuntimeControlQuicRuntimeAddress): CborValue =
   runEnc(stepEncLogosNSRuntimeControlQuicRuntimeAddress, addr x)
@@ -3979,8 +3990,8 @@ proc stepEncLogosNSRuntimeControlRecoverModuleResponseARMapErrorMap*(w: var EncW
 proc stepDecLogosNSRuntimeControlRecoverModuleResponseARMapErrorMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlRecoverModuleResponseARMapErrorMap](dst)
   r[] = LogosNSRuntimeControlRecoverModuleResponseARMapErrorMap()
-  let f137 = v.lookup("error").get
-  w.later(stepDecLogosNSRuntimeControlError, f137, addr r.error)
+  let f138 = v.lookup("error").get
+  w.later(stepDecLogosNSRuntimeControlError, f138, addr r.error)
 
 proc toCbor*(x: LogosNSRuntimeControlRecoverModuleResponseARMapErrorMap): CborValue =
   runEnc(stepEncLogosNSRuntimeControlRecoverModuleResponseARMapErrorMap, addr x)
@@ -4010,8 +4021,8 @@ proc stepDecLogosNSRuntimeControlRecoverModuleResponseARMapInstanceModuleStateMa
   r[] = LogosNSRuntimeControlRecoverModuleResponseARMapInstanceModuleStateMap()
   r.instance = decLogosNSRuntimeModuleInstanceId(v.lookup("instance").get)
   r.module = decLogosNSRuntimeModuleName(v.lookup("module").get)
-  let f138 = v.lookup("state").get
-  w.later(stepDecLogosNSRuntimeControlState, f138, addr r.state)
+  let f139 = v.lookup("state").get
+  w.later(stepDecLogosNSRuntimeControlState, f139, addr r.state)
 
 proc toCbor*(x: LogosNSRuntimeControlRecoverModuleResponseARMapInstanceModuleStateMap): CborValue =
   runEnc(stepEncLogosNSRuntimeControlRecoverModuleResponseARMapInstanceModuleStateMap, addr x)
@@ -4095,8 +4106,8 @@ proc stepEncLogosNSRuntimeControlRemoteListenerRecord*(w: var EncWork, src: poin
 proc stepDecLogosNSRuntimeControlRemoteListenerRecord*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlRemoteListenerRecord](dst)
   r[] = LogosNSRuntimeControlRemoteListenerRecord()
-  let f139 = v.lookup("address").get
-  w.later(stepDecLogosNSRuntimeControlRemoteListenerAddress, f139, addr r.address)
+  let f140 = v.lookup("address").get
+  w.later(stepDecLogosNSRuntimeControlRemoteListenerAddress, f140, addr r.address)
   r.enabled = asBool(v.lookup("enabled").get)
   r.runtime_control_enabled = asBool(v.lookup("runtime_control_enabled").get)
 
@@ -4133,14 +4144,14 @@ proc stepEncLogosNSRuntimeControlRemoteProviderTarget*(w: var EncWork, src: poin
 proc stepDecLogosNSRuntimeControlRemoteProviderTarget*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlRemoteProviderTarget](dst)
   r[] = LogosNSRuntimeControlRemoteProviderTarget()
-  let f140 = v.lookup("module")
-  if f140.isSome:
-    r.module = Opt.some(decLogosNSRuntimeModuleName(f140.get))
-  let f141 = v.lookup("provider")
+  let f141 = v.lookup("module")
   if f141.isSome:
-    r.provider = Opt.some(decLogosNSRuntimeModuleProviderId(f141.get))
-  let f142 = v.lookup("runtime").get
-  w.later(stepDecLogosNSRuntimeControlRuntimeEndpoint, f142, addr r.runtime)
+    r.module = Opt.some(decLogosNSRuntimeModuleName(f141.get))
+  let f142 = v.lookup("provider")
+  if f142.isSome:
+    r.provider = Opt.some(decLogosNSRuntimeModuleProviderId(f142.get))
+  let f143 = v.lookup("runtime").get
+  w.later(stepDecLogosNSRuntimeControlRuntimeEndpoint, f143, addr r.runtime)
 
 proc toCbor*(x: LogosNSRuntimeControlRemoteProviderTarget): CborValue =
   runEnc(stepEncLogosNSRuntimeControlRemoteProviderTarget, addr x)
@@ -4188,8 +4199,8 @@ proc stepEncLogosNSRuntimeControlRenewRouteResponse*(w: var EncWork, src: pointe
 proc stepDecLogosNSRuntimeControlRenewRouteResponse*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlRenewRouteResponse](dst)
   r[] = LogosNSRuntimeControlRenewRouteResponse()
-  let f143 = v.lookup("route").get
-  w.later(stepDecLogosNSRuntimeControlRouteRecord, f143, addr r.route)
+  let f144 = v.lookup("route").get
+  w.later(stepDecLogosNSRuntimeControlRouteRecord, f144, addr r.route)
 
 proc toCbor*(x: LogosNSRuntimeControlRenewRouteResponse): CborValue =
   runEnc(stepEncLogosNSRuntimeControlRenewRouteResponse, addr x)
@@ -4215,9 +4226,9 @@ proc stepEncLogosNSRuntimeControlReportFailureRequest*(w: var EncWork, src: poin
 proc stepDecLogosNSRuntimeControlReportFailureRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlReportFailureRequest](dst)
   r[] = LogosNSRuntimeControlReportFailureRequest()
-  let f144 = v.lookup("reason")
-  if f144.isSome:
-    r.reason = Opt.some(decLogosNSRuntimeControlReason(f144.get))
+  let f145 = v.lookup("reason")
+  if f145.isSome:
+    r.reason = Opt.some(decLogosNSRuntimeControlReason(f145.get))
 
 proc toCbor*(x: LogosNSRuntimeControlReportFailureRequest): CborValue =
   runEnc(stepEncLogosNSRuntimeControlReportFailureRequest, addr x)
@@ -4260,8 +4271,8 @@ proc stepDecLogosNSRuntimeControlRetireModuleRequest*(w: var DecWork, v: CborVal
   let r = cast[ptr LogosNSRuntimeControlRetireModuleRequest](dst)
   r[] = LogosNSRuntimeControlRetireModuleRequest()
   r.expected_execution_revision = uint64(v.lookup("expected_execution_revision").get.uint)
-  let f145 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f145, addr r.target)
+  let f146 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f146, addr r.target)
 
 proc toCbor*(x: LogosNSRuntimeControlRetireModuleRequest): CborValue =
   runEnc(stepEncLogosNSRuntimeControlRetireModuleRequest, addr x)
@@ -4300,8 +4311,8 @@ proc stepEncLogosNSRuntimeControlRetireModuleResponseARMapErrorMap*(w: var EncWo
 proc stepDecLogosNSRuntimeControlRetireModuleResponseARMapErrorMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlRetireModuleResponseARMapErrorMap](dst)
   r[] = LogosNSRuntimeControlRetireModuleResponseARMapErrorMap()
-  let f146 = v.lookup("error").get
-  w.later(stepDecLogosNSRuntimeControlError, f146, addr r.error)
+  let f147 = v.lookup("error").get
+  w.later(stepDecLogosNSRuntimeControlError, f147, addr r.error)
 
 proc toCbor*(x: LogosNSRuntimeControlRetireModuleResponseARMapErrorMap): CborValue =
   runEnc(stepEncLogosNSRuntimeControlRetireModuleResponseARMapErrorMap, addr x)
@@ -4353,47 +4364,47 @@ proc stepEncLogosNSRuntimeControlRouteAccess*(w: var EncWork, src: pointer, dst:
   var k = 0
   if x.methods.isSome:
     node.entries[k].key = cbor("methods")
-    let a147 = newCborArray(x.methods.get.len)
-    node.entries[k].value = a147
-    for i148 in 0 ..< x.methods.get.len:
-      a147.items[i148] = cbor(x.methods.get[i148])
+    let a148 = newCborArray(x.methods.get.len)
+    node.entries[k].value = a148
+    for i149 in 0 ..< x.methods.get.len:
+      a148.items[i149] = cbor(x.methods.get[i149])
     inc k
   if x.publish_events.isSome:
     node.entries[k].key = cbor("publish_events")
-    let a151 = newCborArray(x.publish_events.get.len)
-    node.entries[k].value = a151
-    for i152 in 0 ..< x.publish_events.get.len:
-      a151.items[i152] = cbor(x.publish_events.get[i152])
+    let a152 = newCborArray(x.publish_events.get.len)
+    node.entries[k].value = a152
+    for i153 in 0 ..< x.publish_events.get.len:
+      a152.items[i153] = cbor(x.publish_events.get[i153])
     inc k
   if x.subscribe_events.isSome:
     node.entries[k].key = cbor("subscribe_events")
-    let a155 = newCborArray(x.subscribe_events.get.len)
-    node.entries[k].value = a155
-    for i156 in 0 ..< x.subscribe_events.get.len:
-      a155.items[i156] = cbor(x.subscribe_events.get[i156])
+    let a156 = newCborArray(x.subscribe_events.get.len)
+    node.entries[k].value = a156
+    for i157 in 0 ..< x.subscribe_events.get.len:
+      a156.items[i157] = cbor(x.subscribe_events.get[i157])
     inc k
 
 proc stepDecLogosNSRuntimeControlRouteAccess*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlRouteAccess](dst)
   r[] = LogosNSRuntimeControlRouteAccess()
-  let f149 = v.lookup("methods")
-  if f149.isSome:
+  let f150 = v.lookup("methods")
+  if f150.isSome:
     r.methods = Opt.some(default(seq[seq[byte]]))
-    r.methods.get.setLen(f149.get.items.len)
-    for i150 in 0 ..< f149.get.items.len:
-      r.methods.get[i150] = f149.get.items[i150].bytes
-  let f153 = v.lookup("publish_events")
-  if f153.isSome:
+    r.methods.get.setLen(f150.get.items.len)
+    for i151 in 0 ..< f150.get.items.len:
+      r.methods.get[i151] = f150.get.items[i151].bytes
+  let f154 = v.lookup("publish_events")
+  if f154.isSome:
     r.publish_events = Opt.some(default(seq[seq[byte]]))
-    r.publish_events.get.setLen(f153.get.items.len)
-    for i154 in 0 ..< f153.get.items.len:
-      r.publish_events.get[i154] = f153.get.items[i154].bytes
-  let f157 = v.lookup("subscribe_events")
-  if f157.isSome:
+    r.publish_events.get.setLen(f154.get.items.len)
+    for i155 in 0 ..< f154.get.items.len:
+      r.publish_events.get[i155] = f154.get.items[i155].bytes
+  let f158 = v.lookup("subscribe_events")
+  if f158.isSome:
     r.subscribe_events = Opt.some(default(seq[seq[byte]]))
-    r.subscribe_events.get.setLen(f157.get.items.len)
-    for i158 in 0 ..< f157.get.items.len:
-      r.subscribe_events.get[i158] = f157.get.items[i158].bytes
+    r.subscribe_events.get.setLen(f158.get.items.len)
+    for i159 in 0 ..< f158.get.items.len:
+      r.subscribe_events.get[i159] = f158.get.items[i159].bytes
 
 proc toCbor*(x: LogosNSRuntimeControlRouteAccess): CborValue =
   runEnc(stepEncLogosNSRuntimeControlRouteAccess, addr x)
@@ -4418,10 +4429,10 @@ proc stepEncLogosNSRuntimeControlRouteContinuation*(w: var EncWork, src: pointer
 proc stepDecLogosNSRuntimeControlRouteContinuation*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlRouteContinuation](dst)
   r[] = LogosNSRuntimeControlRouteContinuation()
-  let f159 = v.lookup("provider").get
-  w.later(stepDecLogosNSRuntimeModuleProviderAddress, f159, addr r.provider)
-  let f160 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeControlRemoteProviderTarget, f160, addr r.target)
+  let f160 = v.lookup("provider").get
+  w.later(stepDecLogosNSRuntimeModuleProviderAddress, f160, addr r.provider)
+  let f161 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeControlRemoteProviderTarget, f161, addr r.target)
 
 proc toCbor*(x: LogosNSRuntimeControlRouteContinuation): CborValue =
   runEnc(stepEncLogosNSRuntimeControlRouteContinuation, addr x)
@@ -4451,9 +4462,9 @@ proc stepDecLogosNSRuntimeControlRouteFailure*(w: var DecWork, v: CborValue, dst
   let r = cast[ptr LogosNSRuntimeControlRouteFailure](dst)
   r[] = LogosNSRuntimeControlRouteFailure()
   r.code = decLogosNSRuntimeControlFailureCode(v.lookup("code").get)
-  let f161 = v.lookup("message")
-  if f161.isSome:
-    r.message = Opt.some(decLogosNSRuntimeControlReason(f161.get))
+  let f162 = v.lookup("message")
+  if f162.isSome:
+    r.message = Opt.some(decLogosNSRuntimeControlReason(f162.get))
 
 proc toCbor*(x: LogosNSRuntimeControlRouteFailure): CborValue =
   runEnc(stepEncLogosNSRuntimeControlRouteFailure, addr x)
@@ -4527,37 +4538,37 @@ proc stepEncLogosNSRuntimeControlRouteRecord*(w: var EncWork, src: pointer, dst:
 proc stepDecLogosNSRuntimeControlRouteRecord*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlRouteRecord](dst)
   r[] = LogosNSRuntimeControlRouteRecord()
-  let f162 = v.lookup("access").get
-  w.later(stepDecLogosNSRuntimeControlRouteAccess, f162, addr r.access)
-  let f163 = v.lookup("consumer").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f163, addr r.consumer)
-  let f164 = v.lookup("decision_id")
-  if f164.isSome:
-    r.decision_id = Opt.some(decLogosNSRuntimeControlDecisionId(f164.get))
-  let f165 = v.lookup("expected_contract")
+  let f163 = v.lookup("access").get
+  w.later(stepDecLogosNSRuntimeControlRouteAccess, f163, addr r.access)
+  let f164 = v.lookup("consumer").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f164, addr r.consumer)
+  let f165 = v.lookup("decision_id")
   if f165.isSome:
-    r.expected_contract = Opt.some(default(SchemaCommitment))
-    w.later(stepDecSchemaCommitment, f165.get, addr r.expected_contract.get)
-  let f166 = v.lookup("expires_at")
+    r.decision_id = Opt.some(decLogosNSRuntimeControlDecisionId(f165.get))
+  let f166 = v.lookup("expected_contract")
   if f166.isSome:
-    r.expires_at = Opt.some(uint64(f166.get.uint))
-  let f167 = v.lookup("failure")
+    r.expected_contract = Opt.some(default(SchemaCommitment))
+    w.later(stepDecSchemaCommitment, f166.get, addr r.expected_contract.get)
+  let f167 = v.lookup("expires_at")
   if f167.isSome:
-    r.failure = Opt.some(default(LogosNSRuntimeControlRouteFailure))
-    w.later(stepDecLogosNSRuntimeControlRouteFailure, f167.get, addr r.failure.get)
-  let f168 = v.lookup("instance")
+    r.expires_at = Opt.some(uint64(f167.get.uint))
+  let f168 = v.lookup("failure")
   if f168.isSome:
-    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f168.get))
-  let f169 = v.lookup("invocation")
+    r.failure = Opt.some(default(LogosNSRuntimeControlRouteFailure))
+    w.later(stepDecLogosNSRuntimeControlRouteFailure, f168.get, addr r.failure.get)
+  let f169 = v.lookup("instance")
   if f169.isSome:
+    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f169.get))
+  let f170 = v.lookup("invocation")
+  if f170.isSome:
     r.invocation = Opt.some(default(LogosNSRuntimeControlInvocationDescriptor))
-    w.later(stepDecLogosNSRuntimeControlInvocationDescriptor, f169.get, addr r.invocation.get)
+    w.later(stepDecLogosNSRuntimeControlInvocationDescriptor, f170.get, addr r.invocation.get)
   r.module = decLogosNSRuntimeModuleName(v.lookup("module").get)
   r.route = decLogosNSRuntimeRouteId(v.lookup("route").get)
-  let f170 = v.lookup("state").get
-  w.later(stepDecLogosNSRuntimeControlRouteState, f170, addr r.state)
-  let f171 = v.lookup("target_provider").get
-  w.later(stepDecLogosNSRuntimeModuleProviderAddress, f171, addr r.target_provider)
+  let f171 = v.lookup("state").get
+  w.later(stepDecLogosNSRuntimeControlRouteState, f171, addr r.state)
+  let f172 = v.lookup("target_provider").get
+  w.later(stepDecLogosNSRuntimeModuleProviderAddress, f172, addr r.target_provider)
 
 proc toCbor*(x: LogosNSRuntimeControlRouteRecord): CborValue =
   runEnc(stepEncLogosNSRuntimeControlRouteRecord, addr x)
@@ -4642,20 +4653,20 @@ proc stepEncLogosNSRuntimeControlRouteStateChangedEvent*(w: var EncWork, src: po
 proc stepDecLogosNSRuntimeControlRouteStateChangedEvent*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlRouteStateChangedEvent](dst)
   r[] = LogosNSRuntimeControlRouteStateChangedEvent()
-  let f172 = v.lookup("module")
-  if f172.isSome:
-    r.module = Opt.some(decLogosNSRuntimeModuleName(f172.get))
-  let f173 = v.lookup("new_state").get
-  w.later(stepDecLogosNSRuntimeControlRouteState, f173, addr r.new_state)
-  let f174 = v.lookup("old_state").get
-  w.later(stepDecLogosNSRuntimeControlRouteState, f174, addr r.old_state)
-  let f175 = v.lookup("provider")
-  if f175.isSome:
-    r.provider = Opt.some(default(LogosNSRuntimeModuleProviderAddress))
-    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f175.get, addr r.provider.get)
-  let f176 = v.lookup("reason")
+  let f173 = v.lookup("module")
+  if f173.isSome:
+    r.module = Opt.some(decLogosNSRuntimeModuleName(f173.get))
+  let f174 = v.lookup("new_state").get
+  w.later(stepDecLogosNSRuntimeControlRouteState, f174, addr r.new_state)
+  let f175 = v.lookup("old_state").get
+  w.later(stepDecLogosNSRuntimeControlRouteState, f175, addr r.old_state)
+  let f176 = v.lookup("provider")
   if f176.isSome:
-    r.reason = Opt.some(decLogosNSRuntimeControlReason(f176.get))
+    r.provider = Opt.some(default(LogosNSRuntimeModuleProviderAddress))
+    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f176.get, addr r.provider.get)
+  let f177 = v.lookup("reason")
+  if f177.isSome:
+    r.reason = Opt.some(decLogosNSRuntimeControlReason(f177.get))
   r.route = decLogosNSRuntimeRouteId(v.lookup("route").get)
 
 proc toCbor*(x: LogosNSRuntimeControlRouteStateChangedEvent): CborValue =
@@ -4718,11 +4729,11 @@ proc stepEncLogosNSRuntimeControlRuntimeEndpoint*(w: var EncWork, src: pointer, 
 proc stepDecLogosNSRuntimeControlRuntimeEndpoint*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlRuntimeEndpoint](dst)
   r[] = LogosNSRuntimeControlRuntimeEndpoint()
-  let f177 = v.lookup("address").get
-  w.later(stepDecLogosNSRuntimeControlRuntimeAddress, f177, addr r.address)
-  let f178 = v.lookup("runtime_instance_id")
-  if f178.isSome:
-    r.runtime_instance_id = Opt.some(decLogosNSRuntimeRuntimeInstanceId(f178.get))
+  let f178 = v.lookup("address").get
+  w.later(stepDecLogosNSRuntimeControlRuntimeAddress, f178, addr r.address)
+  let f179 = v.lookup("runtime_instance_id")
+  if f179.isSome:
+    r.runtime_instance_id = Opt.some(decLogosNSRuntimeRuntimeInstanceId(f179.get))
 
 proc toCbor*(x: LogosNSRuntimeControlRuntimeEndpoint): CborValue =
   runEnc(stepEncLogosNSRuntimeControlRuntimeEndpoint, addr x)
@@ -4750,8 +4761,8 @@ proc stepEncLogosNSRuntimeControlSetProviderExportRequest*(w: var EncWork, src: 
 proc stepDecLogosNSRuntimeControlSetProviderExportRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlSetProviderExportRequest](dst)
   r[] = LogosNSRuntimeControlSetProviderExportRequest()
-  let f179 = v.lookup("export").get
-  w.later(stepDecLogosNSRuntimeControlProviderExportRecord, f179, addr r.`export`)
+  let f180 = v.lookup("export").get
+  w.later(stepDecLogosNSRuntimeControlProviderExportRecord, f180, addr r.`export`)
 
 proc toCbor*(x: LogosNSRuntimeControlSetProviderExportRequest): CborValue =
   runEnc(stepEncLogosNSRuntimeControlSetProviderExportRequest, addr x)
@@ -4773,8 +4784,8 @@ proc stepEncLogosNSRuntimeControlSetProviderExportResponse*(w: var EncWork, src:
 proc stepDecLogosNSRuntimeControlSetProviderExportResponse*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlSetProviderExportResponse](dst)
   r[] = LogosNSRuntimeControlSetProviderExportResponse()
-  let f180 = v.lookup("export").get
-  w.later(stepDecLogosNSRuntimeControlProviderExportRecord, f180, addr r.`export`)
+  let f181 = v.lookup("export").get
+  w.later(stepDecLogosNSRuntimeControlProviderExportRecord, f181, addr r.`export`)
 
 proc toCbor*(x: LogosNSRuntimeControlSetProviderExportResponse): CborValue =
   runEnc(stepEncLogosNSRuntimeControlSetProviderExportResponse, addr x)
@@ -4796,8 +4807,8 @@ proc stepEncLogosNSRuntimeControlSetRemoteListenerRequest*(w: var EncWork, src: 
 proc stepDecLogosNSRuntimeControlSetRemoteListenerRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlSetRemoteListenerRequest](dst)
   r[] = LogosNSRuntimeControlSetRemoteListenerRequest()
-  let f181 = v.lookup("listener").get
-  w.later(stepDecLogosNSRuntimeControlRemoteListenerRecord, f181, addr r.listener)
+  let f182 = v.lookup("listener").get
+  w.later(stepDecLogosNSRuntimeControlRemoteListenerRecord, f182, addr r.listener)
 
 proc toCbor*(x: LogosNSRuntimeControlSetRemoteListenerRequest): CborValue =
   runEnc(stepEncLogosNSRuntimeControlSetRemoteListenerRequest, addr x)
@@ -4819,8 +4830,8 @@ proc stepEncLogosNSRuntimeControlSetRemoteListenerResponse*(w: var EncWork, src:
 proc stepDecLogosNSRuntimeControlSetRemoteListenerResponse*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlSetRemoteListenerResponse](dst)
   r[] = LogosNSRuntimeControlSetRemoteListenerResponse()
-  let f182 = v.lookup("listener").get
-  w.later(stepDecLogosNSRuntimeControlRemoteListenerRecord, f182, addr r.listener)
+  let f183 = v.lookup("listener").get
+  w.later(stepDecLogosNSRuntimeControlRemoteListenerRecord, f183, addr r.listener)
 
 proc toCbor*(x: LogosNSRuntimeControlSetRemoteListenerResponse): CborValue =
   runEnc(stepEncLogosNSRuntimeControlSetRemoteListenerResponse, addr x)
@@ -4895,17 +4906,17 @@ proc stepEncLogosNSRuntimeControlStartModuleRequest*(w: var EncWork, src: pointe
 proc stepDecLogosNSRuntimeControlStartModuleRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlStartModuleRequest](dst)
   r[] = LogosNSRuntimeControlStartModuleRequest()
-  let f183 = v.lookup("expected_execution_revision")
-  if f183.isSome:
-    r.expected_execution_revision = Opt.some(uint64(f183.get.uint))
-  let f184 = v.lookup("instance")
+  let f184 = v.lookup("expected_execution_revision")
   if f184.isSome:
-    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f184.get))
-  r.module = decLogosNSRuntimeModuleName(v.lookup("module").get)
-  let f185 = v.lookup("provider")
+    r.expected_execution_revision = Opt.some(uint64(f184.get.uint))
+  let f185 = v.lookup("instance")
   if f185.isSome:
+    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f185.get))
+  r.module = decLogosNSRuntimeModuleName(v.lookup("module").get)
+  let f186 = v.lookup("provider")
+  if f186.isSome:
     r.provider = Opt.some(default(LogosNSRuntimeModuleProviderAddress))
-    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f185.get, addr r.provider.get)
+    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f186.get, addr r.provider.get)
 
 proc toCbor*(x: LogosNSRuntimeControlStartModuleRequest): CborValue =
   runEnc(stepEncLogosNSRuntimeControlStartModuleRequest, addr x)
@@ -4927,8 +4938,8 @@ proc stepEncLogosNSRuntimeControlStartModuleResponseARMapErrorMap*(w: var EncWor
 proc stepDecLogosNSRuntimeControlStartModuleResponseARMapErrorMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlStartModuleResponseARMapErrorMap](dst)
   r[] = LogosNSRuntimeControlStartModuleResponseARMapErrorMap()
-  let f186 = v.lookup("error").get
-  w.later(stepDecLogosNSRuntimeControlError, f186, addr r.error)
+  let f187 = v.lookup("error").get
+  w.later(stepDecLogosNSRuntimeControlError, f187, addr r.error)
 
 proc toCbor*(x: LogosNSRuntimeControlStartModuleResponseARMapErrorMap): CborValue =
   runEnc(stepEncLogosNSRuntimeControlStartModuleResponseARMapErrorMap, addr x)
@@ -4966,16 +4977,16 @@ proc stepEncLogosNSRuntimeControlStartModuleResponseARMapModuleStateMap*(w: var 
 proc stepDecLogosNSRuntimeControlStartModuleResponseARMapModuleStateMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlStartModuleResponseARMapModuleStateMap](dst)
   r[] = LogosNSRuntimeControlStartModuleResponseARMapModuleStateMap()
-  let f187 = v.lookup("instance")
-  if f187.isSome:
-    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f187.get))
-  r.module = decLogosNSRuntimeModuleName(v.lookup("module").get)
-  let f188 = v.lookup("provider")
+  let f188 = v.lookup("instance")
   if f188.isSome:
+    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f188.get))
+  r.module = decLogosNSRuntimeModuleName(v.lookup("module").get)
+  let f189 = v.lookup("provider")
+  if f189.isSome:
     r.provider = Opt.some(default(LogosNSRuntimeModuleProviderAddress))
-    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f188.get, addr r.provider.get)
-  let f189 = v.lookup("state").get
-  w.later(stepDecLogosNSRuntimeControlState, f189, addr r.state)
+    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f189.get, addr r.provider.get)
+  let f190 = v.lookup("state").get
+  w.later(stepDecLogosNSRuntimeControlState, f190, addr r.state)
 
 proc toCbor*(x: LogosNSRuntimeControlStartModuleResponseARMapModuleStateMap): CborValue =
   runEnc(stepEncLogosNSRuntimeControlStartModuleResponseARMapModuleStateMap, addr x)
@@ -5082,17 +5093,17 @@ proc stepEncLogosNSRuntimeControlStopModuleRequest*(w: var EncWork, src: pointer
 proc stepDecLogosNSRuntimeControlStopModuleRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlStopModuleRequest](dst)
   r[] = LogosNSRuntimeControlStopModuleRequest()
-  let f190 = v.lookup("expected_execution_revision")
-  if f190.isSome:
-    r.expected_execution_revision = Opt.some(uint64(f190.get.uint))
-  let f191 = v.lookup("instance")
+  let f191 = v.lookup("expected_execution_revision")
   if f191.isSome:
-    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f191.get))
-  r.module = decLogosNSRuntimeModuleName(v.lookup("module").get)
-  let f192 = v.lookup("provider")
+    r.expected_execution_revision = Opt.some(uint64(f191.get.uint))
+  let f192 = v.lookup("instance")
   if f192.isSome:
+    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f192.get))
+  r.module = decLogosNSRuntimeModuleName(v.lookup("module").get)
+  let f193 = v.lookup("provider")
+  if f193.isSome:
     r.provider = Opt.some(default(LogosNSRuntimeModuleProviderAddress))
-    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f192.get, addr r.provider.get)
+    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f193.get, addr r.provider.get)
 
 proc toCbor*(x: LogosNSRuntimeControlStopModuleRequest): CborValue =
   runEnc(stepEncLogosNSRuntimeControlStopModuleRequest, addr x)
@@ -5114,8 +5125,8 @@ proc stepEncLogosNSRuntimeControlStopModuleResponseARMapErrorMap*(w: var EncWork
 proc stepDecLogosNSRuntimeControlStopModuleResponseARMapErrorMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlStopModuleResponseARMapErrorMap](dst)
   r[] = LogosNSRuntimeControlStopModuleResponseARMapErrorMap()
-  let f193 = v.lookup("error").get
-  w.later(stepDecLogosNSRuntimeControlError, f193, addr r.error)
+  let f194 = v.lookup("error").get
+  w.later(stepDecLogosNSRuntimeControlError, f194, addr r.error)
 
 proc toCbor*(x: LogosNSRuntimeControlStopModuleResponseARMapErrorMap): CborValue =
   runEnc(stepEncLogosNSRuntimeControlStopModuleResponseARMapErrorMap, addr x)
@@ -5153,16 +5164,16 @@ proc stepEncLogosNSRuntimeControlStopModuleResponseARMapModuleStateMap*(w: var E
 proc stepDecLogosNSRuntimeControlStopModuleResponseARMapModuleStateMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlStopModuleResponseARMapModuleStateMap](dst)
   r[] = LogosNSRuntimeControlStopModuleResponseARMapModuleStateMap()
-  let f194 = v.lookup("instance")
-  if f194.isSome:
-    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f194.get))
-  r.module = decLogosNSRuntimeModuleName(v.lookup("module").get)
-  let f195 = v.lookup("provider")
+  let f195 = v.lookup("instance")
   if f195.isSome:
+    r.instance = Opt.some(decLogosNSRuntimeModuleInstanceId(f195.get))
+  r.module = decLogosNSRuntimeModuleName(v.lookup("module").get)
+  let f196 = v.lookup("provider")
+  if f196.isSome:
     r.provider = Opt.some(default(LogosNSRuntimeModuleProviderAddress))
-    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f195.get, addr r.provider.get)
-  let f196 = v.lookup("state").get
-  w.later(stepDecLogosNSRuntimeControlState, f196, addr r.state)
+    w.later(stepDecLogosNSRuntimeModuleProviderAddress, f196.get, addr r.provider.get)
+  let f197 = v.lookup("state").get
+  w.later(stepDecLogosNSRuntimeControlState, f197, addr r.state)
 
 proc toCbor*(x: LogosNSRuntimeControlStopModuleResponseARMapModuleStateMap): CborValue =
   runEnc(stepEncLogosNSRuntimeControlStopModuleResponseARMapModuleStateMap, addr x)
@@ -5233,12 +5244,12 @@ proc stepDecLogosNSRuntimeControlTlsTcpRuntimeAddress*(w: var DecWork, v: CborVa
   r[] = LogosNSRuntimeControlTlsTcpRuntimeAddress()
   r.host = decLogosNSRuntimeControlHostName(v.lookup("host").get)
   r.port = decLogosNSRuntimeControlPort(v.lookup("port").get)
-  let f197 = v.lookup("profile")
-  if f197.isSome:
-    r.profile = Opt.some(decLogosNSRuntimeControlAddressProfile(f197.get))
-  let f198 = v.lookup("server_name")
+  let f198 = v.lookup("profile")
   if f198.isSome:
-    r.server_name = Opt.some(decLogosNSRuntimeControlServerName(f198.get))
+    r.profile = Opt.some(decLogosNSRuntimeControlAddressProfile(f198.get))
+  let f199 = v.lookup("server_name")
+  if f199.isSome:
+    r.server_name = Opt.some(decLogosNSRuntimeControlServerName(f199.get))
 
 proc toCbor*(x: LogosNSRuntimeControlTlsTcpRuntimeAddress): CborValue =
   runEnc(stepEncLogosNSRuntimeControlTlsTcpRuntimeAddress, addr x)
@@ -5271,9 +5282,9 @@ proc stepDecLogosNSRuntimeControlUnixStreamRuntimeAddress*(w: var DecWork, v: Cb
   let r = cast[ptr LogosNSRuntimeControlUnixStreamRuntimeAddress](dst)
   r[] = LogosNSRuntimeControlUnixStreamRuntimeAddress()
   r.path = decLogosNSRuntimeControlPath(v.lookup("path").get)
-  let f199 = v.lookup("profile")
-  if f199.isSome:
-    r.profile = Opt.some(decLogosNSRuntimeControlAddressProfile(f199.get))
+  let f200 = v.lookup("profile")
+  if f200.isSome:
+    r.profile = Opt.some(decLogosNSRuntimeControlAddressProfile(f200.get))
 
 proc toCbor*(x: LogosNSRuntimeControlUnixStreamRuntimeAddress): CborValue =
   runEnc(stepEncLogosNSRuntimeControlUnixStreamRuntimeAddress, addr x)
@@ -5304,11 +5315,11 @@ proc stepEncLogosNSRuntimeControlUpdateConfigurationRequestARDiscardMap*(w: var 
 proc stepDecLogosNSRuntimeControlUpdateConfigurationRequestARDiscardMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlUpdateConfigurationRequestARDiscardMap](dst)
   r[] = LogosNSRuntimeControlUpdateConfigurationRequestARDiscardMap()
-  let f200 = v.lookup("expected_schema_commitment").get
-  w.later(stepDecLogosNSModuleConfigurationSchemaCommitment, f200, addr r.expected_schema_commitment)
+  let f201 = v.lookup("expected_schema_commitment").get
+  w.later(stepDecLogosNSModuleConfigurationSchemaCommitment, f201, addr r.expected_schema_commitment)
   r.expected_state_revision = uint64(v.lookup("expected_state_revision").get.uint)
-  let f201 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f201, addr r.target)
+  let f202 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f202, addr r.target)
 
 proc toCbor*(x: LogosNSRuntimeControlUpdateConfigurationRequestARDiscardMap): CborValue =
   runEnc(stepEncLogosNSRuntimeControlUpdateConfigurationRequestARDiscardMap, addr x)
@@ -5342,11 +5353,11 @@ proc stepEncLogosNSRuntimeControlUpdateConfigurationRequestARStageMap*(w: var En
 proc stepDecLogosNSRuntimeControlUpdateConfigurationRequestARStageMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlUpdateConfigurationRequestARStageMap](dst)
   r[] = LogosNSRuntimeControlUpdateConfigurationRequestARStageMap()
-  let f202 = v.lookup("expected_schema_commitment").get
-  w.later(stepDecLogosNSModuleConfigurationSchemaCommitment, f202, addr r.expected_schema_commitment)
+  let f203 = v.lookup("expected_schema_commitment").get
+  w.later(stepDecLogosNSModuleConfigurationSchemaCommitment, f203, addr r.expected_schema_commitment)
   r.expected_state_revision = uint64(v.lookup("expected_state_revision").get.uint)
-  let f203 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f203, addr r.target)
+  let f204 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f204, addr r.target)
   r.value = decLogosNSModuleConfigurationConfigurationValue(v.lookup("value").get)
 
 proc toCbor*(x: LogosNSRuntimeControlUpdateConfigurationRequestARStageMap): CborValue =
@@ -5397,8 +5408,8 @@ proc stepEncLogosNSRuntimeControlUpdateConfigurationResponseARMapErrorMap*(w: va
 proc stepDecLogosNSRuntimeControlUpdateConfigurationResponseARMapErrorMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlUpdateConfigurationResponseARMapErrorMap](dst)
   r[] = LogosNSRuntimeControlUpdateConfigurationResponseARMapErrorMap()
-  let f204 = v.lookup("error").get
-  w.later(stepDecLogosNSRuntimeControlError, f204, addr r.error)
+  let f205 = v.lookup("error").get
+  w.later(stepDecLogosNSRuntimeControlError, f205, addr r.error)
 
 proc toCbor*(x: LogosNSRuntimeControlUpdateConfigurationResponseARMapErrorMap): CborValue =
   runEnc(stepEncLogosNSRuntimeControlUpdateConfigurationResponseARMapErrorMap, addr x)
@@ -5430,13 +5441,13 @@ proc stepEncLogosNSRuntimeControlUpdateConfigurationResponseARMapStateRevisionTa
 proc stepDecLogosNSRuntimeControlUpdateConfigurationResponseARMapStateRevisionTargetMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlUpdateConfigurationResponseARMapStateRevisionTargetMap](dst)
   r[] = LogosNSRuntimeControlUpdateConfigurationResponseARMapStateRevisionTargetMap()
-  let f205 = v.lookup("staged")
-  if f205.isSome:
+  let f206 = v.lookup("staged")
+  if f206.isSome:
     r.staged = Opt.some(default(LogosNSModuleConfigurationValueRecord))
-    w.later(stepDecLogosNSModuleConfigurationValueRecord, f205.get, addr r.staged.get)
+    w.later(stepDecLogosNSModuleConfigurationValueRecord, f206.get, addr r.staged.get)
   r.state_revision = uint64(v.lookup("state_revision").get.uint)
-  let f206 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f206, addr r.target)
+  let f207 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f207, addr r.target)
 
 proc toCbor*(x: LogosNSRuntimeControlUpdateConfigurationResponseARMapStateRevisionTargetMap): CborValue =
   runEnc(stepEncLogosNSRuntimeControlUpdateConfigurationResponseARMapStateRevisionTargetMap, addr x)
@@ -5483,10 +5494,10 @@ proc stepEncLogosNSRuntimeControlUpdatePermissionSettingsRequest*(w: var EncWork
   node.entries[k].value = cbor(uint64(x.expected_revision))
   inc k
   node.entries[k].key = cbor("permissions")
-  let a207 = newCborArray(x.permissions.len)
-  node.entries[k].value = a207
-  for i208 in 0 ..< x.permissions.len:
-    w.later(stepEncLogosNSRuntimeControlPermissionSetting, addr x.permissions[i208], addr a207.items[i208])
+  let a208 = newCborArray(x.permissions.len)
+  node.entries[k].value = a208
+  for i209 in 0 ..< x.permissions.len:
+    w.later(stepEncLogosNSRuntimeControlPermissionSetting, addr x.permissions[i209], addr a208.items[i209])
   inc k
   node.entries[k].key = cbor("target")
   w.later(stepEncLogosNSRuntimeModuleInstanceAddress, addr x.target, addr node.entries[k].value)
@@ -5496,12 +5507,12 @@ proc stepDecLogosNSRuntimeControlUpdatePermissionSettingsRequest*(w: var DecWork
   let r = cast[ptr LogosNSRuntimeControlUpdatePermissionSettingsRequest](dst)
   r[] = LogosNSRuntimeControlUpdatePermissionSettingsRequest()
   r.expected_revision = uint64(v.lookup("expected_revision").get.uint)
-  let f209 = v.lookup("permissions").get
-  r.permissions.setLen(f209.items.len)
-  for i210 in 0 ..< f209.items.len:
-    w.later(stepDecLogosNSRuntimeControlPermissionSetting, f209.items[i210], addr r.permissions[i210])
-  let f211 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f211, addr r.target)
+  let f210 = v.lookup("permissions").get
+  r.permissions.setLen(f210.items.len)
+  for i211 in 0 ..< f210.items.len:
+    w.later(stepDecLogosNSRuntimeControlPermissionSetting, f210.items[i211], addr r.permissions[i211])
+  let f212 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f212, addr r.target)
 
 proc toCbor*(x: LogosNSRuntimeControlUpdatePermissionSettingsRequest): CborValue =
   runEnc(stepEncLogosNSRuntimeControlUpdatePermissionSettingsRequest, addr x)
@@ -5523,8 +5534,8 @@ proc stepEncLogosNSRuntimeControlUpdatePermissionSettingsResponseARMapErrorMap*(
 proc stepDecLogosNSRuntimeControlUpdatePermissionSettingsResponseARMapErrorMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlUpdatePermissionSettingsResponseARMapErrorMap](dst)
   r[] = LogosNSRuntimeControlUpdatePermissionSettingsResponseARMapErrorMap()
-  let f212 = v.lookup("error").get
-  w.later(stepDecLogosNSRuntimeControlError, f212, addr r.error)
+  let f213 = v.lookup("error").get
+  w.later(stepDecLogosNSRuntimeControlError, f213, addr r.error)
 
 proc toCbor*(x: LogosNSRuntimeControlUpdatePermissionSettingsResponseARMapErrorMap): CborValue =
   runEnc(stepEncLogosNSRuntimeControlUpdatePermissionSettingsResponseARMapErrorMap, addr x)
@@ -5549,10 +5560,10 @@ proc stepEncLogosNSRuntimeControlUpdatePermissionSettingsResponseARMapStateTarge
 proc stepDecLogosNSRuntimeControlUpdatePermissionSettingsResponseARMapStateTargetMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSRuntimeControlUpdatePermissionSettingsResponseARMapStateTargetMap](dst)
   r[] = LogosNSRuntimeControlUpdatePermissionSettingsResponseARMapStateTargetMap()
-  let f213 = v.lookup("state").get
-  w.later(stepDecLogosNSRuntimeControlPermissionSettingsState, f213, addr r.state)
-  let f214 = v.lookup("target").get
-  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f214, addr r.target)
+  let f214 = v.lookup("state").get
+  w.later(stepDecLogosNSRuntimeControlPermissionSettingsState, f214, addr r.state)
+  let f215 = v.lookup("target").get
+  w.later(stepDecLogosNSRuntimeModuleInstanceAddress, f215, addr r.target)
 
 proc toCbor*(x: LogosNSRuntimeControlUpdatePermissionSettingsResponseARMapStateTargetMap): CborValue =
   runEnc(stepEncLogosNSRuntimeControlUpdatePermissionSettingsResponseARMapStateTargetMap, addr x)
@@ -5609,11 +5620,11 @@ proc stepEncLogosNSModuleConfigurationConfigurationDeclaration*(w: var EncWork, 
 proc stepDecLogosNSModuleConfigurationConfigurationDeclaration*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSModuleConfigurationConfigurationDeclaration](dst)
   r[] = LogosNSModuleConfigurationConfigurationDeclaration()
-  let f215 = v.lookup("default_value")
-  if f215.isSome:
-    r.default_value = Opt.some(decLogosNSModuleConfigurationConfigurationValue(f215.get))
-  let f216 = v.lookup("schema").get
-  w.later(stepDecLogosNSModuleConfigurationSchemaBinding, f216, addr r.schema)
+  let f216 = v.lookup("default_value")
+  if f216.isSome:
+    r.default_value = Opt.some(decLogosNSModuleConfigurationConfigurationValue(f216.get))
+  let f217 = v.lookup("schema").get
+  w.later(stepDecLogosNSModuleConfigurationSchemaBinding, f217, addr r.schema)
 
 proc toCbor*(x: LogosNSModuleConfigurationConfigurationDeclaration): CborValue =
   runEnc(stepEncLogosNSModuleConfigurationConfigurationDeclaration, addr x)
@@ -5641,8 +5652,8 @@ proc stepEncLogosNSModuleConfigurationConfigurationInput*(w: var EncWork, src: p
 proc stepDecLogosNSModuleConfigurationConfigurationInput*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSModuleConfigurationConfigurationInput](dst)
   r[] = LogosNSModuleConfigurationConfigurationInput()
-  let f217 = v.lookup("schema_commitment").get
-  w.later(stepDecLogosNSModuleConfigurationSchemaCommitment, f217, addr r.schema_commitment)
+  let f218 = v.lookup("schema_commitment").get
+  w.later(stepDecLogosNSModuleConfigurationSchemaCommitment, f218, addr r.schema_commitment)
   r.value = decLogosNSModuleConfigurationConfigurationValue(v.lookup("value").get)
   r.value_revision = uint64(v.lookup("value_revision").get.uint)
 
@@ -5682,16 +5693,16 @@ proc stepEncLogosNSModuleConfigurationConfigurationState*(w: var EncWork, src: p
 proc stepDecLogosNSModuleConfigurationConfigurationState*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSModuleConfigurationConfigurationState](dst)
   r[] = LogosNSModuleConfigurationConfigurationState()
-  let f218 = v.lookup("current")
-  if f218.isSome:
+  let f219 = v.lookup("current")
+  if f219.isSome:
     r.current = Opt.some(default(LogosNSModuleConfigurationValueRecord))
-    w.later(stepDecLogosNSModuleConfigurationValueRecord, f218.get, addr r.current.get)
-  let f219 = v.lookup("schema_commitment").get
-  w.later(stepDecLogosNSModuleConfigurationSchemaCommitment, f219, addr r.schema_commitment)
-  let f220 = v.lookup("staged")
-  if f220.isSome:
+    w.later(stepDecLogosNSModuleConfigurationValueRecord, f219.get, addr r.current.get)
+  let f220 = v.lookup("schema_commitment").get
+  w.later(stepDecLogosNSModuleConfigurationSchemaCommitment, f220, addr r.schema_commitment)
+  let f221 = v.lookup("staged")
+  if f221.isSome:
     r.staged = Opt.some(default(LogosNSModuleConfigurationValueRecord))
-    w.later(stepDecLogosNSModuleConfigurationValueRecord, f220.get, addr r.staged.get)
+    w.later(stepDecLogosNSModuleConfigurationValueRecord, f221.get, addr r.staged.get)
   r.state_revision = uint64(v.lookup("state_revision").get.uint)
 
 proc toCbor*(x: LogosNSModuleConfigurationConfigurationState): CborValue =
@@ -5733,18 +5744,18 @@ proc stepEncLogosNSModuleConfigurationConfigurationStateSummary*(w: var EncWork,
 proc stepDecLogosNSModuleConfigurationConfigurationStateSummary*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSModuleConfigurationConfigurationStateSummary](dst)
   r[] = LogosNSModuleConfigurationConfigurationStateSummary()
-  let f221 = v.lookup("current")
-  if f221.isSome:
-    r.current = Opt.some(default(LogosNSModuleConfigurationValueRecordMetadata))
-    w.later(stepDecLogosNSModuleConfigurationValueRecordMetadata, f221.get, addr r.current.get)
-  let f222 = v.lookup("schema_commitment")
+  let f222 = v.lookup("current")
   if f222.isSome:
-    r.schema_commitment = Opt.some(default(LogosNSModuleConfigurationSchemaCommitment))
-    w.later(stepDecLogosNSModuleConfigurationSchemaCommitment, f222.get, addr r.schema_commitment.get)
-  let f223 = v.lookup("staged")
+    r.current = Opt.some(default(LogosNSModuleConfigurationValueRecordMetadata))
+    w.later(stepDecLogosNSModuleConfigurationValueRecordMetadata, f222.get, addr r.current.get)
+  let f223 = v.lookup("schema_commitment")
   if f223.isSome:
+    r.schema_commitment = Opt.some(default(LogosNSModuleConfigurationSchemaCommitment))
+    w.later(stepDecLogosNSModuleConfigurationSchemaCommitment, f223.get, addr r.schema_commitment.get)
+  let f224 = v.lookup("staged")
+  if f224.isSome:
     r.staged = Opt.some(default(LogosNSModuleConfigurationValueRecordMetadata))
-    w.later(stepDecLogosNSModuleConfigurationValueRecordMetadata, f223.get, addr r.staged.get)
+    w.later(stepDecLogosNSModuleConfigurationValueRecordMetadata, f224.get, addr r.staged.get)
   r.state_revision = uint64(v.lookup("state_revision").get.uint)
 
 proc toCbor*(x: LogosNSModuleConfigurationConfigurationStateSummary): CborValue =
@@ -5817,12 +5828,12 @@ proc stepDecLogosNSModuleConfigurationSchemaBinding*(w: var DecWork, v: CborValu
   let r = cast[ptr LogosNSModuleConfigurationSchemaBinding](dst)
   r[] = LogosNSModuleConfigurationSchemaBinding()
   r.document = v.lookup("document").get.text
-  let f224 = v.lookup("live_reconfiguration")
-  if f224.isSome:
+  let f225 = v.lookup("live_reconfiguration")
+  if f225.isSome:
     r.live_reconfiguration = Opt.some(true)
   r.root = v.lookup("root").get.text
-  let f225 = v.lookup("schema_commitment").get
-  w.later(stepDecLogosNSModuleConfigurationSchemaCommitment, f225, addr r.schema_commitment)
+  let f226 = v.lookup("schema_commitment").get
+  w.later(stepDecLogosNSModuleConfigurationSchemaCommitment, f226, addr r.schema_commitment)
 
 proc toCbor*(x: LogosNSModuleConfigurationSchemaBinding): CborValue =
   runEnc(stepEncLogosNSModuleConfigurationSchemaBinding, addr x)
@@ -5917,13 +5928,13 @@ proc stepEncLogosNSModuleConfigurationValueRecord*(w: var EncWork, src: pointer,
 proc stepDecLogosNSModuleConfigurationValueRecord*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSModuleConfigurationValueRecord](dst)
   r[] = LogosNSModuleConfigurationValueRecord()
-  let f226 = v.lookup("provenance").get
-  w.later(stepDecLogosNSModuleConfigurationProvenance, f226, addr r.provenance)
-  let f227 = v.lookup("schema_commitment").get
-  w.later(stepDecLogosNSModuleConfigurationSchemaCommitment, f227, addr r.schema_commitment)
+  let f227 = v.lookup("provenance").get
+  w.later(stepDecLogosNSModuleConfigurationProvenance, f227, addr r.provenance)
+  let f228 = v.lookup("schema_commitment").get
+  w.later(stepDecLogosNSModuleConfigurationSchemaCommitment, f228, addr r.schema_commitment)
   r.value = decLogosNSModuleConfigurationConfigurationValue(v.lookup("value").get)
-  let f228 = v.lookup("value_commitment").get
-  w.later(stepDecLogosNSModuleConfigurationValueCommitment, f228, addr r.value_commitment)
+  let f229 = v.lookup("value_commitment").get
+  w.later(stepDecLogosNSModuleConfigurationValueCommitment, f229, addr r.value_commitment)
   r.value_revision = uint64(v.lookup("value_revision").get.uint)
 
 proc toCbor*(x: LogosNSModuleConfigurationValueRecord): CborValue =
@@ -5955,12 +5966,12 @@ proc stepEncLogosNSModuleConfigurationValueRecordMetadata*(w: var EncWork, src: 
 proc stepDecLogosNSModuleConfigurationValueRecordMetadata*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LogosNSModuleConfigurationValueRecordMetadata](dst)
   r[] = LogosNSModuleConfigurationValueRecordMetadata()
-  let f229 = v.lookup("provenance").get
-  w.later(stepDecLogosNSModuleConfigurationProvenance, f229, addr r.provenance)
-  let f230 = v.lookup("schema_commitment").get
-  w.later(stepDecLogosNSModuleConfigurationSchemaCommitment, f230, addr r.schema_commitment)
-  let f231 = v.lookup("value_commitment").get
-  w.later(stepDecLogosNSModuleConfigurationValueCommitment, f231, addr r.value_commitment)
+  let f230 = v.lookup("provenance").get
+  w.later(stepDecLogosNSModuleConfigurationProvenance, f230, addr r.provenance)
+  let f231 = v.lookup("schema_commitment").get
+  w.later(stepDecLogosNSModuleConfigurationSchemaCommitment, f231, addr r.schema_commitment)
+  let f232 = v.lookup("value_commitment").get
+  w.later(stepDecLogosNSModuleConfigurationValueCommitment, f232, addr r.value_commitment)
   r.value_revision = uint64(v.lookup("value_revision").get.uint)
 
 proc toCbor*(x: LogosNSModuleConfigurationValueRecordMetadata): CborValue =
@@ -6029,9 +6040,9 @@ proc stepDecLogosNSRuntimeModuleProviderAddress*(w: var DecWork, v: CborValue, d
   let r = cast[ptr LogosNSRuntimeModuleProviderAddress](dst)
   r[] = LogosNSRuntimeModuleProviderAddress()
   r.provider = decLogosNSRuntimeModuleProviderId(v.lookup("provider").get)
-  let f232 = v.lookup("runtime_instance_id")
-  if f232.isSome:
-    r.runtime_instance_id = Opt.some(decLogosNSRuntimeRuntimeInstanceId(f232.get))
+  let f233 = v.lookup("runtime_instance_id")
+  if f233.isSome:
+    r.runtime_instance_id = Opt.some(decLogosNSRuntimeRuntimeInstanceId(f233.get))
 
 proc toCbor*(x: LogosNSRuntimeModuleProviderAddress): CborValue =
   runEnc(stepEncLogosNSRuntimeModuleProviderAddress, addr x)

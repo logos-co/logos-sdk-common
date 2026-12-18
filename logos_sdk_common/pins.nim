@@ -5,6 +5,9 @@
 const
   # conformance/requirements/*.jsonl: the spec revision
   SpecRevision* = "6cac8335af8cea0e5d4e2f9ccb2e584c5b27a7c2"
+  # spec/overlay/shared-module-host.patch (DECISIONS D32)
+  SpecOverlayName* = "shared-module-host"
+  SpecOverlayDigest* = "0bac73d154c5f03a2478e2fd3d62084aab8142ddb0afeb84c97833ecf8da5654"
   # spec-module-hash-profile.md §2
   HashProfileId* = "logos.hash-profile.2026-08.choice-index"
   # spec-module-commitment-model.md §6
