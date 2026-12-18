@@ -564,9 +564,11 @@ let unit = block:
   ## than the reference. Each bound is at least three times the most its
   ## test took in units over twenty runs (on the Mac in release and debug,
   ## under orc and refc; on two Linux machines under orc and refc, loaded and
-  ## not; under asan, msan and tsan), and the comments give that most and
-  ## what the code before a fix took, in release on the Mac unless they say
-  ## otherwise.
+  ## not; under asan, msan and tsan), and at least three times the single
+  ## time the CI's arm runner took in release beside other builds, which
+  ## slowed large documents most (common CI on v0.1.14's 4e1cc99). The
+  ## comments give that most and what the code before a fix took, in release
+  ## on the Mac unless they say otherwise.
   let source = referenceShape(1_000)
   var least = Inf
   for _ in 0 ..< 3:
@@ -903,8 +905,9 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       " s, memory grew by ",
       grown div 1024,
       " KiB"
-    # 8.6 units at most; 1,080 before.
-    check accepted < 30.0 * unit
+    # 8.6 units at most, and 12.6 on the CI's arm runner in release; 1,080
+    # before.
+    check accepted < 40.0 * unit
     check grown < 256 * 1024 * 1024
     let p = plannedNow(schemaSetFor(c.get.model, ctx))
     let body = c.get.model.find("demo.go_request").get.body
@@ -952,9 +955,10 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       " s, memory grew by ",
       grown div 1024,
       " KiB"
-    # 27 units at most; the old ordering took 1,000 in release, and in this
-    # test 632 to 1,810 in debug and 830 under refc.
-    check accepted < 120.0 * unit
+    # 27 units at most, and 44.1 on the CI's arm runner in release; the old
+    # ordering took 1,000 in release, and in this test 632 to 1,810 in debug
+    # and 830 under refc.
+    check accepted < 140.0 * unit
     check grown < 512 * 1024 * 1024
 
   test "[IMPL-DECISION G1073] 10,900 arms that share a 21,900-literal enumeration: refused within the budget":
@@ -977,9 +981,9 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     let source = declChainShape(16_000)
     check source.len <= MaxDocumentBytes
     let before = getTotalMem()
-    # 237 units at most; half the chain took 1,760 before, the whole more than
-    # 6,700.
-    refusedWithin(source, "needs more than " & searchBounds, 750.0)
+    # 237 units at most, and 299 on the CI's arm runner in release; half the
+    # chain took 1,760 before, the whole more than 6,700.
+    refusedWithin(source, "needs more than " & searchBounds, 900.0)
     let grown = getTotalMem() - before
     echo "  memory grew by ", grown div 1024, " KiB"
     check grown < 256 * 1024 * 1024
@@ -1007,14 +1011,15 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     check set.isOk
     echo "  ",
       source.len, " bytes accepted in ", accepted.formatFloat(ffDecimal, 3), " s"
-    # 213 units at most. The guard against a pair walk without the lookup of
-    # required fields is the budget, not this bound: each of the 26,000 pairs
-    # with a loose arm would walk some 13,000 fields at a unit each, about
-    # 3.4 x 10^8 units against 2^27, and the document would be refused on
-    # any machine. The bound is a ceiling; it does not tell apart a walk that
-    # charges nothing, as the old one did (G1073 item 3: 460 units of time in
-    # release, 4.6 times what this document takes now).
-    check accepted < 650.0 * unit
+    # 213 units at most, and 303 on the CI's arm runner in release. The guard
+    # against a pair walk without the lookup of required fields is the
+    # budget, not this bound: each of the 26,000 pairs with a loose arm would
+    # walk some 13,000 fields at a unit each, about 3.4 x 10^8 units against
+    # 2^27, and the document would be refused on any machine. The bound is a
+    # ceiling; it does not tell apart a walk that charges nothing, as the old
+    # one did (G1073 item 3: 460 units of time in release, 4.6 times what this
+    # document takes now).
+    check accepted < 920.0 * unit
 
   test "[IMPL-DECISION G1073] a list whose elements each take their own chain of small spines: what a call keeps stays within its limit in memory too":
     # A spine of a few arms takes about 2 KB but counted a few units, so a
@@ -1422,7 +1427,9 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     # arms took 21 s to prepare in Fable's sketch of draft 2, 6.3 s with the
     # allowance stopped (Fable's check of draft 2, point 3). Here 120 choices:
     # 4.3 million of such work, 15.1 million without the stop, which took some
-    # 1.5 times as long. The time: 22 to 51 units.
+    # 1.5 times as long. The time: 22 to 51 units, and 80.6 on the CI's arm
+    # runner in release. The work counted, not the time, tells the stop
+    # missing; the time bound is a ceiling.
     let source = item11Shape("scan", [32, 120])
     check source.len <= MaxDocumentBytes
     let c = acceptDocument(source, pinnedContext())
@@ -1439,7 +1446,7 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       " units), ",
       h
     check h.wasted < 2 * PrepareBudget
-    check took < 160.0 * unit
+    check took < 250.0 * unit
 
   test "[IMPL-DECISION G1073 item 12] a list of 20,000 elements through 4,000 one-literal arms: each element looks its arm up once":
     # The walk that replaced building a map-field step per call (item 12)
@@ -1538,7 +1545,9 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     # review): 1,000 elements took 1.4 s here and 8.1 s over 10,000
     # literals, against 49 ms and 53 ms in v0.1.13 (the Mac, release). A
     # call now keeps every step it builds, compact past its limit, as a root.
-    # Here 35.5 units before; now at most 0.76.
+    # Here 35.5 units before; now at most 0.76, and 1.52 on the CI's arm
+    # runner in release (a single time, beside a build). The least of three
+    # is bound at five.
     let source = item11Shape("callstep", [2_000, 30])
     let c = acceptDocument(source, pinnedContext())
     require c.isOk
@@ -1556,9 +1565,11 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       xs.add(cbor("l" & base36((i * 37) mod 2_000)))
     let x = value(xs)
     check p.normalize(0, "demo.go_request", value([])).isOk # identities filled
-    let t0 = cpuTime()
-    check p.validates(0, body, x)
-    let took = seconds(t0)
+    var took = Inf
+    for _ in 0 ..< 3:
+      let t0 = cpuTime()
+      check p.validates(0, body, x)
+      took = min(took, seconds(t0))
     echo "  ",
       encodeCbor(x).len,
       " bytes validated in ",
@@ -1566,7 +1577,7 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       " s (",
       (took / unit).formatFloat(ffDecimal, 2),
       " units)"
-    check took < 4.0 * unit
+    check took < 5.0 * unit
     # Each arm of the last list's choice, and a literal neither enumeration has.
     for (e, ok) in [
       (cbor("l" & base36(1_999)), true),
@@ -1582,7 +1593,8 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     # entry among the schema's fields: 14,400 fields took 3.5 s to validate and
     # 60,000 68 s, as many units as a field's square (Fable's answer on the
     # tuple shape). Each key is now looked up by halves, once. Here 283 units
-    # before; now at most 0.82.
+    # before; now at most 0.82, and 2.22 on the CI's arm runner in release (a
+    # single time, beside a build). The least of three is bound at seven.
     var fs: seq[string]
     for i in 0 ..< 14_400:
       fs.add("c" & base36(i) & ": bool")
@@ -1603,15 +1615,17 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
     let x = value()
     let bytes = encodeCbor(x)
     check p.normalize(0, "demo.go_request", cborMap()).isErr # identities filled
-    let t0 = cpuTime()
-    check p.validates(0, body, x)
-    check p.normalizeBytes(0, "demo.go_request", bytes).isOk
-    # A key the map does not have, after all of its own; a required field
-    # missing, the last one.
-    check not p.validates(0, body, value([(cbor("zz"), cbor(true))]))
-    check not p.validates(0, body, value(skip = 14_399))
-    check p.normalize(0, "demo.go_request", value(skip = 14_399)).isErr
-    let took = seconds(t0)
+    var took = Inf
+    for _ in 0 ..< 3:
+      let t0 = cpuTime()
+      check p.validates(0, body, x)
+      check p.normalizeBytes(0, "demo.go_request", bytes).isOk
+      # A key the map does not have, after all of its own; a required field
+      # missing, the last one.
+      check not p.validates(0, body, value([(cbor("zz"), cbor(true))]))
+      check not p.validates(0, body, value(skip = 14_399))
+      check p.normalize(0, "demo.go_request", value(skip = 14_399)).isErr
+      took = min(took, seconds(t0))
     echo "  ",
       bytes.len,
       " bytes, validated and normalized in ",
@@ -1619,4 +1633,4 @@ suite "commitment: choices at the INTERFACE §5.3 limits (DECISIONS G1073)":
       " s (",
       (took / unit).formatFloat(ffDecimal, 2),
       " units)"
-    check took < 4.0 * unit
+    check took < 7.0 * unit
