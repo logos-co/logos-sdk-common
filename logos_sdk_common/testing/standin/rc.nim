@@ -78,8 +78,11 @@ proc recordOf(r: int): LogosNSRuntimeControlRouteRecord =
   let c = addr stage.consumers[x.consumer]
   LogosNSRuntimeControlRouteRecord(
     route: $x.id,
-    consumer: LogosNSRuntimeModuleInstanceAddress(
-      runtime_instance_id: runtimeId, module_instance_id: $c.id
+    consumer: LogosNSRuntimeConsumerReference(
+      kind: LogosNSRuntimeConsumerReferenceKind.logos_NS_runtime_Module_instance_address,
+      arm_logos_NS_runtime_Module_instance_address: LogosNSRuntimeModuleInstanceAddress(
+        runtime_instance_id: runtimeId, module_instance_id: $c.id
+      ),
     ),
     target_provider: LogosNSRuntimeModuleProviderAddress(
       provider: $p.id, runtime_instance_id: Opt.some(runtimeId)
@@ -508,6 +511,7 @@ proc rcConnectRemoteOp(
     endpointLen: csize_t,
     expectedRoot: ptr ContractRoot,
     outBinding: ptr LogosRuntimeControlBinding,
+    outAdmissionValidUntil: ptr uint64,
 ): LogosResult {.cdecl, gcsafe, raises: [].} =
   bindingEnter()
   refused("connect_remote")
@@ -554,6 +558,7 @@ proc rcObserveSubscriptionEndOp(
 var stageRcVtable* = LogosRuntimeControlVtable(
   abiVersion: RuntimeControlVtableAbiVersion,
   structSize: csize_t(sizeof(LogosRuntimeControlVtable)),
+  schemaRoot: rcSchema().root,
   call: rcCallOp,
   releaseResponse: rcReleaseResponseOp,
   subscribe: rcSubscribeOp,

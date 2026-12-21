@@ -3,17 +3,17 @@
     "logos-lips": {
       "flake": false,
       "locked": {
-        "lastModified": 1794946157,
-        "narHash": "sha256-wX+sqcR8YtAmZj24Wg8Gq+7TB310IGU4E/W9apHc0C4=",
+        "lastModified": 1797686894,
+        "narHash": "sha256-FgcKJ7KyshRwNEhomG/k0SRznlWL+cX3AJoLmzAk7Yg=",
         "ref": "draft/logos-core-module-specs",
-        "rev": "6cac8335af8cea0e5d4e2f9ccb2e584c5b27a7c2",
-        "revCount": 500,
+        "rev": "513c8faaeac02b35eb091ba41b5ee12f9cb6262e",
+        "revCount": 501,
         "type": "git",
         "url": "https://github.com/logos-co/logos-lips"
       },
       "original": {
         "ref": "draft/logos-core-module-specs",
-        "rev": "6cac8335af8cea0e5d4e2f9ccb2e584c5b27a7c2",
+        "rev": "513c8faaeac02b35eb091ba41b5ee12f9cb6262e",
         "type": "git",
         "url": "https://github.com/logos-co/logos-lips"
       }

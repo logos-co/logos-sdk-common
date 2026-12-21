@@ -203,7 +203,7 @@ suite "hash: hash input and suite":
       # Each payload rule's discriminator is its node kind.
       check shapes.keyTypes(payloadRuleOf[$domainOf(k)])[0] == "\"" & $k & "\""
     check tableRows("HSH/7.2.schema-domains.md").mapIt(it[0]) ==
-      @[$dSchemaRoot, $dSchemaNode, $dSchemaLeaf, $dSchemaReference]
+      @[$dSchemaRoot, $dSchemaNode, $dSchemaLeaf]
 
   test "[HSH-0039] [HSH-0061] [HSH-0134] [HSH-0036] a payload is accepted only in its own domain":
     let p = b1().layout.get.child.payload

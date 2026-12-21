@@ -15,18 +15,18 @@ const Rules = [
   "logos.runtime.module_name", "logos.runtime.runtime_instance_id",
   "logos.runtime.module_instance_id", "logos.runtime.module_provider_id",
   "logos.runtime.route_id", "logos.runtime.module_state_assignment_id",
-  "logos.runtime.module_instance_address", "logos.runtime.module_provider_address",
-  "logos.runtime_control.reason", "logos.runtime_control.address_profile",
+  "logos.runtime.module_instance_address", "logos.runtime.admission_reference",
+  "logos.runtime.consumer_reference", "logos.runtime.module_provider_address",
+  "logos.runtime.address_profile", "logos.runtime.host_name", "logos.runtime.port",
+  "logos.runtime.server_name", "logos.runtime.tls_tcp_runtime_address",
+  "logos.runtime.quic_runtime_address", "logos.runtime.remote_listener_address",
+  "logos.runtime.export_reference", "logos.runtime_control.reason",
   "logos.runtime_control.decision_id", "logos.runtime_control.failure_code",
-  "logos.runtime_control.host_name", "logos.runtime_control.port",
-  "logos.runtime_control.path", "logos.runtime_control.server_name",
-  "logos.runtime_control.alpn", "logos.runtime_control.state",
+  "logos.runtime_control.path", "logos.runtime_control.state",
   "logos.runtime_control.mode", "logos.runtime_control.route_state",
   "logos.runtime_control.unix_stream_runtime_address",
-  "logos.runtime_control.tls_tcp_runtime_address",
-  "logos.runtime_control.quic_runtime_address", "logos.runtime_control.runtime_address",
-  "logos.runtime_control.runtime_endpoint",
-  "logos.runtime_control.remote_listener_address",
+  "logos.runtime_control.runtime_address", "logos.runtime_control.runtime_endpoint",
+  "logos.runtime_control.open_admission_result",
   "logos.runtime_control.remote_listener_record",
   "logos.runtime_control.provider_export_record",
   "logos.runtime_control.remote_provider_target",
@@ -40,6 +40,10 @@ const Rules = [
   "logos.runtime_control.establish_route_response",
   "logos.runtime_control.renew_route_request",
   "logos.runtime_control.renew_route_response",
+  "logos.runtime_control.renewal_session_outcome",
+  "logos.runtime_control.renewal_session_continued",
+  "logos.runtime_control.renewal_session_not_continued",
+  "logos.runtime_control.renewal_session_unconfirmed",
   "logos.runtime_control.describe_provider_request",
   "logos.runtime_control.describe_provider_response",
   "logos.runtime_control.list_modules_request",
@@ -69,6 +73,8 @@ const Rules = [
   "logos.runtime_control.shutdown_runtime_request",
   "logos.runtime_control.shutdown_runtime_response",
   "logos.runtime_control.execution_selection",
+  "logos.runtime_control.get_start_receipt_request",
+  "logos.runtime_control.get_start_receipt_response",
   "logos.runtime_control.get_execution_summary_request",
   "logos.runtime_control.get_execution_summary_response",
   "logos.runtime_control.get_readiness_request",
@@ -179,68 +185,77 @@ suite "run.schema: Runtime Types and Runtime Control (RUNTIME §9.2, §9.3)":
   test "[RUN-0370] logos.runtime.module_state_assignment_id (§9.2 l.1761)":
     holds "logos.runtime.module_state_assignment_id"
 
-  test "[RUN-0371] logos.runtime.module_instance_address (§9.2 l.1763)":
+  test "[RUN-0371] logos.runtime.module_instance_address (§9.2)":
     holds "logos.runtime.module_instance_address"
 
-  test "[RUN-0372] logos.runtime.module_provider_address (§9.2 l.1768)":
+  test "[RUN-1227] logos.runtime.admission_reference (§9.2)":
+    holds "logos.runtime.admission_reference"
+
+  test "[RUN-1228] logos.runtime.consumer_reference (§9.2)":
+    holds "logos.runtime.consumer_reference"
+
+  test "[RUN-0372] logos.runtime.module_provider_address (§9.2)":
     holds "logos.runtime.module_provider_address"
 
-  test "[RUN-0375] logos.runtime_control.reason (§9.3 l.1864)":
+  test "[RUN-1229] logos.runtime.address_profile (§9.2)":
+    holds "logos.runtime.address_profile"
+
+  test "[RUN-1230] logos.runtime.host_name (§9.2)":
+    holds "logos.runtime.host_name"
+
+  test "[RUN-1231] logos.runtime.port (§9.2)":
+    holds "logos.runtime.port"
+
+  test "[RUN-1232] logos.runtime.server_name (§9.2)":
+    holds "logos.runtime.server_name"
+
+  test "[RUN-1233] logos.runtime.tls_tcp_runtime_address (§9.2)":
+    holds "logos.runtime.tls_tcp_runtime_address"
+
+  test "[RUN-1234] logos.runtime.quic_runtime_address (§9.2)":
+    holds "logos.runtime.quic_runtime_address"
+
+  test "[RUN-1235] logos.runtime.remote_listener_address (§9.2)":
+    holds "logos.runtime.remote_listener_address"
+
+  test "[RUN-1236] logos.runtime.export_reference (§9.2)":
+    holds "logos.runtime.export_reference"
+
+  test "[RUN-0375] logos.runtime_control.reason (§9.3)":
     holds "logos.runtime_control.reason"
 
-  test "[RUN-0376] logos.runtime_control.address_profile (§9.3 l.1865)":
-    holds "logos.runtime_control.address_profile"
-
-  test "[RUN-0377] logos.runtime_control.decision_id (§9.3 l.1866)":
+  test "[RUN-0377] logos.runtime_control.decision_id (§9.3)":
     holds "logos.runtime_control.decision_id"
 
-  test "[RUN-0378] logos.runtime_control.failure_code (§9.3 l.1867)":
+  test "[RUN-0378] logos.runtime_control.failure_code (§9.3)":
     holds "logos.runtime_control.failure_code"
 
-  test "[RUN-0379] logos.runtime_control.host_name (§9.3 l.1868)":
-    holds "logos.runtime_control.host_name"
-
-  test "[RUN-0380] logos.runtime_control.port (§9.3 l.1869)":
-    holds "logos.runtime_control.port"
-
-  test "[RUN-0381] logos.runtime_control.path (§9.3 l.1870)":
+  test "[RUN-0381] logos.runtime_control.path (§9.3)":
     holds "logos.runtime_control.path"
 
-  test "[RUN-0382] logos.runtime_control.server_name (§9.3 l.1871)":
-    holds "logos.runtime_control.server_name"
-
-  test "[RUN-0383] logos.runtime_control.alpn (§9.3 l.1872)":
-    holds "logos.runtime_control.alpn"
-
-  test "[RUN-0384] logos.runtime_control.state (§9.3 l.1874)":
+  test "[RUN-0384] logos.runtime_control.state (§9.3)":
     holds "logos.runtime_control.state"
 
-  test "[RUN-0385] logos.runtime_control.mode (§9.3 l.1881)":
+  test "[RUN-0385] logos.runtime_control.mode (§9.3)":
     holds "logos.runtime_control.mode"
 
-  test "[RUN-1127] logos.runtime_control.route_state, without `draining` (§9.3.2 l.1886)":
+  test "[RUN-1127] logos.runtime_control.route_state, without `draining` (§9.3.2)":
     holds "logos.runtime_control.route_state"
     for state in ["establishing", "ready", "revoked", "failed", "closed"]:
       check model.g.check("logos.runtime_control.route_state", cbor(state)).isOk
     check model.g.check("logos.runtime_control.route_state", cbor("draining")).isErr
 
-  test "[RUN-0387] logos.runtime_control.unix_stream_runtime_address (§9.3 l.1893)":
+  test "[RUN-0387] logos.runtime_control.unix_stream_runtime_address (§9.3)":
     holds "logos.runtime_control.unix_stream_runtime_address"
 
-  test "[RUN-0388] logos.runtime_control.tls_tcp_runtime_address (§9.3 l.1899)":
-    holds "logos.runtime_control.tls_tcp_runtime_address"
-
-  test "[RUN-0389] logos.runtime_control.quic_runtime_address (§9.3 l.1907)":
-    holds "logos.runtime_control.quic_runtime_address"
-
-  test "[RUN-0390] logos.runtime_control.runtime_address (§9.3 l.1916)":
+  test "[RUN-0390] logos.runtime_control.runtime_address (§9.3)":
     holds "logos.runtime_control.runtime_address"
 
-  test "[RUN-0391] logos.runtime_control.runtime_endpoint (§9.3 l.1921)":
+  test "[RUN-0391] logos.runtime_control.runtime_endpoint (§9.3)":
     holds "logos.runtime_control.runtime_endpoint"
 
-  test "[RUN-0396] logos.runtime_control.remote_listener_address (§9.3 l.1926)":
-    holds "logos.runtime_control.remote_listener_address"
+  test "[RUN-1240] logos.runtime_control.open_admission_result (§9.3.2)":
+    holds "logos.runtime_control.open_admission_result"
 
   test "[RUN-0397] logos.runtime_control.remote_listener_record (§9.3 l.1930)":
     holds "logos.runtime_control.remote_listener_record"
@@ -305,8 +320,20 @@ suite "run.schema: Runtime Types and Runtime Control (RUNTIME §9.2, §9.3)":
   test "[RUN-0410] logos.runtime_control.renew_route_request (§9.3 l.2044)":
     holds "logos.runtime_control.renew_route_request"
 
-  test "[RUN-0411] logos.runtime_control.renew_route_response (§9.3 l.2049)":
+  test "[RUN-0411] logos.runtime_control.renew_route_response (§9.3.2)":
     holds "logos.runtime_control.renew_route_response"
+
+  test "[RUN-1241] logos.runtime_control.renewal_session_outcome (§9.3.2)":
+    holds "logos.runtime_control.renewal_session_outcome"
+
+  test "[RUN-1242] logos.runtime_control.renewal_session_continued (§9.3.2)":
+    holds "logos.runtime_control.renewal_session_continued"
+
+  test "[RUN-1243] logos.runtime_control.renewal_session_not_continued (§9.3.2)":
+    holds "logos.runtime_control.renewal_session_not_continued"
+
+  test "[RUN-1244] logos.runtime_control.renewal_session_unconfirmed (§9.3.2)":
+    holds "logos.runtime_control.renewal_session_unconfirmed"
 
   test "[RUN-0412] logos.runtime_control.describe_provider_request (§9.3 l.2053)":
     holds "logos.runtime_control.describe_provider_request"
@@ -448,6 +475,12 @@ suite "run.schema: Runtime Types and Runtime Control (RUNTIME §9.2, §9.3)":
         """{"implementation": {"strategy": "direct_dynamic", "shared_host": true}}"""
       ).tryGet,
     ).isErr
+
+  test "[RUN-1245] logos.runtime_control.get_start_receipt_request (§9.3.2)":
+    holds "logos.runtime_control.get_start_receipt_request"
+
+  test "[RUN-1246] logos.runtime_control.get_start_receipt_response (§9.3.2)":
+    holds "logos.runtime_control.get_start_receipt_response"
 
   test "[RUN-0441] logos.runtime_control.get_execution_summary_request (§9.3 l.2236)":
     holds "logos.runtime_control.get_execution_summary_request"
@@ -599,31 +632,30 @@ suite "run.schema: Runtime Types and Runtime Control (RUNTIME §9.2, §9.3)":
       check LogosNSRuntimeControlUnixStreamRuntimeAddress.decode(encodeCbor(v)).isErr
       check LogosNSRuntimeControlRuntimeAddress.decode(encodeCbor(v)).isErr
 
-suite "run.schema: remote Runtime enrollment (RUNTIME §9.3.7 l.2599-2632)":
-  test "[RUN-1146] [RUN-1147] [RUN-1148] [RUN-1149] [RUN-1150] [TXT-0170] [TXT-0172] the enrollment rules are their own schema, with the names l.2602-2611 gives; its instance id restates §9.2's":
+suite "run.schema: remote Runtime trust (RUNTIME §9.3.7)":
+  test "[RUN-1248] [RUN-1249] [RUN-1250] [RUN-1251] [RUN-1252] [TXT-0170] [TXT-0172] the trust rules are their own schema, with the logos.runtime_trust names; its instance id restates §9.2's":
     # `uint64` is the common model's (INTERFACE §5.1), outside this schema.
     let doc = parseCddl(mirror("RNT/9.3.7.runtime-enrollment.cddl"), ["uint64"]).tryGet
     check doc.rules.mapIt(it.name) ==
       @[
-        "logos.runtime_enrollment.remote_identity_profile",
-        "logos.runtime_enrollment.remote_runtime_enrollment",
-        "logos.runtime_enrollment.runtime_instance_id",
-        "logos.runtime_enrollment.subject_public_key_info",
-        "logos.runtime_enrollment.trust_anchor_id",
+        "logos.runtime_trust.runtime_instance_id",
+        "logos.runtime_trust.subject_public_key_info",
+        "logos.runtime_trust.transport_profile", "logos.runtime_trust.trust_anchor_id",
+        "logos.runtime_trust.trust_record",
       ]
-    let types = parseCddl(mirror("RNT/9.2.runtime-types.cddl")).tryGet
+    let types = parseCddl(mirror("RNT/9.2.runtime-types.cddl"), ["uint16"]).tryGet
     let restated =
-      doc.rules.filterIt(it.name == "logos.runtime_enrollment.runtime_instance_id")
+      doc.rules.filterIt(it.name == "logos.runtime_trust.runtime_instance_id")
     let original = types.rules.filterIt(it.name == "logos.runtime.runtime_instance_id")
     check restated.len == 1 and original.len == 1
     check toCbor(restated[0].typ) == toCbor(original[0].typ)
 
-  test "[TXT-0171] [TXT-0173] the Runtime Control contract no longer defines or imports the enrollment records, so its introspection does not return them":
+  test "[TXT-0171] [TXT-0173] the Runtime Control contract does not define or import the trust records, so its introspection does not return them":
     for r in model.names:
       checkpoint r
       check "enrollment" notin r and "trust_anchor" notin r and
-        "subject_public_key" notin r and "identity_profile" notin r
-    check "runtime_enrollment" notin rcDocuments()[0]
+        "subject_public_key" notin r and "trust_record" notin r
+    check "runtime_trust" notin rcDocuments()[0]
 
 suite "run.schema: the App B examples decode against the generated types (RUNTIME App B)":
   test "[RUN-1203] B.1, a Runtime endpoint":
@@ -676,3 +708,27 @@ suite "run.schema: a second thread's first load (DECISIONS G1075)":
     joinThread(t)
     check loadedOnSecondThread
     check cMappingChecks() == before
+
+import logos_sdk_common/abi/[checks, types]
+import logos_sdk_common/testing/[kitruntime, routerefusal]
+import logos_sdk_common/testing/standin/rc as standin_rc
+
+suite "run.schema: test-runtime RC vtables carry the live RC schema_root":
+  test "kitruntime, routerefusal, and standin RC vtables carry rcSchema().root":
+    var zero: ContractRoot
+    let want = rcSchema().root
+    check want != zero
+    check checkRuntimeControl(addr kitruntime.rcBinding, Opt.some(want)).isOk
+    check checkRuntimeControl(addr routerefusal.refusingBinding, Opt.some(want)).isOk
+    var stageState: byte
+    var stageBinding = LogosRuntimeControlBinding(
+      vtable: addr standin_rc.stageRcVtable, state: addr stageState
+    )
+    check checkRuntimeControl(addr stageBinding, Opt.some(want)).isOk
+    # A wrong expected root must still fail with VERSION_MISMATCH.
+    check checkRuntimeControl(addr kitruntime.rcBinding, Opt.some(zero)).error.code ==
+      ecVersionMismatch
+    check checkRuntimeControl(addr routerefusal.refusingBinding, Opt.some(zero)).error.code ==
+      ecVersionMismatch
+    check checkRuntimeControl(addr stageBinding, Opt.some(zero)).error.code ==
+      ecVersionMismatch

@@ -5,22 +5,24 @@
 ## binding consumer or producer applies are in `checks.nim`.
 ##
 ## Version-delimited structs: the module initialization input, the Runtime
-## Control and route vtables (ABI version 3), the async call, option and
-## callback structs (`LOGOS_ASYNC_CALL_ABI_VERSION`), the provider descriptor
-## and provider invocation (`LOGOS_ASYNC_PROVIDER_ABI_VERSION`) and the
-## invocation-context vtable (`LOGOS_INVOCATION_CONTEXT_ABI_VERSION`).
+## Control (ABI version 5) and route (ABI version 3) vtables, the async call,
+## option and callback structs (`LOGOS_ASYNC_CALL_ABI_VERSION`), the provider
+## descriptor and provider invocation (`LOGOS_ASYNC_PROVIDER_ABI_VERSION`) and
+## the invocation-context vtable (`LOGOS_INVOCATION_CONTEXT_ABI_VERSION`, ABI
+## version 2).
 
 {.push raises: [].}
 
 const
   ModuleInitAbiVersion* = 3'u32 ## `LOGOS_MODULE_INIT_ABI_VERSION`
-  RuntimeControlVtableAbiVersion* = 3'u32 ## `LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION`
+  RuntimeControlVtableAbiVersion* = 5'u32 ## `LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION`
   RouteVtableAbiVersion* = 3'u32 ## `LOGOS_ROUTE_VTABLE_ABI_VERSION`
   AsyncCallAbiVersion* = 1'u32 ## `LOGOS_ASYNC_CALL_ABI_VERSION`
   AsyncProviderAbiVersion* = 1'u32 ## `LOGOS_ASYNC_PROVIDER_ABI_VERSION`
-  InvocationContextAbiVersion* = 1'u32 ## `LOGOS_INVOCATION_CONTEXT_ABI_VERSION`
+  InvocationContextAbiVersion* = 2'u32 ## `LOGOS_INVOCATION_CONTEXT_ABI_VERSION`
   CallerModule* = 1'u32 ## `LOGOS_CALLER_MODULE`
   CallerSystemService* = 2'u32 ## `LOGOS_CALLER_SYSTEM_SERVICE`
+  CallerAdmission* = 3'u32 ## `LOGOS_CALLER_ADMISSION`
 
 type
   CErrorCode* = cint
@@ -46,10 +48,22 @@ type
     data*: ptr UncheckedArray[uint8]
     len*: csize_t
 
-  LogosCallerView* {.bycopy.} = object ## `logos_caller_view_t`
-    kind*: uint32
+  LogosCallerModule* {.bycopy.} = object
     runtimeInstanceId*: LogosUtf8View
     moduleInstanceId*: LogosUtf8View
+
+  LogosCallerAdmission* {.bycopy.} = object
+    targetRuntime*: LogosUtf8View
+    admissionId*: array[32, uint8]
+
+  LogosCallerValue* {.bycopy, union.} = object
+    module*: LogosCallerModule
+    systemService*: LogosUtf8View
+    admission*: LogosCallerAdmission
+
+  LogosCallerView* {.bycopy.} = object ## `logos_caller_view_t`
+    kind*: uint32
+    value*: LogosCallerValue
 
   LogosInvocationContext* {.bycopy.} = object ## `logos_invocation_context_t`
     vtable*: ptr LogosInvocationContextVtable
@@ -186,6 +200,7 @@ type
   LogosRuntimeControlVtable* {.bycopy.} = object ## `logos_runtime_control_vtable_t`
     abiVersion*: uint32
     structSize*: csize_t
+    schemaRoot*: ContractRoot
     call*: proc(
       binding: ptr LogosRuntimeControlBinding,
       `method`: cstring,
@@ -223,6 +238,7 @@ type
       endpointCborLen: csize_t,
       expectedContractRoot: ptr ContractRoot,
       outBinding: ptr LogosRuntimeControlBinding,
+      outAdmissionValidUntil: ptr uint64,
     ): LogosResult {.cdecl, gcsafe, raises: [].}
     release*:
       proc(binding: ptr LogosRuntimeControlBinding) {.cdecl, gcsafe, raises: [].}
@@ -328,9 +344,9 @@ template extentOf*(T: typedesc, last: untyped): int =
 const
   InitInputV3Extent* = extentOf(LogosModuleInitInput, invocationAccess)
     ## [SPEC INTERFACE §5.2] the least `struct_size` of an ABI version 3 input
-  RuntimeControlVtableV3Extent* =
+  RuntimeControlVtableV5Extent* =
     extentOf(LogosRuntimeControlVtable, observeSubscriptionEnd)
-    ## includes the required `observe_subscription_end` (§5.2 l.3841)
+    ## includes `schema_root`, 6-arg `connect_remote`, and `observe_subscription_end` (§5.2)
   RouteVtableV3Extent* = extentOf(LogosRouteVtable, observeSubscriptionEnd)
     ## includes the required `observe_end` and `observe_subscription_end`
     ## (§5.2 l.3841)
@@ -339,4 +355,4 @@ const
   AsyncCallVtableV1Extent* = extentOf(LogosAsyncCallVtable, release)
   ProviderInvocationV1Extent* = extentOf(LogosProviderInvocation, executionRelease)
   AsyncProviderApiV1Extent* = extentOf(LogosAsyncProviderApi, requestCancel)
-  InvocationContextVtableV1Extent* = extentOf(LogosInvocationContextVtable, publish)
+  InvocationContextVtableV2Extent* = extentOf(LogosInvocationContextVtable, publish)

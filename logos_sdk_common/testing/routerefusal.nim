@@ -108,6 +108,7 @@ proc refusingVtableOf(): LogosRuntimeControlVtable =
     LogosRuntimeControlVtable(
       abiVersion: RuntimeControlVtableAbiVersion,
       structSize: csize_t(sizeof(LogosRuntimeControlVtable)),
+      schemaRoot: rcSchema().root,
     )
   )
   result.call = refusingCallOp

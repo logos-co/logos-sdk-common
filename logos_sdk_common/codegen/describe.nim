@@ -73,6 +73,8 @@ type Described* = object
   extends*: seq[Contract] ## a binding's earlier contracts (INTERFACE §2.6)
   module*: Opt[string] ## the module binding's runtime module name
   configuration*: Opt[DescribedConfiguration]
+  acceptsAdmissionReference*: bool
+    ## [SPEC INTERFACE §2.6] provider declares `accepts_admission_reference: true`
 
 type FormatSchema = object
   model: SchemaModel ## description.cddl's
@@ -155,7 +157,10 @@ proc describedConfiguration*(
   ok(c)
 
 func described*(
-    s: ContractSet, system = false, configuration = Opt.none(DescribedConfiguration)
+    s: ContractSet,
+    system = false,
+    configuration = Opt.none(DescribedConfiguration),
+    acceptsAdmissionReference = false,
 ): Described =
   ## A contract set, with the binding its concrete module document establishes.
   let p = s.primary.model
@@ -170,6 +175,7 @@ func described*(
       else:
         Opt.none(string),
     configuration: configuration,
+    acceptsAdmissionReference: acceptsAdmissionReference,
   )
 
 func described*(
@@ -184,6 +190,7 @@ func described*(
     extends: b.extends,
     module: Opt.some(b.module),
     configuration: configuration,
+    acceptsAdmissionReference: b.acceptsAdmissionReference,
   )
 
 proc commonContract(): Contract =
@@ -229,6 +236,7 @@ func binding*(d: Described): Result[ModuleBinding, string] =
       interfaces: d.interfaces,
       supporting: d.supporting,
       extends: d.extends,
+      acceptsAdmissionReference: d.acceptsAdmissionReference,
     )
   )
 
@@ -943,6 +951,8 @@ proc bindingValue(
   if b.isProvider:
     es.add(entry("async_api", cbor("logos_" & moduleC & "_MODULE_async_api")))
     es.add(entry("call_surface", cbor(?callSurfaceDescriptor(b))))
+    if b.acceptsAdmissionReference:
+      es.add(entry("accepts_admission_reference", cbor(true)))
   ok(cborMap(es))
 
 proc contextValue(): CborValue =
@@ -965,9 +975,22 @@ func checkConfiguration(d: Described): Result[void, string] =
     return err("a configuration schema without a module binding")
   checkConfiguration(d.configuration.get)
 
+func checkAdmissionReference(d: Described): Result[void, string] =
+  ## [SPEC INTERFACE §2.6] `accepts_admission_reference` applies only to a
+  ## provider module binding.
+  if not d.acceptsAdmissionReference:
+    return ok()
+  if d.module.isNone:
+    return err("accepts_admission_reference without a module binding")
+  let b = ?d.binding
+  if not b.isProvider:
+    return err("accepts_admission_reference requires a provider module binding")
+  ok()
+
 proc descriptionValue*(d: Described): Result[CborValue, string] =
   ## [IMPL] (DECISIONS G601) The description of `d`, unchecked.
   ?d.checkConfiguration
+  ?d.checkAdmissionReference
   let ctx = pinnedContext()
   let docs = d.documents
   var refs: Refs
@@ -1500,6 +1523,11 @@ proc readDescription*(data: openArray[byte]): Result[(Described, CborValue), str
           " is not a module name"
       )
     d.module = Opt.some(b.text("module"))
+    let adm = b.lookup("accepts_admission_reference")
+    if adm.isSome:
+      if adm.get.getBool != Opt.some(true):
+        return err("the description's binding.accepts_admission_reference must be true")
+      d.acceptsAdmissionReference = true
   let c = v.field("configuration")
   if not c.isNil:
     var own: seq[Pending]
@@ -1516,6 +1544,7 @@ proc readDescription*(data: openArray[byte]): Result[(Described, CborValue), str
       )
     )
   ?d.checkConfiguration
+  ?d.checkAdmissionReference
   let again = ?descriptionValue(d)
   if encodeCbor(again) != @data:
     let at = firstDifference(again, v)
@@ -1556,13 +1585,14 @@ proc recheckDescription*(data: openArray[byte]): Result[void, string] =
         Opt.some(d.primary.get.source)
       else:
         Opt.none(string)
-    let b = acceptBinding(d.module.get, primary, ifaces, supp, opts, earlier).valueOr:
+    var b = acceptBinding(d.module.get, primary, ifaces, supp, opts, earlier).valueOr:
       return err("the sources it carries are not accepted: " & error)
+    b.acceptsAdmissionReference = d.acceptsAdmissionReference
     again = described(b, d.system, config)
   else:
     let set = acceptContractSet(d.primary.get.source, ifaces, supp, opts).valueOr:
       return err("the sources it carries are not accepted: " & error)
-    again = described(set, d.system, config)
+    again = described(set, d.system, config, d.acceptsAdmissionReference)
   let bytes = ?describe(again)
   if bytes != @data:
     return

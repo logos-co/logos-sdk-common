@@ -4,10 +4,10 @@
 #!fmt: off
 const
   # conformance/requirements/*.jsonl: the spec revision
-  SpecRevision* = "6cac8335af8cea0e5d4e2f9ccb2e584c5b27a7c2"
+  SpecRevision* = "513c8faaeac02b35eb091ba41b5ee12f9cb6262e"
   # spec/overlay/shared-module-host.patch (DECISIONS D32)
   SpecOverlayName* = "shared-module-host"
-  SpecOverlayDigest* = "0bac73d154c5f03a2478e2fd3d62084aab8142ddb0afeb84c97833ecf8da5654"
+  SpecOverlayDigest* = "ce36ea9f885597763215c5c13ba3d35fb8728b2c9041eebf6ff2820dbbe786fb"
   # spec-module-hash-profile.md §2
   HashProfileId* = "logos.hash-profile.2026-08.choice-index"
   # spec-module-commitment-model.md §6
@@ -15,7 +15,7 @@ const
   # spec-module-hash-profile.md §6.1
   HashSuiteId* = "logos.hash-suite.blake3-256"
   # spec-module-commitment-model.md §5
-  CommonSchemaRoot* = "fc3a3558912d474cdb37fbc4fedd5b11dd785d69e9c033c7f9dc077ac49040ca"
+  CommonSchemaRoot* = "1058e9bc164dccb4ada798bed893d9f7f0db70ed4c76fba609b95589a72f0d8f"
   # spec-module-interface.md §5.1, spec/mirrors/IFC/5.1.common-schema.cddl
   CommonSchemaDocument* = """
 ; Normative Logos prelude and common schema surface.
@@ -59,6 +59,11 @@ logos.schema_commitment = {
     hash_suite: "logos.hash-suite.blake3-256",
 }
 
+logos.value_commitment = {
+    schema_subtree_root: bstr .size 32,
+    value_root: bstr .size 32,
+}
+
 ; -- route handle (process-local, not on wire) --
 ; logos_route_handle_t is a process-local binding concept, not serialised.
 
@@ -84,7 +89,7 @@ logos.schema_response = {
 #include <stdbool.h>
 #include <stddef.h>
 
-#define LOGOS_C_MAPPING_REVISION 4u
+#define LOGOS_C_MAPPING_REVISION 7u
 
 #define LOGOS_C_CONTEXT_MODEL_6c6f676f732e636f6d6d69746d656e742d6d6f64656c2e323032362d3130 1
 #define LOGOS_C_CONTEXT_PROFILE_6c6f676f732e686173682d70726f66696c652e323032362d30382e63686f6963652d696e646578 1
@@ -182,6 +187,11 @@ typedef struct logos_map_schema_commitment {
     uint8_t schema_root[32];
 } logos_schema_commitment_t;
 
+typedef struct logos_map_value_commitment {
+    uint8_t schema_subtree_root[32];
+    uint8_t value_root[32];
+} logos_value_commitment_t;
+
 /* -- Result type -- */
 
 #define LOGOS_ERROR_MESSAGE_MAX_LEN 512u
@@ -225,9 +235,10 @@ typedef struct logos_route_vtable logos_route_vtable_t;
 
 #define LOGOS_ASYNC_CALL_ABI_VERSION 1u
 #define LOGOS_ASYNC_PROVIDER_ABI_VERSION 1u
-#define LOGOS_INVOCATION_CONTEXT_ABI_VERSION 1u
+#define LOGOS_INVOCATION_CONTEXT_ABI_VERSION 2u
 #define LOGOS_CALLER_MODULE 1u
 #define LOGOS_CALLER_SYSTEM_SERVICE 2u
+#define LOGOS_CALLER_ADMISSION 3u
 
 typedef struct logos_async_call logos_async_call_t;
 typedef struct logos_async_call_vtable logos_async_call_vtable_t;
@@ -242,8 +253,17 @@ typedef struct {
 
 typedef struct {
     uint32_t kind;
-    logos_utf8_view_t runtime_instance_id;
-    logos_utf8_view_t module_instance_id;
+    union {
+        struct {
+            logos_utf8_view_t runtime_instance_id;
+            logos_utf8_view_t module_instance_id;
+        } module;
+        logos_utf8_view_t system_service;
+        struct {
+            logos_utf8_view_t target_runtime;
+            uint8_t admission_id[32];
+        } admission;
+    } value;
 } logos_caller_view_t;
 
 struct logos_invocation_context {
@@ -360,7 +380,7 @@ typedef struct {
 
 /* -- Runtime Control binding and route handle -- */
 
-#define LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION 3u
+#define LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION 5u
 #define LOGOS_ROUTE_VTABLE_ABI_VERSION 3u
 
 typedef uint64_t logos_subscription_id_t;
@@ -396,6 +416,7 @@ struct logos_route_handle {
 struct logos_runtime_control_vtable {
     uint32_t abi_version;
     size_t   struct_size;
+    uint8_t  schema_root[32];
 
     logos_result_t (*call)(
         const logos_runtime_control_binding_t* binding,
@@ -439,7 +460,8 @@ struct logos_runtime_control_vtable {
         const uint8_t*                         endpoint_cbor,
         size_t                                 endpoint_cbor_len,
         const uint8_t                          expected_contract_root[32],
-        logos_runtime_control_binding_t*       out_binding
+        logos_runtime_control_binding_t*       out_binding,
+        uint64_t*                              out_admission_valid_until
     );
 
     void (*release)(
@@ -622,5 +644,9 @@ logos_result_t logos_runtime_destroy(logos_runtime_t* runtime);
     (
       "logos.schema_response", "method response",
       "2a95cf0bb9e2e222b3f61ea5505fbeea1f8bfc91324206ac99be13c74c9f6c37",
+    ),
+    (
+      "logos.value_commitment", "type",
+      "11e9e4e820c566d44f1fcfad9be4d7b7ad4ca7513f75f68b25b9952dff1774d8",
     ),
   ]

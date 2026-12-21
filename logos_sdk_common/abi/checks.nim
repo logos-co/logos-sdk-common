@@ -87,10 +87,15 @@ template requireOps(what: string, code: ErrorCode, ops: openArray[(string, point
 
 # Bindings: Runtime Control, route, async call -----------------------------------
 
-func checkRuntimeControl*(b: ptr LogosRuntimeControlBinding): AbiCheck =
+func checkRuntimeControl*(
+    b: ptr LogosRuntimeControlBinding, expectedSchemaRoot = Opt.none(ContractRoot)
+): AbiCheck =
   ## [SPEC INTERFACE §5.2] A Runtime Control binding as its consumer must check
-  ## it before any use: vtable, state, version 3, the full version-3 extent and
-  ## every operation, `observe_subscription_end` included (§5.2 l.3841). A rejected binding is not used, not even to `release` it.
+  ## it before any use: vtable, state, version 5, the full version-5 extent,
+  ## optional expected `schema_root` match (before any call into the vtable;
+  ## mismatch is VERSION_MISMATCH), and every operation,
+  ## `observe_subscription_end` included. A rejected binding is not used, not
+  ## even to `release` it.
   const what = "Runtime Control binding"
   if b == nil or b.vtable == nil:
     return reject(ecModule, what & ": null vtable")
@@ -99,8 +104,10 @@ func checkRuntimeControl*(b: ptr LogosRuntimeControlBinding): AbiCheck =
   let v = b.vtable
   ?versioned(
     what, v.abiVersion, v.structSize, RuntimeControlVtableAbiVersion,
-    RuntimeControlVtableV3Extent,
+    RuntimeControlVtableV5Extent,
   )
+  if expectedSchemaRoot.isSome and v.schemaRoot != expectedSchemaRoot.get:
+    return reject(ecVersionMismatch, what & ": schema_root mismatch")
   requireOps(
     what,
     ecModule,
@@ -198,12 +205,18 @@ func checkConfigurationBytes*(
     )
   ok()
 
-func checkInitInput*(input: ptr LogosModuleInitInput, declaresEvents: bool): AbiCheck =
+func checkInitInput*(
+    input: ptr LogosModuleInitInput,
+    declaresEvents: bool,
+    expectedRcSchemaRoot = Opt.none(ContractRoot),
+): AbiCheck =
   ## [SPEC INTERFACE §2.6, §5.2] What `_MODULE_init()` checks before using its
   ## input. `declaresEvents`: the module's validated call surface declares an
-  ## event, so `publish` is required. Version and extent are VERSION_MISMATCH
-  ## (§5.2, with a null context); a null required member MODULE_ERROR and a
-  ## malformed value INVALID_PARAMS [I66].
+  ## event, so `publish` is required. When `expectedRcSchemaRoot` is provided,
+  ## `runtime_control->vtable->schema_root` is compared right after vtable
+  ## version and size checks (mismatch is VERSION_MISMATCH, with a null context).
+  ## Version and extent are VERSION_MISMATCH (§5.2, with a null context); a null
+  ## required member MODULE_ERROR and a malformed value INVALID_PARAMS [I66].
   const what = "initialization input"
   if input == nil:
     return reject(ecModule, what & ": null")
@@ -212,7 +225,7 @@ func checkInitInput*(input: ptr LogosModuleInitInput, declaresEvents: bool): Abi
   )
   if input.runtimeControl == nil:
     return reject(ecModule, what & ": null runtime_control")
-  ?checkRuntimeControl(input.runtimeControl)
+  ?checkRuntimeControl(input.runtimeControl, expectedRcSchemaRoot)
   if input.invocationAccess.state == nil:
     return reject(ecModule, what & ": null invocation_access.state")
   if input.invocationAccess.current.isNil:
@@ -422,7 +435,7 @@ func checkAsyncProviderApi*(api: ptr LogosAsyncProviderApi): AbiCheck =
 
 func checkInvocationContext*(c: ptr LogosInvocationContext): AbiCheck =
   ## [SPEC INTERFACE §2.9.3, §5.2] A protected invocation context: vtable,
-  ## state, version 1, the full extent and all three operations.
+  ## state, version 2, the full extent and all three operations.
   const what = "invocation context"
   if c == nil or c.vtable == nil:
     return reject(ecModule, what & ": null vtable")
@@ -431,7 +444,7 @@ func checkInvocationContext*(c: ptr LogosInvocationContext): AbiCheck =
   let v = c.vtable
   ?versioned(
     what, v.abiVersion, v.structSize, InvocationContextAbiVersion,
-    InvocationContextVtableV1Extent,
+    InvocationContextVtableV2Extent,
   )
   requireOps(
     what,
@@ -475,22 +488,26 @@ func checkUtf8View(v: LogosUtf8View, present: bool): bool =
   v.data != nil and v.len > 0 and isValidUtf8(view(v.data, v.len))
 
 func checkCallerView*(v: LogosCallerView): AbiCheck =
-  ## [SPEC INTERFACE §2.9.3] A caller view from a successful `caller` query: a
-  ## module caller has both identifiers; a system-service caller has the
-  ## Runtime identifier and a null, zero-length module view. Identifiers are
-  ## nonempty UTF-8 without a NUL terminator requirement. Any other value is
-  ## MODULE_ERROR [I66].
+  ## [SPEC INTERFACE §2.9.3, §5.2] A caller view from a successful `caller`
+  ## query: only the member of `value` selected by `kind` is read. A module
+  ## caller has both nonempty UTF-8 identifiers; a system-service caller has a
+  ## nonempty UTF-8 Runtime identifier; an admission caller has a nonempty UTF-8
+  ## target Runtime identifier and its inline 32-byte `admission_id`. Any other
+  ## value is MODULE_ERROR [I66].
   case v.kind
   of CallerModule:
-    if not checkUtf8View(v.runtimeInstanceId, true) or
-        not checkUtf8View(v.moduleInstanceId, true):
+    if not checkUtf8View(v.value.module.runtimeInstanceId, true) or
+        not checkUtf8View(v.value.module.moduleInstanceId, true):
       return reject(ecModule, "caller view: a module caller needs both identifiers")
   of CallerSystemService:
-    if not checkUtf8View(v.runtimeInstanceId, true) or
-        not checkUtf8View(v.moduleInstanceId, false):
+    if not checkUtf8View(v.value.systemService, true):
       return reject(
-        ecModule,
-        "caller view: a system-service caller has a Runtime identifier and no module identifier",
+        ecModule, "caller view: a system-service caller needs a Runtime identifier"
+      )
+  of CallerAdmission:
+    if not checkUtf8View(v.value.admission.targetRuntime, true):
+      return reject(
+        ecModule, "caller view: an admission caller needs a target Runtime identifier"
       )
   else:
     return reject(ecModule, "caller view: unknown kind " & $v.kind)
@@ -521,12 +538,37 @@ func checkConnectRemoteInput*(
     endpoint: ptr UncheckedArray[uint8],
     endpointLen: csize_t,
     expectedRoot: ptr ContractRoot,
+    outAdmissionValidUntil: ptr uint64,
 ): AbiCheck =
   ## [SPEC INTERFACE §5.2] The shape of `connect_remote`'s input before the
-  ## endpoint is decoded: endpoint bytes and a 32-byte root, else
-  ## INVALID_PARAMS without detail [I66].
+  ## endpoint is decoded: endpoint bytes, a 32-byte root, and a non-null
+  ## `out_admission_valid_until` initialized to zero, else INVALID_PARAMS
+  ## without detail [I66].
   if endpoint == nil or endpointLen == 0:
     return reject(ecInvalidParams, "connect_remote: no endpoint bytes")
   if expectedRoot == nil:
     return reject(ecInvalidParams, "connect_remote: null expected_contract_root")
+  if outAdmissionValidUntil == nil:
+    return reject(ecInvalidParams, "connect_remote: null out_admission_valid_until")
+  if outAdmissionValidUntil[] != 0'u64:
+    return reject(
+      ecInvalidParams, "connect_remote: out_admission_valid_until not initialized to 0"
+    )
   ok()
+
+func connectRemoteShape*(
+    vtable, state: pointer, admissionValidUntil: uint64, openAdmission = false
+): OutputShape =
+  ## [SPEC INTERFACE §5.2] `connect_remote`'s outputs: on success both binding
+  ## pointers are non-null and `admissionValidUntil` is `> 0` for Open Admission
+  ## or `0` for Mutual Runtime Enrollment; on failure both pointers remain null
+  ## and `admissionValidUntil` remains `0`.
+  let validUntilOk =
+    if openAdmission:
+      admissionValidUntil > 0'u64
+    else:
+      admissionValidUntil == 0'u64
+  OutputShape(
+    success: vtable != nil and state != nil and validUntilOk,
+    failure: vtable == nil and state == nil and admissionValidUntil == 0'u64,
+  )

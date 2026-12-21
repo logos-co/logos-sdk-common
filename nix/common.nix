@@ -328,7 +328,7 @@ let
           ) files
         );
 
-      # [DECISIONS D32] Provisional spec overlay applied to published 6cac8335 specs.
+      # [DECISIONS D32] Provisional spec overlay applied to published 513c8faa specs.
       specOverlayName = "shared-module-host";
       specOverlayPatch = ../spec/overlay/shared-module-host.patch;
       specOverlayDigest = builtins.hashFile "sha256" specOverlayPatch;

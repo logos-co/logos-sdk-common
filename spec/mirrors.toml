@@ -140,12 +140,6 @@ ordinal = 2
 # COMMITMENT ------------------------------------------------------------------
 
 [[mirror]]
-out = "CMT/4.structural-node.cddl"
-package = "common"
-file = "spec-module-commitment-model.md"
-section = "§4"
-
-[[mirror]]
 out = "CMT/9.revision.cddl"
 package = "common"
 file = "spec-module-commitment-model.md"
@@ -732,7 +726,7 @@ package = "common"
 file = "spec-module-runtime.md"
 section = "§9.3.2"
 
-# RUNTIME §9.3.7: remote enrollment, new at 6cac8335 (re-pin P4a).
+# RUNTIME §9.3.7: remote runtime trust (logos.runtime_trust; renamed from logos.runtime_enrollment at 513c8faa).
 [[mirror]]
 out = "RNT/9.3.7.runtime-enrollment.cddl"
 package = "common"

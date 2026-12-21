@@ -74,7 +74,8 @@ proc routeVtable(): LogosRouteVtable =
 proc ctxVtable(): LogosInvocationContextVtable =
   armed(
     LogosInvocationContextVtable(
-      abiVersion: 1, structSize: csize_t(sizeof(LogosInvocationContextVtable))
+      abiVersion: InvocationContextAbiVersion,
+      structSize: csize_t(sizeof(LogosInvocationContextVtable)),
     )
   )
 
@@ -123,6 +124,39 @@ proc layoutFacts(): seq[(string, string)] =
   result.add describe("logos_response_owner_t", LogosResponseOwner())
   result.add describe("logos_utf8_view_t", LogosUtf8View())
   result.add describe("logos_caller_view_t", LogosCallerView())
+  block:
+    # Verify exact C layout of every tagged union arm inside logos_caller_view_t.
+    var cv: LogosCallerView
+    let base = cast[int](addr cv)
+    for (cExpr, nimOff) in [
+      (
+        "offsetof(logos_caller_view_t, value.module.runtime_instance_id)",
+        cast[int](addr cv.value.module.runtimeInstanceId) - base,
+      ),
+      (
+        "offsetof(logos_caller_view_t, value.module.module_instance_id)",
+        cast[int](addr cv.value.module.moduleInstanceId) - base,
+      ),
+      (
+        "offsetof(logos_caller_view_t, value.system_service)",
+        cast[int](addr cv.value.systemService) - base,
+      ),
+      (
+        "offsetof(logos_caller_view_t, value.admission.target_runtime)",
+        cast[int](addr cv.value.admission.targetRuntime) - base,
+      ),
+      (
+        "offsetof(logos_caller_view_t, value.admission.admission_id)",
+        cast[int](addr cv.value.admission.admissionId) - base,
+      ),
+    ]:
+      result.add (
+        "printf(\"" & cExpr & " %zu\\n\", " & cExpr & ");", cExpr & " " & $nimOff
+      )
+    result.add (
+      "printf(\"logos_value_commitment_t size %zu\\n\", sizeof(logos_value_commitment_t));",
+      "logos_value_commitment_t size 64",
+    )
   result.add describe("logos_invocation_context_t", LogosInvocationContext())
   result.add describe(
     "logos_invocation_context_vtable_t", LogosInvocationContextVtable()
@@ -155,6 +189,7 @@ proc layoutFacts(): seq[(string, string)] =
     ("LOGOS_INVOCATION_CONTEXT_ABI_VERSION", InvocationContextAbiVersion),
     ("LOGOS_CALLER_MODULE", CallerModule),
     ("LOGOS_CALLER_SYSTEM_SERVICE", CallerSystemService),
+    ("LOGOS_CALLER_ADMISSION", CallerAdmission),
     ("LOGOS_ERROR_MESSAGE_MAX_LEN", uint32(MaxMessageBytes)),
     ("LOGOS_ERROR_DETAIL_MAX_LEN", uint32(MaxDetailBytes)),
   ]:
@@ -225,12 +260,13 @@ suite "ifc.abi-types: the §5.2 structs in Nim (INTERFACE §5.2)":
   test "each version's minimum struct_size is its last field's end":
     check InitInputV3Extent == sizeof(LogosModuleInitInput)
     check RouteVtableV3Extent == sizeof(LogosRouteVtable)
-    check RuntimeControlVtableV3Extent == sizeof(LogosRuntimeControlVtable)
+    check RuntimeControlVtableV5Extent == sizeof(LogosRuntimeControlVtable)
+    check InvocationContextVtableV2Extent == sizeof(LogosInvocationContextVtable)
     # A bool before a uint64 leaves padding, but the last field ends the struct.
     check AsyncOptionsV1Extent == sizeof(LogosAsyncOptions)
     check RouteVtableV3Extent - sizeof(pointer) ==
       offsetOf(LogosRouteVtable, observeSubscriptionEnd)
-    check RuntimeControlVtableV3Extent - sizeof(pointer) ==
+    check RuntimeControlVtableV5Extent - sizeof(pointer) ==
       offsetOf(LogosRuntimeControlVtable, observeSubscriptionEnd)
 
 proc hostLayoutFacts(): seq[(string, string)] =
@@ -297,16 +333,16 @@ suite "ifc.abi-bindings: Runtime Control, route and call bindings (INTERFACE §5
       check snake(names[k]) in r.error.reason
     check calls == 0
 
-  test "[IFC-0486] [IFC-0936] [IFC-0482] [IFC-0487] [IFC-0981] [TXT-0060] an unsupported version or short extent is VERSION_MISMATCH, decided before any operation is read":
+  test "[IFC-0486] [IFC-0936] [IFC-0482] [IFC-0487] [IFC-0981] [IFC-0986] [IFC-0987] [IFC-0988] [TXT-0060] an unsupported version, short extent, or wrong schema_root is VERSION_MISMATCH, decided before any operation is read":
     var vt = rcVtable()
     var b = LogosRuntimeControlBinding(vtable: addr vt, state: somewhere)
-    for v in [0'u32, 1, 2, 4]:
+    for v in [0'u32, 1, 2, 3, 4, 6]:
       vt.abiVersion = v
       check checkRuntimeControl(addr b).code == ecVersionMismatch
-    vt.abiVersion = 3
-    vt.structSize = csize_t(RuntimeControlVtableV3Extent - 1)
+    vt.abiVersion = RuntimeControlVtableAbiVersion
+    vt.structSize = csize_t(RuntimeControlVtableV5Extent - 1)
     check checkRuntimeControl(addr b).code == ecVersionMismatch
-    # The version-2 extent, which ends before observe_subscription_end.
+    # The shorter extent ending before observe_subscription_end.
     vt.structSize = csize_t(offsetOf(LogosRuntimeControlVtable, observeSubscriptionEnd))
     check checkRuntimeControl(addr b).code == ecVersionMismatch
     # Past the extent every operation is null: still VERSION_MISMATCH, so no
@@ -315,6 +351,41 @@ suite "ifc.abi-bindings: Runtime Control, route and call bindings (INTERFACE §5
     short.structSize = csize_t(offsetOf(LogosRuntimeControlVtable, release))
     var sb = LogosRuntimeControlBinding(vtable: addr short, state: somewhere)
     check checkRuntimeControl(addr sb).code == ecVersionMismatch
+    # [IFC-0986] [IFC-0987] [IFC-0988] schema_root mismatch is VERSION_MISMATCH,
+    # checked after version/size and before any vtable operation is touched.
+    calls = 0
+    var expected: ContractRoot
+    expected[0] = 0xAA'u8
+    expected[31] = 0x55'u8
+    vt = rcVtable()
+    vt.schemaRoot = expected
+    check checkRuntimeControl(addr b, Opt.some(expected)).isOk
+    var wrong = expected
+    wrong[0] = 0xAB'u8
+    vt.schemaRoot = wrong
+    check checkRuntimeControl(addr b, Opt.some(expected)).code == ecVersionMismatch
+    # Even with a null operation, wrong schema_root still reports VERSION_MISMATCH first.
+    var wrongAndNull = nulled(vt, 0)
+    var wnb = LogosRuntimeControlBinding(vtable: addr wrongAndNull, state: somewhere)
+    check checkRuntimeControl(addr wnb, Opt.some(expected)).code == ecVersionMismatch
+    # And through checkInitInput: wrong schema_root fails init with VERSION_MISMATCH.
+    var access = LogosInvocationAccess(
+      state: somewhere,
+      current: proc(
+          state: pointer
+      ): ptr LogosInvocationContext {.cdecl, gcsafe, raises: [].} =
+        nil,
+    )
+    var inp = LogosModuleInitInput(
+      abiVersion: ModuleInitAbiVersion,
+      structSize: csize_t(sizeof(LogosModuleInitInput)),
+      runtimeControl: addr b,
+      invocationAccess: access,
+    )
+    check checkInitInput(addr inp, false, Opt.some(expected)).code == ecVersionMismatch
+    vt.schemaRoot = expected
+    check checkInitInput(addr inp, false, Opt.some(expected)).isOk
+    check calls == 0
 
   test "[IFC-0483] [IFC-0488] a larger struct_size (fields appended by a later revision) is accepted":
     var vt = rcVtable()
@@ -604,7 +675,7 @@ suite "ifc.abi-async: options, callbacks, provider descriptor, invocation and co
     check checkAsyncProviderApi(addr api).code == ecVersionMismatch
     check calls == 0
 
-  test "[IFC-0950] [IFC-0951] the invocation context: vtable, state, version 1 and three operations":
+  test "[IFC-0950] [IFC-0951] the invocation context: vtable, state, version 2 and three operations":
     var vt = ctxVtable()
     var c = LogosInvocationContext(vtable: addr vt, state: somewhere)
     check checkInvocationContext(addr c).isOk
@@ -615,6 +686,9 @@ suite "ifc.abi-async: options, callbacks, provider descriptor, invocation and co
       check checkInvocationContext(addr wc).code == ecModule
     var noState = LogosInvocationContext(vtable: addr vt, state: nil)
     check checkInvocationContext(addr noState).code == ecModule
+    vt.abiVersion = 1
+    check checkInvocationContext(addr c).code == ecVersionMismatch
+    vt.abiVersion = InvocationContextAbiVersion
     vt.structSize = csize_t(offsetOf(LogosInvocationContextVtable, publish))
     check checkInvocationContext(addr c).code == ecVersionMismatch
 
@@ -651,39 +725,83 @@ suite "ifc.abi-async: options, callbacks, provider descriptor, invocation and co
     inv.structSize = csize_t(offsetOf(LogosProviderInvocation, executionRelease))
     check checkProviderInvocation(addr inv).code == ecVersionMismatch
     inv = base
-    vt.abiVersion = 2
+    vt.abiVersion = 1
     check checkProviderInvocation(addr inv).code == ecVersionMismatch
 
-  test "caller views: a module caller has both identifiers; a system service only the Runtime's":
+  test "caller views: module, system service, and admission union arms":
     let rt = bytesOf("rt-1")
     let mi = bytesOf("mod-7")
     let rtv = LogosUtf8View(data: dataOf(rt), len: csize_t(rt.len))
     let miv = LogosUtf8View(data: dataOf(mi), len: csize_t(mi.len))
+    var aid: array[32, uint8]
+    aid[0] = 0x42'u8
     check checkCallerView(
-      LogosCallerView(kind: CallerModule, runtimeInstanceId: rtv, moduleInstanceId: miv)
-    ).isOk
-    check checkCallerView(LogosCallerView(kind: CallerModule, runtimeInstanceId: rtv)).code ==
-      ecModule
-    check checkCallerView(
-      LogosCallerView(kind: CallerSystemService, runtimeInstanceId: rtv)
+      LogosCallerView(
+        kind: CallerModule,
+        value: LogosCallerValue(
+          module: LogosCallerModule(runtimeInstanceId: rtv, moduleInstanceId: miv)
+        ),
+      )
     ).isOk
     check checkCallerView(
       LogosCallerView(
-        kind: CallerSystemService, runtimeInstanceId: rtv, moduleInstanceId: miv
+        kind: CallerModule,
+        value: LogosCallerValue(module: LogosCallerModule(runtimeInstanceId: rtv)),
       )
     ).code == ecModule
-    check checkCallerView(LogosCallerView(kind: 3, runtimeInstanceId: rtv)).code ==
-      ecModule
+    check checkCallerView(
+      LogosCallerView(
+        kind: CallerSystemService, value: LogosCallerValue(systemService: rtv)
+      )
+    ).isOk
+    check checkCallerView(
+      LogosCallerView(
+        kind: CallerAdmission,
+        value: LogosCallerValue(
+          admission: LogosCallerAdmission(targetRuntime: rtv, admissionId: aid)
+        ),
+      )
+    ).isOk
+    check checkCallerView(
+      LogosCallerView(
+        kind: CallerAdmission,
+        value: LogosCallerValue(admission: LogosCallerAdmission(admissionId: aid)),
+      )
+    ).code == ecModule
+    check checkCallerView(
+      LogosCallerView(kind: 4, value: LogosCallerValue(systemService: rtv))
+    ).code == ecModule
     let bad = @[0xFF'u8]
     check checkCallerView(
       LogosCallerView(
         kind: CallerSystemService,
-        runtimeInstanceId: LogosUtf8View(data: dataOf(bad), len: 1),
+        value: LogosCallerValue(systemService: LogosUtf8View(data: dataOf(bad), len: 1)),
       )
     ).code == ecModule
     check checkCallerView(
       LogosCallerView(
-        kind: CallerSystemService, runtimeInstanceId: LogosUtf8View(data: nil, len: 2)
+        kind: CallerSystemService,
+        value: LogosCallerValue(systemService: LogosUtf8View(data: nil, len: 2)),
+      )
+    ).code == ecModule
+    check checkCallerView(
+      LogosCallerView(
+        kind: CallerAdmission,
+        value: LogosCallerValue(
+          admission: LogosCallerAdmission(
+            targetRuntime: LogosUtf8View(data: dataOf(bad), len: 1), admissionId: aid
+          )
+        ),
+      )
+    ).code == ecModule
+    check checkCallerView(
+      LogosCallerView(
+        kind: CallerAdmission,
+        value: LogosCallerValue(
+          admission: LogosCallerAdmission(
+            targetRuntime: LogosUtf8View(data: nil, len: 2), admissionId: aid
+          )
+        ),
       )
     ).code == ecModule
 
@@ -702,9 +820,22 @@ suite "ifc.abi-inputs: materialize_route and connect_remote input shapes (INTERF
     check checkMaterializeInput("r1", addr root, dataOf(one), 8_388_609).code ==
       ecInvalidParams
 
-  test "connect_remote needs endpoint bytes and a root":
+  test "[IFC-0998] connect_remote needs endpoint bytes, a root, and zero-initialized out_admission_valid_until":
     var root: ContractRoot
+    var validUntil = 0'u64
     let one = @[0xA0'u8]
-    check checkConnectRemoteInput(dataOf(one), 1, addr root).isOk
-    check checkConnectRemoteInput(nil, 0, addr root).code == ecInvalidParams
-    check checkConnectRemoteInput(dataOf(one), 1, nil).code == ecInvalidParams
+    check checkConnectRemoteInput(dataOf(one), 1, addr root, addr validUntil).isOk
+    check checkConnectRemoteInput(nil, 0, addr root, addr validUntil).code ==
+      ecInvalidParams
+    check checkConnectRemoteInput(dataOf(one), 1, nil, addr validUntil).code ==
+      ecInvalidParams
+    check checkConnectRemoteInput(dataOf(one), 1, addr root, nil).code == ecInvalidParams
+    validUntil = 1'u64
+    check checkConnectRemoteInput(dataOf(one), 1, addr root, addr validUntil).code ==
+      ecInvalidParams
+    check connectRemoteShape(somewhere, somewhere, 0'u64, openAdmission = false).success
+    check not connectRemoteShape(somewhere, somewhere, 123'u64, openAdmission = false).success
+    check connectRemoteShape(somewhere, somewhere, 123'u64, openAdmission = true).success
+    check not connectRemoteShape(somewhere, somewhere, 0'u64, openAdmission = true).success
+    check connectRemoteShape(nil, nil, 0'u64).failure
+    check not connectRemoteShape(nil, nil, 123'u64).failure

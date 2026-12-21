@@ -63,7 +63,7 @@ section = "§5"
 declaration = "schema"
 code = "CommonSchemaRoot"
 package = "common"
-value = "fc3a3558912d474cdb37fbc4fedd5b11dd785d69e9c033c7f9dc077ac49040ca"
+value = "1058e9bc164dccb4ada798bed893d9f7f0db70ed4c76fba609b95589a72f0d8f"
 
 [common-schema-document]
 file = "spec-module-interface.md"
@@ -152,6 +152,15 @@ registry = "common"
 definition = "logos.schema_response"
 declaration = "method response"
 value = "2a95cf0bb9e2e222b3f61ea5505fbeea1f8bfc91324206ac99be13c74c9f6c37"
+
+[common-subtree-value-commitment]
+file = "spec-module-commitment-model.md"
+section = "§5"
+package = "common"
+registry = "common"
+definition = "logos.value_commitment"
+declaration = "type"
+value = "11e9e4e820c566d44f1fcfad9be4d7b7ad4ca7513f75f68b25b9952dff1774d8"
 
 [hsh-b1-first-chunk]
 file = "spec-module-hash-profile.md"

@@ -91,8 +91,12 @@ proc fiCaller(
   fi.late()
   outCaller[] = LogosCallerView(
     kind: CallerModule,
-    runtimeInstanceId: view(cstring(runtimeId)),
-    moduleInstanceId: view(cast[cstring](addr fi.id[0])),
+    value: LogosCallerValue(
+      module: LogosCallerModule(
+        runtimeInstanceId: view(cstring(runtimeId)),
+        moduleInstanceId: view(cast[cstring](addr fi.id[0])),
+      )
+    ),
   )
   LogosResult()
 
@@ -126,7 +130,7 @@ proc fiPublish(
     p(invocation, eventName, cborData, cborDataLen)
 
 var fiVtable = LogosInvocationContextVtable(
-  abiVersion: 1,
+  abiVersion: InvocationContextAbiVersion,
   structSize: csize_t(sizeof(LogosInvocationContextVtable)),
   caller: fiCaller,
   isCancelled: fiCancelled,

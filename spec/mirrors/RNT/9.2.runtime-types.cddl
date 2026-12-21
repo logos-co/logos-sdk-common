@@ -10,7 +10,46 @@ logos.runtime.module_instance_address = {
     module_instance_id: logos.runtime.module_instance_id,
 }
 
+logos.runtime.admission_reference = {
+    target_runtime: logos.runtime.runtime_instance_id,
+    admission_id: bstr .size 32,
+}
+
+logos.runtime.consumer_reference =
+    logos.runtime.module_instance_address /
+    logos.runtime.admission_reference
+
 logos.runtime.module_provider_address = {
     ? runtime_instance_id: logos.runtime.runtime_instance_id,
+    provider: logos.runtime.module_provider_id,
+}
+
+logos.runtime.address_profile = tstr .size (1..128)
+logos.runtime.host_name = tstr .size (1..255)
+logos.runtime.port = uint16
+logos.runtime.server_name = tstr .size (1..255)
+
+logos.runtime.tls_tcp_runtime_address = {
+    transport: "tls-tcp",
+    host: logos.runtime.host_name,
+    port: logos.runtime.port,
+    ? server_name: logos.runtime.server_name,
+    profile: logos.runtime.address_profile,
+}
+
+logos.runtime.quic_runtime_address = {
+    transport: "quic",
+    host: logos.runtime.host_name,
+    port: logos.runtime.port,
+    ? server_name: logos.runtime.server_name,
+    profile: logos.runtime.address_profile,
+}
+
+logos.runtime.remote_listener_address =
+    logos.runtime.tls_tcp_runtime_address /
+    logos.runtime.quic_runtime_address
+
+logos.runtime.export_reference = {
+    listener: logos.runtime.remote_listener_address,
     provider: logos.runtime.module_provider_id,
 }

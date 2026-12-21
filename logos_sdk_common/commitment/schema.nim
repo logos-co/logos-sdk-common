@@ -386,10 +386,6 @@ func leafHash*(
     return err("a " & $node.kind & " node is not a leaf schema node")
   ok(digestOf(dSchemaLeaf, leafPayload(m.modelId, d, path, node)))
 
-func referenceHash*(i: SchemaImport, profile = SpecProfile): Digest =
-  ## [IMPL-DECISION G122] `logos.schema.reference` over `schema-reference-payload`.
-  digestOf(dSchemaReference, toCbor(i), profile)
-
 func nodeIdentity*(
     m: SchemaModel, d: Declaration, path: openArray[PathSegment]
 ): Result[Digest, string] =

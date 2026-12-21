@@ -31,6 +31,7 @@ export cbor, results, sequtils, perthread, wipe
 
 type
   GeneratedSchema* = object
+    root*: Digest ## the primary document's schema root (zero for interface-only)
     sets: seq[PlannedSet]
       ## one per document, each with that document first, and with the
       ## selectors of every choice its values reach (DECISIONS I101, G1073)
@@ -85,7 +86,7 @@ proc add(g: var GeneratedSchema, set: SchemaSet) =
 proc loadSchemaSet*(s: ContractSet): GeneratedSchema =
   ## The declarations of an accepted set, for value work (a module's
   ## configuration schema, DECISIONS I87).
-  var g = GeneratedSchema()
+  var g = GeneratedSchema(root: s.primary.root)
   for c in s.documents:
     g.add(schemaSetFor(c.model, s.context))
   g
@@ -124,8 +125,9 @@ proc loadBindingSchema*(
 
 proc loadCommonSchema*(): GeneratedSchema =
   ## The pinned common schema (INTERFACE §5.1).
-  var g = GeneratedSchema()
-  g.add(schemaSet(pinnedContext().commonModel))
+  let ctx = pinnedContext()
+  var g = GeneratedSchema(root: ctx.commonRoot)
+  g.add(schemaSet(ctx.commonModel))
   g
 
 func marks*(g: GeneratedSchema, declaration: string): bool =

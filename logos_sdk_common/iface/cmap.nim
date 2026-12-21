@@ -1,5 +1,5 @@
 ## INTERFACE §2, §2.1-§2.6, §3.2, §5.2: the canonical C mapping of an accepted
-## schema set or module binding, C mapping revision 4.
+## schema set or module binding, C mapping revision 7.
 ##
 ## Derived here: semantic stems and their families (`_MAP`, `_BSTR`, `_LIST`,
 ## `_TUPLE`, `_CHOICE`, `_EVENT`, `_KIND_t`), choice arm labels in symbolic or
@@ -37,7 +37,7 @@ import ../pins
 import ../commitment
 import ./names
 
-const CMappingRevision* = 4
+const CMappingRevision* = 7
   ## [SPEC INTERFACE §2] `LOGOS_C_MAPPING_REVISION` of this mapping (tests
   ## compare it with the §2 and §5.2 mirrors)
 

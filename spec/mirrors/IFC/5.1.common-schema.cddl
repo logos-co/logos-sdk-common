@@ -39,6 +39,11 @@ logos.schema_commitment = {
     hash_suite: "logos.hash-suite.blake3-256",
 }
 
+logos.value_commitment = {
+    schema_subtree_root: bstr .size 32,
+    value_root: bstr .size 32,
+}
+
 ; -- route handle (process-local, not on wire) --
 ; logos_route_handle_t is a process-local binding concept, not serialised.
 

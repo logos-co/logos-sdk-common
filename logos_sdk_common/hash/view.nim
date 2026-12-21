@@ -318,7 +318,7 @@ func parseView*(v: CborValue): Result[VerifiedView, ViewError] =
   for s in f[9].items:
     let g = ?exact(s, 2, "proof step")
     let d = parseDomain(?textOf(g[0], "proof step domain"))
-    if d.isNone or d.get in {dSchemaRoot, dSchemaNode, dSchemaLeaf, dSchemaReference}:
+    if d.isNone or d.get in {dSchemaRoot, dSchemaNode, dSchemaLeaf}:
       return fail[VerifiedView](veShape, "a proof step has no value domain")
     view.proof.add(ProofStep(domain: d.get, payload: g[1]))
   ok(view)

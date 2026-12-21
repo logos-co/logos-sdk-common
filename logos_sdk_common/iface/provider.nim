@@ -29,7 +29,8 @@ const
     ## [SPEC INTERFACE §2.6] `provider-supporting-schema.namespace`
   DescriptorRequired* = ["interfaces"]
     ## [SPEC INTERFACE §2.6] `provider-call-surface`'s required keys
-  DescriptorOptional* = ["primary", "extends"] ## and its optional ones
+  DescriptorOptional* = ["primary", "extends", "accepts_admission_reference"]
+    ## and its optional ones
   ContractEntryKeys* = ["commitment", "document", "supporting_schemas"]
     ## [SPEC INTERFACE §2.6] `provider-contract-schema`
   SupportingEntryKeys* = ["namespace", "commitment", "document"]
@@ -114,6 +115,9 @@ func callSurfaceDescriptor*(b: ModuleBinding): Result[seq[byte], string] =
         cborArray(byNamespace(b.extends).mapIt(contractEntry(it, supportingOf(b, it)))),
       )
     )
+  if b.acceptsAdmissionReference:
+    # [SPEC INTERFACE §2.6] `? accepts_admission_reference: true`: absent when false.
+    fields.add((cbor("accepts_admission_reference"), cbor(true)))
   let bytes = encodeCbor(cborMap(fields))
   if bytes.len > MaxDescriptorBytes:
     return err("the descriptor is larger than 8,388,608 bytes")
@@ -257,6 +261,12 @@ proc acceptCallSurfaceDescriptor*(
   let primaryV = v.lookup("primary")
   if primaryV.isNone and list.items.len == 0:
     return err("a descriptor needs a primary contract, an interface or both")
+  let admissionV = v.lookup("accepts_admission_reference")
+  var acceptsAdmission = false
+  if admissionV.isSome:
+    if admissionV.get.getBool != Opt.some(true):
+      return err("accepts_admission_reference must be true when present")
+    acceptsAdmission = true
   var primary = Opt.none(ContractClaim)
   if primaryV.isSome:
     primary = Opt.some(?parseContract(primaryV.get, "the primary entry"))
@@ -282,7 +292,7 @@ proc acceptCallSurfaceDescriptor*(
   # Parse, resolve and check every document: the primary and interface
   # documents as one construction input set, and each `extends` document as its
   # own, related to the described contract of its namespace.
-  let b = ?acceptBinding(
+  var b = ?acceptBinding(
     module,
     primary.map(
       proc(c: ContractClaim): string =
@@ -293,6 +303,7 @@ proc acceptCallSurfaceDescriptor*(
     opts,
     earlier.mapIt(it.document),
   )
+  b.acceptsAdmissionReference = acceptsAdmission
   # Every claimed commitment and namespace against its recomputed value.
   for s in supp:
     let c = b.supporting.findSource(s.document).valueOr:

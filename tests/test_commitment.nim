@@ -818,21 +818,6 @@ suite "commitment: schema identities":
     check nodeIdentity(m, d, []).get == declarationRoot(m, d)
     check leafHash(m, d, []).get != declarationRoot(m, d)
 
-  test "[IMPL-DECISION G122] [CMT-0136] [HSH-0182] the reference hash is the schema import under logos.schema.reference, and never stands in for a root or an import":
-    let i = SchemaImport(
-      root: digestOfHex(pin("common-schema-root")),
-      subtree: digestOfHex(pin("common-subtree-error-code")),
-    )
-    check referenceHash(i) == digestOf(dSchemaReference, toCbor(i))
-    check shapes.conforms(toCbor(i), "schema-reference-payload")
-    check referenceHash(i) != digestOf(dSchemaNode, toCbor(i))
-    # An imported reference carries the import pair itself, not its reference hash.
-    let n =
-      build(module("demo.t = {e: logos.error_code}")).body("demo.t").fields[0].node
-    check n.kind == snImportedRef
-    check n.imported.root == i.root and n.imported.subtree == i.subtree
-    check referenceHash(i) notin [i.root, i.subtree]
-
   test "[CMT-0060] [CMT-0056] [CMT-0221] hash inputs commit to the domain tag and the commitment-model revision; a schema without _sensitive builds unchanged under this revision":
     let m = build(everyKind)
     check "_sensitive" notin everyKind
@@ -873,10 +858,7 @@ suite "commitment: canonical data shapes":
     for name in ["uint64", "int64"]:
       check shapes.alternatives(name) == prelude.alternatives(name)
 
-  test "[CMT-0132] [CMT-0133] [CMT-0134] [CMT-0135] [CMT-0137] [CMT-0138] [CMT-0139] [CMT-0140] [CMT-0141] [CMT-0142] [CMT-0037] hash payloads and paths have the mirrored §4 and §9.2 shapes":
-    let structural = loadShapes(["CMT/4.structural-node.cddl"])
-    check structural.keyTypes("schema-structural-node-payload") ==
-      shapes.keyTypes("schema-structural-node-payload")
+  test "[CMT-0132] [CMT-0133] [CMT-0135] [CMT-0137] [CMT-0138] [CMT-0139] [CMT-0140] [CMT-0141] [CMT-0142] [CMT-0037] hash payloads and paths have the mirrored §9.2 shapes":
     let m = build(everyKind)
     check shapes.conforms(toCbor(m), "schema-root-payload")
     for d in m.declarations:
@@ -987,6 +969,59 @@ suite "commitment: choice selection plans":
     check absent.len == 1 and present.len == 1
     check absent[0][1].leaf and present[0][1].leaf
     check absent[0][1].arm != present[0][1].arm
+
+  test "[CMT-0243] COMMITMENT §3.3 primitive literal exhaustion and unrestricted complete-schema child vectors":
+    # Vector 1 (Valid): { x: bool } / { x: tstr } / { x: true / false, z: bool }
+    # Exact literals true/false exhaust bool, so { x: bool } does not enter the
+    # `other` outcome (leaving only { x: tstr }); under true/false, presence of
+    # `z` separates { x: bool } from { x: true / false, z: bool }.
+    let exhaustedSrc =
+      "demo.choice = { x: bool } / { x: tstr } / { x: true / false, z: bool }"
+    let p = planOf(exhaustedSrc, "demo.choice")
+    check p.test == ptFieldLiteral and p.field == "x"
+    let otherBr = p.branches.filterIt(it[0].kind == ocOther)
+    check otherBr.len == 1 and otherBr[0][1].leaf
+    for litVal in [cbor(true), cbor(false)]:
+      let litBr =
+        p.branches.filterIt(it[0].kind == ocLiteral and it[0].literal == litVal)
+      check litBr.len == 1 and not litBr[0][1].leaf
+      check litBr[0][1].test == ptFieldLiteral and litBr[0][1].field == "z"
+    let exhaustedModel = build(module(exhaustedSrc))
+    let choiceNode = exhaustedModel.body("demo.choice")
+    let boolArm = choiceNode.arms.findIt(
+      it.fields.len == 1 and it.fields[0].node.kind == snPrimitive and
+        it.fields[0].node.scalar == skBool
+    )
+    let tstrArm = choiceNode.arms.findIt(
+      it.fields.len == 1 and it.fields[0].node.kind == snPrimitive and
+        it.fields[0].node.scalar == skTstr
+    )
+    let zArm = choiceNode.arms.findIt(it.fields.len == 2)
+    let set = schemaSetFor(exhaustedModel, pinnedContext())
+    check p.select(cborMap((cbor("x"), cbor(true)))).get == boolArm
+    check p.select(cborMap((cbor("x"), cbor(false)))).get == boolArm
+    check p.select(cborMap((cbor("x"), cbor("hi")))).get == tstrArm
+    check p.select(cborMap((cbor("x"), cbor(true)), (cbor("z"), cbor(false)))).get ==
+      zArm
+    check p.select(cborMap((cbor("x"), cbor(false)), (cbor("z"), cbor(true)))).get ==
+      zArm
+    check set.validates(0, choiceNode, cborMap((cbor("x"), cbor(true))))
+    check set.validates(0, choiceNode, cborMap((cbor("x"), cbor("hi"))))
+    check set.validates(
+      0, choiceNode, cborMap((cbor("x"), cbor(false)), (cbor("z"), cbor(true)))
+    )
+
+    # Vector 2 (Invalid): A = "a" / [uint64], B = "b" / [uint64, uint64],
+    # choice = A / B / uint64. At each child, outcomes are computed from the
+    # complete schemas of the remaining candidate arms without restricting them
+    # by earlier test outcomes, so {A, B} cannot be separated.
+    check buildErr(
+      module(
+        "demo.a = \"a\" / [uint64]\n" & "demo.b = \"b\" / [uint64, uint64]\n" &
+          "demo.choice = demo.a / demo.b / uint64"
+      )
+    )
+      .contains("selection plan")
 
   test "[CMT-0241] [TXT-0011] [TXT-0012] [TXT-0013] [TXT-0014] an unknown outcome keeps its arm: a recursive branch proves nothing about what it rejects":
     # Structural outcome computation is no inhabitance proof: the type is valid.

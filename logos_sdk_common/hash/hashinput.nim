@@ -29,7 +29,6 @@ type
     dSchemaRoot = "logos.schema.root"
     dSchemaNode = "logos.schema.node"
     dSchemaLeaf = "logos.schema.leaf"
-    dSchemaReference = "logos.schema.reference"
     dValueRoot = "logos.value.root"
     dMap = "logos.value.map"
     dField = "logos.value.field"

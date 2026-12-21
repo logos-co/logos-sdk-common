@@ -412,7 +412,7 @@ suite "describe: the writer reads the emitters' model (stepSDK §2.2)":
     check worded.sorted ==
       @["logos.invalid_params_path_segment", "logos.invalid_params_reason"]
 
-  test "the common description's named defs are IF §2.1's fixed common names":
+  test "[IFC-0985] the common description's named defs are IF §2.1's fixed common names":
     # F7, Fable's condition 3: the common description declares in C exactly
     # the pinned common schema's type declarations, each under its predefined
     # `logos_types.h` name. The method's request and response have none
@@ -433,7 +433,7 @@ suite "describe: the writer reads the emitters' model (stepSDK §2.2)":
     for (name, declaration, _) in CommonRegistry:
       if declaration == "type":
         types.add(name)
-    check types.len == 6 # the table's six rows
+    check types.len == 7 # the table's seven rows (incl. logos.value_commitment)
     check named.deduplicate.len == named.len
     check named.sorted == types.sorted
 
@@ -1725,6 +1725,110 @@ suite "describe: the command line":
           "--configuration:" & fixtureDir / "tuner_config.cddl",
           "--configuration-root:tuner.nothing",
         ],
+        @[
+          "describe",
+          "--out:" & dir,
+          "--accepts-admission-reference",
+          "--module:idle_module",
+        ],
+        @[
+          "describe",
+          "--out:" & dir,
+          "--accepts-admission-reference",
+          "spec/mirrors/IFC/3.9.2.interface.cddl",
+        ],
+        @["describe", "--out:" & dir, "--accepts-admission-reference", "--common"],
+        @[
+          "describe",
+          "--out:" & dir,
+          "--accepts-admission-reference",
+          "--check:" & named("shapes_module.lcnbd").fixturePath,
+        ],
+        @["types", "--out:" & dir, "--accepts-admission-reference", shapes],
       ]:
         check run(bad) == 1
       check not dirExists(dir)
+
+  test "accepts_admission_reference round-trips through describe, readDescription, recheckDescription, and CLI":
+    let base = named("meter_module.lcnbd").described.get
+    check not base.acceptsAdmissionReference
+    var d = base
+    d.acceptsAdmissionReference = true
+    let bytes = describe(d).tryGet
+    let (back, v) = readDescription(bytes).tryGet
+    check back.acceptsAdmissionReference
+    check back.binding.tryGet.acceptsAdmissionReference
+    check v.field("binding").lookup("accepts_admission_reference").get.getBool ==
+      Opt.some(true)
+    let csBytes = v.field("binding").field("call_surface").bytes
+    let csBinding = acceptCallSurfaceDescriptor(csBytes, back.module.get).tryGet
+    check csBinding.acceptsAdmissionReference
+    check recheckDescription(bytes).isOk
+
+    # Explicit ModuleBinding path (`--module:` / interface-only provider).
+    var ifaceBinding = named("metrics_only_module.lcnbd").described.get.binding.tryGet
+    ifaceBinding.acceptsAdmissionReference = true
+    let ifaceBytes = describe(described(ifaceBinding)).tryGet
+    let (ifaceBack, _) = readDescription(ifaceBytes).tryGet
+    check ifaceBack.acceptsAdmissionReference
+    check recheckDescription(ifaceBytes).isOk
+
+    # Negative: non-provider module binding rejects acceptsAdmissionReference = true.
+    var idle = named("idle_module.lcnbd").described.get
+    idle.acceptsAdmissionReference = true
+    check describe(idle).isErr
+
+    # Negative: interface-only contract set (no module binding) rejects it.
+    var ifaceSet = named("metrics_provider.lcnbd").described.get
+    ifaceSet.acceptsAdmissionReference = true
+    check describe(ifaceSet).isErr
+
+    # Negative: tampered binding.accepts_admission_reference = false rejected.
+    let badBool = decodeCbor(bytes).tryGet
+    badBool.field("binding").put("accepts_admission_reference", cbor(false))
+    check readDescription(encodeCbor(badBool)).isErr
+    check recheckDescription(encodeCbor(badBool)).isErr
+
+    # Negative: tampered binding with accepts_admission_reference: true but
+    # call_surface without it (and vice versa) rejected by readDescription & recheckDescription.
+    let baseV = decodeCbor(describe(base).tryGet).tryGet
+    let mismatchA = decodeCbor(bytes).tryGet
+    mismatchA.field("binding").put(
+      "call_surface", baseV.field("binding").field("call_surface")
+    )
+    check readDescription(encodeCbor(mismatchA)).isErr
+    check recheckDescription(encodeCbor(mismatchA)).isErr
+
+    let mismatchB = decodeCbor(describe(base).tryGet).tryGet
+    mismatchB.field("binding").put(
+      "call_surface", v.field("binding").field("call_surface")
+    )
+    check readDescription(encodeCbor(mismatchB)).isErr
+    check recheckDescription(encodeCbor(mismatchB)).isErr
+
+    # Negative: tampered non-provider .lcnbd carrying accepts_admission_reference: true.
+    let idleV =
+      decodeCbor(describe(named("idle_module.lcnbd").described.get).tryGet).tryGet
+    idleV.field("binding").entries.add(
+      (cbor("accepts_admission_reference"), cbor(true))
+    )
+    check readDescription(encodeCbor(idleV)).isErr
+    check recheckDescription(encodeCbor(idleV)).isErr
+
+    # CLI round-trip: `lcn-common describe --accepts-admission-reference` + `--check`.
+    when deviceTarget:
+      skipWithout "`nim`, which builds lcn-common"
+    else:
+      let dir = "build/lcn_common_describe_admission"
+      removeDir(dir)
+      check run(
+        [
+          "describe",
+          "--out:" & dir,
+          "--accepts-admission-reference",
+          "spec/mirrors/IFC/3.9.1.module.cddl",
+        ]
+      ) == 0
+      let outFile = dir / "meter_module.lcnbd"
+      check readFile(outFile) == asText(bytes)
+      check run(["describe", "--check:" & outFile]) == 0

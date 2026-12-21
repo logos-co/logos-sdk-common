@@ -164,11 +164,13 @@ suite "ifc.call-surface: the provider call-surface descriptor (INTERFACE §2.6)"
     let bytes = descriptor(b)
     let back = acceptCallSurfaceDescriptor(bytes, "demo_module")
     check back.isOk
+    check not back.get.acceptsAdmissionReference
     check back.get.primary.get.root == b.primary.get.root
     check back.get.interfaces.mapIt(it.root) == b.interfaces.mapIt(it.root)
     check back.get.supporting.mapIt(it.root) == b.supporting.mapIt(it.root)
     check encodeCbor(decodeCbor(bytes).get) == bytes
     let v = decodeCbor(bytes).get
+    check v.lookup("accepts_admission_reference").isNone
     let ifaces = v.lookup("interfaces").get.items
     check ifaces.mapIt(it.lookup("document").get.text) == @[alphaDoc, betaDoc]
     proc names(e: CborValue): seq[string] =
@@ -179,6 +181,20 @@ suite "ifc.call-surface: the provider call-surface descriptor (INTERFACE §2.6)"
     check names(ifaces[1]) == @["tags", "units"]
     check v.lookup("primary").get.lookup("commitment").get ==
       schemaCommitment(b.primary.get.root)
+
+  test "accepts_admission_reference: optional true round-trips; false or non-bool rejected":
+    var b = full()
+    b.acceptsAdmissionReference = true
+    let bytes = descriptor(b)
+    let v = decodeCbor(bytes).get
+    check v.lookup("accepts_admission_reference").get.getBool == Opt.some(true)
+    let back = acceptCallSurfaceDescriptor(bytes, "demo_module")
+    check back.isOk
+    check back.get.acceptsAdmissionReference
+    for badVal in [cbor(false), cbor(1'u64), cbor("true")]:
+      let w = decoded(full())
+      w.put("accepts_admission_reference", badVal)
+      check rejected(w).contains("accepts_admission_reference")
 
   test "[IFC-0231] an interfaces-only descriptor; a binding with neither has none":
     let b = bound("ticks_module", Opt.none(string), [ticksDoc])

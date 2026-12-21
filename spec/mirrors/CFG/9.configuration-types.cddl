@@ -6,11 +6,6 @@ logos.module_configuration.schema_commitment = {
   hash_suite: "logos.hash-suite.blake3-256",
 }
 
-logos.module_configuration.value_commitment = {
-  schema_subtree_root: bstr .size 32,
-  value_root: bstr .size 32,
-}
-
 logos.module_configuration.configuration_value =
   bstr .size (1..8388608)
 
@@ -34,14 +29,14 @@ logos.module_configuration.provenance =
 logos.module_configuration.value_record = {
   value: logos.module_configuration.configuration_value,
   schema_commitment: logos.module_configuration.schema_commitment,
-  value_commitment: logos.module_configuration.value_commitment,
+  value_root: bstr .size 32,
   value_revision: uint64,
   provenance: logos.module_configuration.provenance,
 }
 
 logos.module_configuration.value_record_metadata = {
   schema_commitment: logos.module_configuration.schema_commitment,
-  value_commitment: logos.module_configuration.value_commitment,
+  value_root: bstr .size 32,
   value_revision: uint64,
   provenance: logos.module_configuration.provenance,
 }

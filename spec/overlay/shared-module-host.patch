@@ -40,7 +40,7 @@
  - **State assignment:**
    the abstract Runtime-owned persistent-state assignment for one module instance.
  - **Deployment configuration:**
-@@ -191,14 +201,16 @@
+@@ -191,13 +201,16 @@
  Module Loader MUST NOT create or return a Transport endpoint for a direct realization.
  Runtime MAY expose the directly realized provider through a separate Transport invocation boundary.
  
@@ -53,14 +53,13 @@
  It dispatches requests for declared schema methods through the generic native ABI
  and serves subscriptions and Event delivery for declared schema events.
 -In this revision a Module Host serves exactly one module instance.
--A future revision will allow deployment configuration to place several module instances in one Module Host, with the same contracts and authorization between them.
 +A Module Host serves one module instance unless Runtime places the realization in a host group.
 +The Module Host of a host group serves several module instances under Section 6.1.
 +Sharing a Module Host does not merge the identity, lifecycle, state assignment, routes, contracts, or authority of its members.
  
  A language implementation that cannot directly export the canonical C ABI MUST include generated or handwritten adapter code that exports that ABI.
  The adapter is part of the module implementation.
-@@ -238,6 +250,7 @@
+@@ -237,6 +250,7 @@
      ? process: true,
      ? sandbox: true,
      ? container: true,
@@ -68,7 +67,7 @@
    },
    ? force_release: true,
  }
-@@ -258,6 +271,10 @@
+@@ -257,6 +271,10 @@
  graceful release, and the fixed hosted-provider Transport profile are required behavior.
  They are not separately advertised capabilities.
  `force_release` advertises the optional force-release operation.
@@ -79,27 +78,27 @@
  
  ## 5. Realization Handoffs
  
-@@ -333,6 +350,7 @@
+@@ -321,6 +339,7 @@
+ The handoff MUST preserve the binding to the module instance and its realization, the selected placement's isolation, and existing invocation semantics.
  It MUST NOT expose Runtime credentials to the Module Host or module.
- The adapter does not change the meaning of `provider_endpoint` defined in Section 5.3.
  Channel setup and descriptor transfer are determined by the implementation.
 +For a host group, each member has its own channel, bound to that member's realization.
  
  ## 6. Realize Operation
  
-@@ -342,7 +360,10 @@
+@@ -330,8 +349,11 @@
    descriptor: logos.module_loader.realization_descriptor,
    ? state: logos.module_loader.state_context,
    ? configuration: logos.module_loader.configuration_handoff,
--}
 +  ? host_group: logos.module_loader.host_group,
-+}
-+
-+logos.module_loader.host_group = tstr .size (1..128)
+ }
  
++logos.module_loader.host_group = tstr .size (1..128)
++
  logos.module_loader.realize_response =
    {
-@@ -364,10 +385,19 @@
+     status: "succeeded",
+@@ -352,10 +374,19 @@
  and MUST NOT derive another module-instance identity from a process,
  container, endpoint, static binding, artifact, or realization identifier.
  
@@ -121,7 +120,7 @@
  `realize` MUST return a failed response containing that same failed realization
  without retrying realization or creating another context or Module Host.
  If the instance has a different active or failed realization,
-@@ -382,7 +412,7 @@
+@@ -370,7 +401,7 @@
  For direct dynamic realization,
  Module Loader loads the verified artifact and is the ABI caller.
  For hosted dynamic realization,
@@ -130,7 +129,7 @@
  and that Module Host is the process-local ABI caller under Loader control.
  
  The ABI caller MUST satisfy every applicable LOGOS-MODULE-INTERFACE requirement.
-@@ -421,11 +451,52 @@
+@@ -409,12 +440,53 @@
  When cleanup completes, it returns the error without a realization record.
  When cleanup remains necessary,
  it retains and returns a failed realization so Runtime can invoke `release`.
@@ -156,7 +155,7 @@
 +The definition supplies the isolation, filesystem, network, device, process, and resource controls of the group's Module Host when that Module Host is created.
 +Module Loader MUST NOT widen or narrow them for a later member.
 +A member's artifact, its packaged libraries, and its mapped state directory MUST lie within the access fixed at creation; otherwise that member's realization fails with `realization-failed`, and the Module Host and its other members are unaffected.
-+
+ 
 +For each member, the Module Host is the process-local ABI caller and applies Section 6 as for a Module Host that serves one instance:
 +symbol resolution and name check against that member's own artifact, its own initialization input,
 +consumer-bound Runtime Control binding, event-publication binding, `state_dir`, and configuration,
@@ -180,10 +179,11 @@
 +and Module Loader MUST terminate the Module Host if it still runs.
 +
 +The release of the last live member of a Module Host completes only when that Module Host has ended.
- 
++
  ## 7. Realization Records And Status
  
-@@ -496,6 +567,8 @@
+ ```cddl
+@@ -481,6 +553,8 @@
  Unexpected Module Host termination,
  loss of a required direct binding,
  or an indeterminate live-configuration outcome changes an active realization to failed.
@@ -192,11 +192,10 @@
  
  `get_status` MUST select the retained realization for the supplied `module_instance`.
  When `realization` is supplied, the record MUST also match that identifier.
-@@ -579,6 +652,19 @@
- Successful force release MUST establish that no instance-dependent work remains and no binding or execution envelope retains cleanup obligations for the realization.
+@@ -565,6 +639,19 @@
  It does not prove that module code completed cooperative cleanup or that destruction returned.
  If the Loader cannot establish those conditions, it MUST retain and return a failed realization.
-+
+ 
 +Graceful release of a member destroys that member's context only.
 +Module Loader MUST NOT stop a Module Host while it serves another live member,
 +except under Section 6.1 and the force rule below.
@@ -209,10 +208,11 @@
 +When every live member of a Module Host has a pending force request,
 +Module Loader MUST terminate the Module Host.
 +A later release request for each member then succeeds when the conditions of this section hold.
- 
++
  Module Loader MUST match a retained realization against both `realization` and `module_instance`.
  If `realization` identifies a retained record whose `module_instance` does not match the request,
-@@ -650,6 +736,9 @@
+ Module Loader MUST return a failed response with `realization-not-found`
+@@ -636,6 +723,9 @@
  Module Loader MUST ensure at-most-once destruction for every successfully initialized context.
  Operations for different module instances MAY proceed concurrently
  subject to the Interface concurrency contract and active resource policy.
@@ -222,23 +222,24 @@
  
  ## 12. Security Requirements
  
-@@ -665,8 +754,14 @@
+@@ -650,9 +740,15 @@
+ A hosted placement name does not prove isolation strength.
  Module Loader MUST establish every control required by the selected security profile
  and MUST fail rather than silently use a weaker mechanism.
- 
++
 +A host group's Module Host provides no memory or operating-system boundary between its members.
 +Each member's code can observe and use every other member's memory, contexts, bindings, carrier, state directory,
 +and operating-system authority, and a thread started by a member's code can keep running after that member's release.
 +Libraries that the dynamic linker loads for one member, which this section leaves unverified, are inputs to every member.
 +Placement in a host group MUST be selected only when active policy permits that trust relationship between every pair of modules the group's definition admits.
-+
+ 
  The hosted Unix-stream endpoint MUST be protected according to the local Transport profile.
 -The Module Host MUST serve only the Runtime-created listener conveyed by Module Loader.
 +The Module Host MUST serve only the Runtime-created listeners conveyed by Module Loader for the realizations it serves.
  Endpoint possession alone MUST NOT grant provider, route, or method authority.
  Runtime remains responsible for peer authentication,
  route-ticket handling, contract validation, and provider readiness.
-@@ -782,6 +877,7 @@
+@@ -768,6 +864,7 @@
      ? process: true,
      ? sandbox: true,
      ? container: true,
@@ -246,18 +247,18 @@
    },
    ? force_release: true,
  }
-@@ -811,7 +907,10 @@
+@@ -792,8 +889,11 @@
    descriptor: logos.module_loader.realization_descriptor,
    ? state: logos.module_loader.state_context,
    ? configuration: logos.module_loader.configuration_handoff,
--}
 +  ? host_group: logos.module_loader.host_group,
-+}
-+
-+logos.module_loader.host_group = tstr .size (1..128)
+ }
  
++logos.module_loader.host_group = tstr .size (1..128)
++
  logos.module_loader.realize_response =
    {
+     status: "succeeded",
 --- a/spec-module-runtime.md
 +++ b/spec-module-runtime.md
 @@ -369,6 +369,7 @@
@@ -285,14 +286,14 @@
  
  ### 3.5 Discovery Sources
  
-@@ -895,7 +897,16 @@
+@@ -905,8 +907,17 @@
  For each ready route returned through Runtime Control, the process-local invocation boundary MAY retain only the invocation material needed to realize that route handle and observe its terminal state.
  It MUST NOT expose unrelated registry records, other consumers' routes, or other consumers' invocation material to the hosted module.
  An invocation boundary that shares an address space with module code
 -MUST NOT place unrelated secrets or authority material in that address space.
 +MUST NOT place in that address space secrets or authority material
 +unrelated to the module instances it serves.
-+
+ 
 +For a host group (LOGOS-MODULE-LOADER Section 6.1), the routes, invocation material, bindings, and carriers of every member are present in one address space.
 +That presence alone is not exposure to another member.
 +The boundary MUST NOT deliver one member's routes, material, or bindings to another member,
@@ -300,10 +301,11 @@
 +and MUST NOT use one member's material for another member's operation.
 +These rules bind the boundary.
 +They do not contain a member's code, which can read that memory and act as another member.
- 
++
  When the hosted module requests route materialization,
  the process-local invocation boundary MUST send the exact route identifier, expected-contract schema root and schema input through that protected realization-internal carrier.
-@@ -907,6 +918,9 @@
+ The owning Runtime MUST perform the materialization checks in Section 4.1 against current Runtime-owned state.
+@@ -917,6 +928,9 @@
  Routing changes MUST NOT silently retarget an existing handle.
  
  Observed terminal loss of the protected carrier required to control a hosted realization MUST prevent new instance-dependent work and initiate termination through the protected realization or deployment mechanism.
@@ -313,7 +315,7 @@
  Previously accepted routing or authority information MUST NOT authorize continued admission after that loss.
  Cleanup follows native quiescence and forced-termination rules; native destruction is not guaranteed to begin or return.
  Re-establishing a Runtime or Loader binding MUST NOT adopt a surviving realization or discharge its unresolved cleanup ownership.
-@@ -1051,6 +1065,33 @@
+@@ -1061,6 +1075,33 @@
  Execution mode is not a trust classification.
  A module MUST NOT require sharing a process with another module instance, and its contracts have the same meaning in every execution mode.
  A module that cannot operate in a shared process MUST fail initialization there instead of operating incorrectly.
@@ -347,7 +349,7 @@
  A direct or in-process provider has same-address-space effects even when it exposes an ordinary module contract.
  A local-transport or remote-transport provider has a transport boundary, but that boundary does not by itself prove sandbox strength or authorization.
  Routing-selection state (section 4.2) selects candidate providers and invocation modes per module.
-@@ -2229,6 +2270,7 @@
+@@ -2301,6 +2342,7 @@
          {
              strategy: "hosted_dynamic",
              placement: "process" / "sandbox" / "container",
@@ -355,7 +357,7 @@
          } /
          { strategy: "implementation-specific" },
  }
-@@ -2501,6 +2543,8 @@
+@@ -2582,6 +2624,8 @@
  An empty `permissions` array means that the enforced snapshot grants no operating-system permissions.
  When Runtime cannot provide an enforced snapshot, it MUST return `unavailable` rather than an empty permission array.
  The response MUST NOT disclose another realization's permissions, including a replacement realization of the same module instance.
@@ -364,7 +366,7 @@
  The response does not grant access, describe route authorization, or extend execution authority.
  
  `get_permission_settings` returns the saved settings and current application status for the target module instance.
-@@ -2526,6 +2570,9 @@
+@@ -2607,6 +2651,9 @@
  Resumption of retained requested intent MUST use ordinary recovery and current authorization under that origin.
  An `applied` settings state describes enforcement, not successful resumption; execution state reports recovery, readiness, or denial separately.
  Runtime MUST NOT report the replacement as `applied` until the selected mechanism enforces the saved constraints.
@@ -374,7 +376,7 @@
  During reconciliation, withdrawal of access follows the permission definition and current authority rules; `pending` MUST NOT extend a revoked authorization or create a grace period.
  
  `permission_settings_changed_event` reports changes to saved settings or application status in committed order.
-@@ -3391,6 +3438,8 @@
+@@ -3690,6 +3737,8 @@
  Runtime MUST NOT infer this identity from installed inventory, a version requirement, or a newer available package.
  The implementation record reports the selected realization strategy and, for `hosted_dynamic`, its concrete placement as defined by LOGOS-MODULE-LOADER.
  A realization not performed by a bound Module Loader provider MUST use `implementation-specific`; transport mode alone does not establish a concrete placement.
@@ -383,7 +385,7 @@
  
  `realization` is `current` only when Runtime confirms that it owns a realization corresponding to the reported selection, including a realization retained for cleanup.
  `current` requires `selection` and does not establish readiness or continued execution.
-@@ -3604,6 +3653,8 @@
+@@ -3913,6 +3962,8 @@
  A known cause MUST use its defined classification; diagnostic text MUST NOT replace it.
  The initial classifications are `startup-timeout`, `initialization-failed`, `reported-by-module`, `host-terminated`, `authority-denied`, `authority-expired`, `authority-revoked`, `authority-evaluation-failed`, `permission-enforcement-failed`, `configuration-missing`, `configuration-indeterminate`, `static-binding-mismatch`, `prerequisite-unavailable`, `cleanup-failed`, `cleanup-timeout`, `remote-state-unknown`, and `other`.
  `host-terminated` means that the realization's execution envelope, or the Runtime process containing it, ended without cleanup ordered by Runtime.
@@ -392,7 +394,7 @@
  When the cause is a typed error returned by a bound Module Loader provider and no more specific Runtime classification applies, the classification MUST be `loader-` followed by that error's defined code.
  An implementation-local realization mechanism MUST NOT report a `loader-` classification.
  A timeout or lost remote observation MUST NOT assert failure of the remote realization; `remote-state-unknown` identifies that uncertainty.
-@@ -3644,6 +3695,10 @@
+@@ -3953,6 +4004,10 @@
  They do not require Runtime to continue when its own integrity or shared state cannot be preserved.
  A direct native realization shares its ABI caller's process; containment of faults that corrupt or terminate that process is not guaranteed.
  Runtime is exposed to those faults when it shares that process.
@@ -403,7 +405,7 @@
  
  The orchestration module MUST evaluate the active restart policy and schedule permitted recovery through `recover_module`.
  The Runtime host or deployment MAY supply that policy as protected input.
-@@ -3704,6 +3759,23 @@
+@@ -4016,6 +4071,23 @@
  Runtime MUST retain unresolved realization ownership and native resources until their actual uses end.
  A shared-process native realization MUST NOT be force-released by destroying referenced state or unloading code that can still execute.
  Terminating its containing process is a deployment action that may also terminate Runtime and other instances.
@@ -429,7 +431,7 @@
  Shutdown MUST preserve retained execution intent and its origin.
 --- a/spec-module-capability-authority.md
 +++ b/spec-module-capability-authority.md
-@@ -127,13 +127,16 @@
+@@ -154,12 +154,15 @@
  An optional identity absent from the broader scope is unconstrained;
  if it is present, the narrower scope MUST contain the same identity.
  An absent optional list is unconstrained, while an empty method or event list permits none of that declaration kind.
@@ -439,16 +441,15 @@
  If a broader provider-access scope contains `access`, a narrower scope MUST also contain `access`
  and narrow its method and event lists under the Runtime rules.
  Every permission definition MUST specify equivalent containment rules for its decoded `constraints` value.
--Every `actions`, `uses`, `scopes`, `providers`, `routes`, `modules`, `instances`, `modes`, `placements`, and `grant_ids` array
-+Every `actions`, `uses`, `scopes`, `providers`, `routes`, `modules`, `instances`, `modes`, `placements`, `host_groups`, and `grant_ids` array
+-Every `actions`, `scopes`, `providers`, `routes`, `modules`, `instances`, `modes`, `placements`, and `grant_ids` array
++Every `actions`, `scopes`, `providers`, `routes`, `modules`, `instances`, `modes`, `placements`, `host_groups`, and `grant_ids` array
  that is present in a Capability Authority record MUST be non-empty unless its field definition explicitly permits an empty list.
- Every array whose elements are a set of scopes, actions, uses, providers, routes, modules, instances, modes,
--placements, method roots, event roots, or supporting grant identifiers
-+placements, host groups, method roots, event roots, or supporting grant identifiers
+-Every array whose elements are a set of scopes, actions, providers, routes, modules, instances, modes, placements, method roots, event roots, or supporting grant identifiers
++Every array whose elements are a set of scopes, actions, providers, routes, modules, instances, modes, placements, host groups, method roots, event roots, or supporting grant identifiers
  MUST contain its elements in strictly ascending bytewise lexicographic order of each element's complete Logos deterministic-CBOR encoding.
  This uses the bytewise comparator defined for deterministic-CBOR map keys by LOGOS-MODULE-INTERFACE.
  Such an array MUST NOT contain duplicate elements.
-@@ -199,6 +202,7 @@
+@@ -225,6 +228,7 @@
      actions: [* ("start" / "stop")],
      ? modes: [* logos.capability_authority.execution_mode],
      ? placements: [* logos.capability_authority.hosted_placement],
@@ -456,8 +457,8 @@
      ? package: tstr .size (1..128),
      ? version: tstr .size (1..128),
      ? artifact: logos.capability_authority.artifact_id,
-@@ -319,6 +323,10 @@
- and MUST NOT contain `remote-transport` in `modes`.
+@@ -362,6 +366,10 @@
+ The scope applies to local `direct` and `local-transport` module execution.
  `placements` constrains hosted process, sandbox, or container placement and therefore requires `local-transport`.
  Direct execution MUST omit `placements`.
 +`host_groups` permits realization as a member of each listed host group (LOGOS-MODULE-LOADER Section 6.1, LOGOS-MODULE-RUNTIME Section 5.3) and requires `local-transport`; `placements` MUST then be present and contain only `process`.
@@ -467,7 +468,7 @@
  `version` MUST NOT be present unless `package` is present.
  If `artifact` is present, `package` MUST also be present because the artifact identifier is package-scoped.
  Package, version, and artifact identifiers are policy inputs and do not prove integrity or trust by themselves.
-@@ -345,7 +353,7 @@
+@@ -388,7 +396,7 @@
  Outside those protected bootstrap and recovery paths,
  Runtime MUST obtain an allow decision before asking Module Loader to realize a process, sandboxed process, or container.
  The decision MUST cover the module execution operation,
@@ -476,7 +477,7 @@
  and required permission scopes.
  Authorization to call the Module Loader provider does not authorize an arbitrary module execution operation.
  The module execution decision and authorization of the Module Loader invocation are distinct checks.
-@@ -361,6 +369,7 @@
+@@ -404,6 +412,7 @@
  Route checks and Capability Authority decisions do not contain malicious direct same-address-space code.
  Runtime MUST NOT claim containment against code that can access Runtime memory or unrestricted process resources.
  Such code requires trust or a profile-defined in-process containment mechanism.
@@ -484,7 +485,7 @@
  
  A package or module manifest's requested permissions are policy inputs.
  They do not create a grant or authorize realization, initialization, provider access, or operating-system access.
-@@ -405,6 +414,8 @@
+@@ -449,6 +458,8 @@
  and the behavior required when the constraint cannot be enforced or is revoked.
  A profile claiming per-module device restrictions MUST identify the consent principal and the controls preventing a denied module from bypassing the enforcement component.
  Process separation, executable signing, or a granted application permission alone MUST NOT establish that claim.
@@ -493,7 +494,7 @@
  Capability Authority decides policy;
  it does not turn an unenforceable operating-system constraint into an enforceable one.
  
-@@ -1571,6 +1582,7 @@
+@@ -1677,6 +1688,7 @@
      actions: [* ("start" / "stop")],
      ? modes: [* logos.capability_authority.execution_mode],
      ? placements: [* logos.capability_authority.hosted_placement],
@@ -503,7 +504,7 @@
      ? artifact: logos.capability_authority.artifact_id,
 --- a/spec-module-transport.md
 +++ b/spec-module-transport.md
-@@ -1101,7 +1101,7 @@
+@@ -1201,7 +1201,7 @@
  Runtime MUST reject a pre-existing endpoint path and MUST NOT follow, remove, or replace a symbolic link or another filesystem object at that path.
  Under the expected Runtime operating-system identity,
  Runtime MUST create and bind the Unix socket and place it in the listening state before transferring its open descriptor through the selected realization mechanism.
@@ -514,7 +515,7 @@
  Failure to transfer the listener securely through a selected placement MUST fail that placement and MUST NOT cause an isolation downgrade.
 --- a/spec-module-security-considerations.md
 +++ b/spec-module-security-considerations.md
-@@ -212,6 +212,10 @@
+@@ -213,6 +213,10 @@
  The Module Loader hosted placements `process`, `sandbox`, and `container` describe execution envelopes.
  Deployment configuration and the selected platform profile map those classes to concrete mechanisms and enforceable constraints.
  If required isolation or resource controls cannot be established, the realization fails rather than silently degrading to a weaker realization.
@@ -525,7 +526,7 @@
  The public realization record contains none of the host process identifiers,
  paths, isolation references, or container references that a deployment may retain internally.
  
-@@ -250,6 +254,7 @@
+@@ -251,6 +255,7 @@
  Availability claims depend on enforceable aggregate budgets for the module and work it induces in trusted services.
  Per-message bounds alone do not establish those budgets.
  If a required control is unavailable, the deployment cannot claim this containment and rejects execution under that profile.
@@ -533,27 +534,27 @@
  
  The claim relies on the trusted operating system and enforcement components identified in Section 2.2.
  It does not establish correct computation or prevent misuse of deliberately granted access.
-@@ -322,6 +327,8 @@
+@@ -332,6 +337,8 @@
  Each outbound provider route and method call receives its own authorization under the calling consumer's authority.
  
- These rules preserve authenticated consumer attribution at each invocation boundary.
+ These rules keep the provider's outbound authority separate from the caller's authority, including under Open Admission.
 +Between members of one host group, attribution holds only while those members are honest:
 +a member can act with another member's bindings.
  A provider exposing privileged effects remains responsible for authorizing the triggering request under its contract and protected permission integration.
  They do not determine whether an authorized operation is wise, safe for the user's data, or semantically correct.
  
-@@ -386,7 +393,7 @@
- - **Insufficient or vulnerable containment:** process placement, sandbox labels, and containers do not prevent escape or data access unless the selected platform controls actually enforce the required constraints.
- - **Compromised enrolled Runtime:** an authenticated source Runtime can misuse its granted operations or misrepresent consumers within the namespace the target trusts it to administer.
+@@ -405,7 +412,7 @@
+   Hybrid key exchange does not provide a second authentication mechanism if ML-DSA-65 fails.
+   Schema and value commitments, ticket digests and provider proof context digests all depend on BLAKE3-256.
  - **Credential theft:** valid stolen credentials can satisfy authentication until revocation or another control detects the compromise.
 -- **In-process compromise:** code sharing the Runtime address space can corrupt memory, steal secrets, call host functions, or bypass route enforcement.
 +- **In-process compromise:** code sharing the Runtime address space, or a Module Host with other members, can corrupt memory, steal secrets, call host functions, or bypass route enforcement there.
  - **Time-of-check/time-of-use mismatch:** mutable paths, replaced files, symlinks, or external resources can differ between verification and use unless the deployment preserves the exact-byte and resource bindings.
  - **Unverified dependent libraries:** Module Loader verifies the selected implementation artifact, not the libraries the dynamic linker loads for it; a packaged library is protected only by the binding of installed paths to verified bytes, and a platform library only by the platform. A future revision may add load-time verification of packaged libraries.
  - **Audit-window exhaustion:** malicious activity can move an older record outside the bounded audit-query result even when deployment storage retains it.
-@@ -520,6 +527,7 @@
+@@ -539,6 +546,7 @@
    and reject direct static binding that lacks a protected deployment registration;
- - configure package-signing, evidence-signing, and remote-enrollment trust separately by purpose;
+ - configure trust for package signing, evidence signing and remote Runtime authentication separately by purpose;
  - permit direct in-process loading only for code trusted to share the Runtime's address space;
 +- permit a shared Module Host only for implementations trusted to share an address space with every module that its host group's definition admits, and never for a system service provider or the orchestration module;
  - place third-party native code behind a selected process or application isolation profile whose required controls are available;
@@ -561,10 +562,10 @@
  - keep remote Runtime Control exposure, remote provider listeners, and provider exports disabled until protected deployment input enables the required surface;
 --- a/spec-module-system-bcp.md
 +++ b/spec-module-system-bcp.md
-@@ -82,8 +82,8 @@
- | Interface §§1.5, 2.1, 2.5, 2.8, 2.9, 4, 5.1 and 5.2 | Transport | Method-name carriage, transported subscription, delivery and cancellation semantics, message-validation failures, response-envelope and frame-capacity definitions, and remote-binding authentication and Hello validation. |
- | Interface §5.1 | Configuration | Accepted configuration-schema semantics for `configuration-schema-mismatch` validation detail. |
+@@ -84,8 +84,8 @@
+ | Interface §5.2 and Runtime §9.3.8 | Capability Authority | The `remote_binding_input` type for remote binding acquisition and source authorization. |
  | Runtime §§2.4, 3.6, 4.3, 8, 9 and 10.1 | Capability Authority | Discovery decisions, authenticated consumer and authority-decision records, execution-authorization renewal and invalidation, and contract-specific policy mappings when authority is externalized. |
+ | Runtime §9.3.9 | Capability Authority | Open Admission evaluation and decision lifetime at the target Runtime. |
 -| Runtime §§3.5–3.7, 8 and 9.3 | Package Manager | Package facts, retained package and signer provenance, acceptance evidence and authenticated Runtime handoff records when Package Manager supplies a module. |
 -| Runtime §§3.4, 4.2.1, 5.1, 9, 10.1, 10.2 and 13.3 | Module Loader | Realization evidence, binding loss and cleanup, release ordering, hosted listener handoff, strategy and placement definitions, Loader error codes, and static binding identifiers. |
 +| Runtime §§3.5–3.7, 5.3, 8 and 9.3 | Package Manager | Package facts, retained package and signer provenance, acceptance evidence and authenticated Runtime handoff records when Package Manager supplies a module. |
@@ -572,9 +573,9 @@
  | Runtime §9 and Transport §4.1 | Capability Authority | The `call` audit record and baseline call-evidence container, including the types and verification rules needed to produce and verify those records. |
  
  These dependencies require the referenced definitions where applicable; they do not by themselves require deployment of higher-layer service providers.
-@@ -365,7 +365,8 @@
- - the authority-policy input format, its administration, and the explicit permissions needed by deployed bootstrap and system-service integrations;
+@@ -382,7 +382,8 @@
  - enabled local and remote transport profiles;
+ - Open Admission enablement, enabled exports and target trust provisioning, including key rotation and withdrawal;
  - protected trust inputs and provisioning rules for package signing, any selected package-provenance or source-evidence requirements, remote Runtime enrollment, and call-evidence signing;
 -- Module Loader realization mappings and the concrete process, sandbox, or container mechanisms used;
 +- Module Loader realization mappings, the concrete process, sandbox, or container mechanisms used,
@@ -582,7 +583,7 @@
  - permission definitions, constraint mappings, and the component that enforces each constraint;
  - isolation, filesystem, network, device, process, credential, and resource-control behavior;
  - Runtime directories, module state realization, retention, cleanup, recovery, and explicit upgrade or migration policy;
-@@ -373,7 +374,8 @@
+@@ -390,7 +391,8 @@
  - any protected attribute-source integration required by Capability Authority policy;
  - when Credential Store is deployed, its credential, format and sealing profiles, backend durability and recovery, operation-record retention, and protected delivery and activation;
  - concrete resource bounds required by Package Manager, including dependency-resolution limits, and by Runtime, Transport, Module Loader, and schema processing;
@@ -592,8 +593,8 @@
  - configuration-preserving upgrade responsibility and verified-default acquisition;
  - any selected presentation profile and its platform integration.
  
-@@ -383,6 +385,10 @@
- For each finite admission pool shared by more than one consumer or provider, the documentation MUST state whether a per-consumer or per-provider limit applies.
+@@ -401,6 +403,10 @@
+ For Open Admission, the deployment MUST document the evaluation limits, the behavior on exhaustion and which evaluation and audit resources are shared with other operations.
  
  For user-facing approval that changes protected policy or grants, the deployment MUST document how its administrative path authenticates the approving principal and authorizes changes to protected inputs.
 +Code that shares a Module Host with the approval presentation can approve in place of the person.

@@ -2,7 +2,7 @@
 
 > **Audience:** authors of a Logos SDK in any language, contributors to this repository, and maintainers of the packages that depend on it (`logos-sdk-nim`, `logos-core-nim`, `logosd-nim`, `logos-sdk-rust`, `logos-sdk-cpp`).
 >
-> **Specification baseline:** logos-lips `draft/logos-core-module-specs` at `6cac8335` (`SpecRevision` in `logos_sdk_common/pins.nim`) **plus** provisional overlay `spec/overlay/shared-module-host.patch` (`SpecOverlayName` / `SpecOverlayDigest`, `D32`; proposed amendment `logos-lips` `98328ef0`). Until the spec owner accepts the amendment, `v0.2.0-rc` builds from `master` do **not** conform to the published `6cac8335` Module Loader, Capability Authority, or Runtime Control contracts.
+> **Specification baseline:** logos-lips `draft/logos-core-module-specs` at `513c8faa` (`SpecRevision` in `logos_sdk_common/pins.nim`) **plus** provisional overlay `spec/overlay/shared-module-host.patch` (`SpecOverlayName` / `SpecOverlayDigest`, `D32`; proposed amendment `logos-lips` `98328ef0` rebased onto `513c8faa`). Until the spec owner accepts the amendment, `v0.2.0-rc` builds from `master` do **not** conform to the published `513c8faa` Module Loader, Capability Authority, or Runtime Control contracts.
 >
 > **Companion documents:** [ROUTE-LEASE.md](ROUTE-LEASE.md) (route-lease rules for every SDK) and the [README](../README.md).
 
@@ -44,7 +44,7 @@
 
 ```mermaid
 flowchart TB
-  SPEC["logos-lips 6cac8335\n(flake input, flake = false)"]
+  SPEC["logos-lips 513c8faa\n(flake input, flake = false)"]
 
   subgraph Common["logos-sdk-common"]
     LIB["Nim library logos_sdk_common\n(CBOR, cdCDDLe, commitments, hash,\nBLAKE3, INTERFACE, ABI types)"]
@@ -95,7 +95,7 @@ Neither Rust nor C++ uses common's Nix `lib` (it builds Nim packages); both foll
 
 ## 2. Specification-to-Code Traceability
 
-All section headings below exist at `6cac8335`.
+All section headings below exist at `513c8faa`.
 
 | Specification | Sections | Implementation |
 |---|---|---|
@@ -145,7 +145,7 @@ Each unit of the four Layer-1 ledgers is claimed in `conformance/claims/{CDE,CMT
 
 - **Nim** `>= 2.2.14 & < 2.3.0`; the flake overlays Nim 2.2.14 on nixpkgs' 2.2.4 (`nix/nim-overlay.nix`; 2.2.10 has a refc heap bug) and passes `NIX_BUILD_CORES` on as Nim's parallelism. **Nimble** 0.26.2 is built from Nim's `dist/nimble`; the package needs Nimble ≥ 0.26.
 - **Nimble dependencies:** `results` 0.5.1 and `unittest2` 0.3.0, locked in `nimble.lock`. `nix/nimble-deps.json` only adds the fixed-output hashes; evaluation fails if it disagrees with the lock. Because Nimble 0.26.2 checks none of the lock's checksums, `tools/check_installs.nim` runs before every build and test.
-- **Flake inputs:** `nixpkgs`, `nixpkgs-nph` (for nph 0.7.0, the formatter), and `logos-lips` at `6cac8335` (`flake = false`), which supplies the spec text. Python with `cbor2` and `blake3` runs the oracle and `spectrace`.
+- **Flake inputs:** `nixpkgs`, `nixpkgs-nph` (for nph 0.7.0, the formatter), and `logos-lips` at `513c8faa` (`flake = false`), which supplies the spec text. Python with `cbor2` and `blake3` runs the oracle and `spectrace`.
 
 ### Nimble Tasks
 
@@ -336,7 +336,7 @@ All 19 suites run on Android (SDK platform 35, NDK 29, x86_64 emulator; arm64 su
 - **Sanitizers** run in Nix on Linux only; macOS runs ASan and TSan through Xcode with Nimble and has no MSan. CI sanitizer legs do not block by default.
 - **Mobile** needs an x86_64 Linux host with KVM for Android (arm64 is build-only) and a Mac with Xcode for iOS.
 - **Nimble** 0.26.2 checks no lock checksums, hence `check_installs`; the lock check finds mismatches and is not evidence against tampering.
-- **Generated outputs** carry "PROVISIONAL (spec 6cac8335)"; the C headers do not.
+- **Generated outputs** carry "PROVISIONAL (spec 513c8faa)"; the C headers do not.
 - **The Credential Store** is not ledgered.
 - **The route lease** has no row with a subscription on a confined thread, and the stand-in's request-key replay returns `invocation`, which the Runtime leaves out (RUNTIME l.3080-3081).
 

@@ -154,7 +154,8 @@ Reconstructs canonical CDDL documents (and optionally regenerates `<stem>_types.
 # 1. Describe a contract set or module binding
 lcn-common describe [--out:DIR] [--system] [--module:NAME] [PRIMARY.cddl] \
                     [--interface:FILE]... [--supporting:FILE]... [--extends:FILE]... \
-                    [--configuration:FILE --configuration-root:NAME [--live-reconfiguration]]
+                    [--configuration:FILE --configuration-root:NAME [--live-reconfiguration]] \
+                    [--accepts-admission-reference]
 
 # 2. Describe the pinned common schema
 lcn-common describe --common [--out:DIR]
@@ -175,6 +176,7 @@ Writes three files atomically to `--out:DIR`:
 - `--extends:FILE` (repeatable) — Earlier contract revisions that this module binding extends (`INTERFACE §2.6`).
 - `--configuration:FILE --configuration-root:NAME` — Attaches the module's configuration supporting schema (accepted against itself and the pinned common schema per `CONFIG §2`) and root type name. Both flags must be given together and require a module binding.
 - `--live-reconfiguration` — Records that the module supports live `apply_configuration` (`CONFIG §8`; requires `--configuration`).
+- `--accepts-admission-reference` — Records `accepts_admission_reference: true` on `binding` and in the provider call-surface descriptor (`INTERFACE §2.6`; requires a provider module binding).
 
 **What `<stem>.lcnbd` carries for downstream SDK renderers:**
 - Every document's canonical schema model (`COMMITMENT §9.1`), source text, BLAKE3 schema root, declaration subtree roots (used for `open_route` `access` lists), resolved cross-document references, and precomputed encoded-key map serialization orders (`INTERFACE §4.4`).

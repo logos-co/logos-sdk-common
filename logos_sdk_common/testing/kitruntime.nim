@@ -8,6 +8,7 @@ import std/[atomics, locks]
 import results
 import logos_sdk_common/cbor
 import logos_sdk_common/abi/[checks, cstatus, types]
+import logos_sdk_common/contracts/rc_types
 import logos_sdk_common/iface/outcome
 
 export atomics, locks, results, checks, types, outcome
@@ -62,6 +63,7 @@ var
     LogosRuntimeControlVtable(
       abiVersion: RuntimeControlVtableAbiVersion,
       structSize: csize_t(sizeof(LogosRuntimeControlVtable)),
+      schemaRoot: rcSchema().root,
     )
   )
   rcState*: byte
@@ -112,13 +114,17 @@ proc callerOp*(
   bindingEnter()
   outCaller[] = LogosCallerView(
     kind: CallerModule,
-    runtimeInstanceId: LogosUtf8View(
-      data: cast[ptr UncheckedArray[uint8]](cstring(runtimeId)),
-      len: csize_t(runtimeId.len),
-    ),
-    moduleInstanceId: LogosUtf8View(
-      data: cast[ptr UncheckedArray[uint8]](cstring(consumerId)),
-      len: csize_t(consumerId.len),
+    value: LogosCallerValue(
+      module: LogosCallerModule(
+        runtimeInstanceId: LogosUtf8View(
+          data: cast[ptr UncheckedArray[uint8]](cstring(runtimeId)),
+          len: csize_t(runtimeId.len),
+        ),
+        moduleInstanceId: LogosUtf8View(
+          data: cast[ptr UncheckedArray[uint8]](cstring(consumerId)),
+          len: csize_t(consumerId.len),
+        ),
+      )
     ),
   )
   LogosResult()
@@ -141,7 +147,7 @@ proc scopedPublishOp*(
 
 var
   contextVtable* = LogosInvocationContextVtable(
-    abiVersion: 1,
+    abiVersion: InvocationContextAbiVersion,
     structSize: csize_t(sizeof(LogosInvocationContextVtable)),
     caller: callerOp,
     isCancelled: cancelledOp,

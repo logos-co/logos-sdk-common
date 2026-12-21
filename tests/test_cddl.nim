@@ -313,7 +313,7 @@ suite "cddl: self vectors (tests/vectors/cddl/vectors.cbor)":
   test "[CDE-0094] [CDE-0128] [CDE-0129] canonicalization rejects duplicate keys, also between a bareword and a text key, and invalid .size":
     runAll("canonical", 6)
 
-  test "[CDE-0100] [CDE-0102] [CDE-0103] [CDE-0105] [CDE-0106] [CDE-0107] [CDE-0108] [CDE-0109] [CDE-0110] [CDE-0111] [CDE-0112] [CDE-0113] [CDE-0114] [CDE-0115] [CDE-0116] [CDE-0117] [CDE-0118] [CDE-0119] [CDE-0120] [CDE-0124] [CDE-0125] [CDE-0126] [CDE-0130] [CDE-0131] [CDE-0132] [CDE-0133] [CDE-0167] the decoder accepts and exposes canonical models":
+  test "[CDE-0100] [CDE-0102] [CDE-0103] [CDE-0105] [CDE-0106] [CDE-0107] [CDE-0108] [CDE-0109] [CDE-0110] [CDE-0111] [CDE-0112] [CDE-0113] [CDE-0114] [CDE-0115] [CDE-0116] [CDE-0117] [CDE-0118] [CDE-0119] [CDE-0120] [CDE-0124] [CDE-0125] [CDE-0126] [CDE-0130] [CDE-0131] [CDE-0132] [CDE-0167] the decoder accepts and exposes canonical models":
     for v in category("decode"):
       if v.expect == "valid":
         run(v)

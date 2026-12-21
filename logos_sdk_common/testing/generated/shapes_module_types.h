@@ -3,7 +3,7 @@
  * binding, its provider functions and module symbols. Do not edit. */
 
 #include "logos_types.h"
-#if !defined(LOGOS_C_MAPPING_REVISION) || LOGOS_C_MAPPING_REVISION != 4u
+#if !defined(LOGOS_C_MAPPING_REVISION) || LOGOS_C_MAPPING_REVISION != 7u
 #error "Incompatible Logos C mapping"
 #endif
 #if !defined(LOGOS_C_CONTEXT_MODEL_6c6f676f732e636f6d6d69746d656e742d6d6f64656c2e323032362d3130) || LOGOS_C_CONTEXT_MODEL_6c6f676f732e636f6d6d69746d656e742d6d6f64656c2e323032362d3130 != 1
@@ -25,18 +25,18 @@ typedef const char* logos_tstr_size_1_8_t;
 
 /* module document shapes */
 #ifdef LOGOS_DOCUMENT_shapes_DEFINED
-#if !defined(LOGOS_DOCUMENT_shapes_ROOT_0) || LOGOS_DOCUMENT_shapes_ROOT_0 != 0xa84bdb2f8d9911acULL || \
-    !defined(LOGOS_DOCUMENT_shapes_ROOT_1) || LOGOS_DOCUMENT_shapes_ROOT_1 != 0x3459de3180e316a3ULL || \
-    !defined(LOGOS_DOCUMENT_shapes_ROOT_2) || LOGOS_DOCUMENT_shapes_ROOT_2 != 0xdf426d1de9988d55ULL || \
-    !defined(LOGOS_DOCUMENT_shapes_ROOT_3) || LOGOS_DOCUMENT_shapes_ROOT_3 != 0x2337ef39dd6cc66fULL
+#if !defined(LOGOS_DOCUMENT_shapes_ROOT_0) || LOGOS_DOCUMENT_shapes_ROOT_0 != 0x32d761b1025076d1ULL || \
+    !defined(LOGOS_DOCUMENT_shapes_ROOT_1) || LOGOS_DOCUMENT_shapes_ROOT_1 != 0x53c229eaa04e3b83ULL || \
+    !defined(LOGOS_DOCUMENT_shapes_ROOT_2) || LOGOS_DOCUMENT_shapes_ROOT_2 != 0x49bbb54e795494d3ULL || \
+    !defined(LOGOS_DOCUMENT_shapes_ROOT_3) || LOGOS_DOCUMENT_shapes_ROOT_3 != 0x07830c68d85c13a0ULL
 #error "Conflicting Logos schema document shapes"
 #endif
 #else
 #define LOGOS_DOCUMENT_shapes_DEFINED 1
-#define LOGOS_DOCUMENT_shapes_ROOT_0 0xa84bdb2f8d9911acULL
-#define LOGOS_DOCUMENT_shapes_ROOT_1 0x3459de3180e316a3ULL
-#define LOGOS_DOCUMENT_shapes_ROOT_2 0xdf426d1de9988d55ULL
-#define LOGOS_DOCUMENT_shapes_ROOT_3 0x2337ef39dd6cc66fULL
+#define LOGOS_DOCUMENT_shapes_ROOT_0 0x32d761b1025076d1ULL
+#define LOGOS_DOCUMENT_shapes_ROOT_1 0x53c229eaa04e3b83ULL
+#define LOGOS_DOCUMENT_shapes_ROOT_2 0x49bbb54e795494d3ULL
+#define LOGOS_DOCUMENT_shapes_ROOT_3 0x07830c68d85c13a0ULL
 
 #define LOGOS_LITERAL_shapes_Entry_AR_Dir_Kind "dir"
 

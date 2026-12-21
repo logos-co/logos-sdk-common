@@ -77,6 +77,8 @@ lcn.description.binding = {
   ; the call-surface descriptor `_MODULE_call_surface` returns (INTERFACE
   ; §2.6), for a provider
   ? call_surface: bstr,
+  ; provider accepts LOGOS_CALLER_ADMISSION references (INTERFACE §2.6)
+  ? accepts_admission_reference: true,
 }
 
 ; A C symbol of the module binding with what it is, so a renderer never reads

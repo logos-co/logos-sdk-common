@@ -71,6 +71,10 @@ type
       ## [SPEC INTERFACE §2.6] earlier contracts that the primary contract or an
       ## interface extends, by namespace UTF-8 bytes, then root bytes. They add
       ## no method or event and take no part in the set rules of the binding.
+    acceptsAdmissionReference*: bool
+      ## [SPEC INTERFACE §2.6] optional `accepts_admission_reference: true` on
+      ## `provider-call-surface`: declares that the provider implementation can
+      ## handle `LOGOS_CALLER_ADMISSION` caller references.
 
 # Model measurements ----------------------------------------------------------------
 

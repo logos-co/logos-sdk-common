@@ -6,14 +6,9 @@ logos.runtime_control.inventory_collection =
     "modules" / "routes" / "remote-listeners" / "provider-exports"
 
 logos.runtime_control.reason = tstr .size (0..512)
-logos.runtime_control.address_profile = tstr .size (1..128)
 logos.runtime_control.decision_id = tstr .size (1..128)
 logos.runtime_control.failure_code = tstr .size (1..64)
-logos.runtime_control.host_name = tstr .size (1..255)
-logos.runtime_control.port = uint16
 logos.runtime_control.path = tstr .size (1..4096)
-logos.runtime_control.server_name = tstr .size (1..255)
-logos.runtime_control.alpn = tstr .size (1..255)
 
 logos.runtime_control.state =
     "unloaded" /
@@ -37,48 +32,34 @@ logos.runtime_control.route_state =
 logos.runtime_control.unix_stream_runtime_address = {
     transport: "unix-stream",
     path: logos.runtime_control.path,
-    ? profile: logos.runtime_control.address_profile,
-}
-
-logos.runtime_control.tls_tcp_runtime_address = {
-    transport: "tls-tcp",
-    host: logos.runtime_control.host_name,
-    port: logos.runtime_control.port,
-    ? server_name: logos.runtime_control.server_name,
-    ? profile: logos.runtime_control.address_profile,
-}
-
-logos.runtime_control.quic_runtime_address = {
-    transport: "quic",
-    host: logos.runtime_control.host_name,
-    port: logos.runtime_control.port,
-    ? server_name: logos.runtime_control.server_name,
-    ? alpn: logos.runtime_control.alpn,
-    ? profile: logos.runtime_control.address_profile,
+    ? profile: logos.runtime.address_profile,
 }
 
 logos.runtime_control.runtime_address =
     logos.runtime_control.unix_stream_runtime_address /
-    logos.runtime_control.tls_tcp_runtime_address /
-    logos.runtime_control.quic_runtime_address
+    logos.runtime.tls_tcp_runtime_address /
+    logos.runtime.quic_runtime_address
 
 logos.runtime_control.runtime_endpoint = {
     ? runtime_instance_id: logos.runtime.runtime_instance_id,
     address: logos.runtime_control.runtime_address,
 }
 
-logos.runtime_control.remote_listener_address =
-    logos.runtime_control.tls_tcp_runtime_address /
-    logos.runtime_control.quic_runtime_address
+logos.runtime_control.open_admission_result = {
+    admission: logos.runtime.admission_reference,
+    export: logos.runtime.export_reference,
+    valid_until: uint64,
+    share_control_connection: bool,
+}
 
 logos.runtime_control.remote_listener_record = {
-    address: logos.runtime_control.remote_listener_address,
+    address: logos.runtime.remote_listener_address,
     enabled: bool,
     runtime_control_enabled: bool,
 }
 
 logos.runtime_control.provider_export_record = {
-    listener: logos.runtime_control.remote_listener_address,
+    listener: logos.runtime.remote_listener_address,
     provider: logos.runtime.module_provider_address,
     enabled: bool,
 }
@@ -122,7 +103,7 @@ logos.runtime_control.invocation_descriptor =
         kind: "remote-transport",
         runtime: logos.runtime.runtime_instance_id,
         provider: logos.runtime.module_provider_id,
-        endpoint: logos.runtime_control.remote_listener_address,
+        endpoint: logos.runtime.remote_listener_address,
         ticket: bstr .size 32,
     }
 
@@ -153,7 +134,7 @@ logos.runtime_control.provider_requirement_cardinality =
 
 logos.runtime_control.route_record = {
     route: logos.runtime.route_id,
-    consumer: logos.runtime.module_instance_address,
+    consumer: logos.runtime.consumer_reference,
     target_provider: logos.runtime.module_provider_address,
     module: logos.runtime.module_name,
     ? instance: logos.runtime.module_instance_id,
@@ -192,6 +173,27 @@ logos.runtime_control.renew_route_request = {
 
 logos.runtime_control.renew_route_response = {
     route: logos.runtime_control.route_record,
+    ? session: logos.runtime_control.renewal_session_outcome,
+}
+
+logos.runtime_control.renewal_session_outcome =
+      logos.runtime_control.renewal_session_continued
+    / logos.runtime_control.renewal_session_not_continued
+    / logos.runtime_control.renewal_session_unconfirmed
+
+logos.runtime_control.renewal_session_continued = {
+    outcome: "continued",
+    revision: uint64,
+    expires_at: uint64,
+    valid_for_ms: uint64,
+}
+
+logos.runtime_control.renewal_session_not_continued = {
+    outcome: "not-continued",
+}
+
+logos.runtime_control.renewal_session_unconfirmed = {
+    outcome: "unconfirmed",
 }
 
 logos.runtime_control.describe_provider_request = {
@@ -252,7 +254,7 @@ logos.runtime_control.set_remote_listener_response = {
 }
 
 logos.runtime_control.list_provider_exports_request = {
-    ? listener: logos.runtime_control.remote_listener_address,
+    ? listener: logos.runtime.remote_listener_address,
     ? provider: logos.runtime.module_provider_address,
     ? cursor: logos.runtime_control.cursor,
     ? limit: uint16,
@@ -298,6 +300,7 @@ logos.runtime_control.start_module_request = {
     ? instance: logos.runtime.module_instance_id,
     ? provider: logos.runtime.module_provider_address,
     ? expected_execution_revision: uint64,
+    ? request_key: tstr .size (1..128),
 }
 
 logos.runtime_control.start_module_response =
@@ -376,6 +379,15 @@ logos.runtime_control.execution_selection = {
             ? shared_host: true,
         } /
         { strategy: "implementation-specific" },
+}
+
+logos.runtime_control.get_start_receipt_request = {
+    target: logos.runtime.module_instance_address,
+    request_key: tstr .size (1..128),
+}
+
+logos.runtime_control.get_start_receipt_response = {
+    ? intent_revision: uint64,
 }
 
 logos.runtime_control.get_execution_summary_request = {

@@ -1029,16 +1029,13 @@ suite "ifc.c-reverse: checks in the frame (INTERFACE §2, §3.2)":
     check rebuilt(one(h), meterModule).roots == want
     let revision = "LOGOS_C_MAPPING_REVISION != " & $CMappingRevision
     check rebuilt(one(swapped(h, revision & "u", revision)), meterModule).roots == want
-    check refusal(
-      one(
-        swapped(
-          h,
-          revision & "u",
-          "LOGOS_C_MAPPING_REVISION != " & $(CMappingRevision - 1) & "u",
-        )
-      ),
-      meterModule,
-    ) == rkRevisionCheck
+    for wrongRev in [4, CMappingRevision - 1]:
+      check refusal(
+        one(
+          swapped(h, revision & "u", "LOGOS_C_MAPPING_REVISION != " & $wrongRev & "u")
+        ),
+        meterModule,
+      ) == rkRevisionCheck
 
   test "T2.7 [IFC-0607] the context checks may be omitted; supplied ones must name the pinned context and compare with 1":
     let h = generated(cddl391)

@@ -2,6 +2,7 @@ provider-call-surface = {
     ? primary: provider-contract-schema,
     interfaces: [* provider-contract-schema],
     ? extends: [+ provider-contract-schema],
+    ? accepts_admission_reference: true,
 }
 
 provider-contract-schema = {

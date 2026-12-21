@@ -30,6 +30,7 @@ Usage:
   lcn-common describe [--out:DIR] [--system] [--module:NAME] [PRIMARY.cddl]
                       [--interface:FILE]... [--supporting:FILE]... [--extends:FILE]...
                       [--configuration:FILE --configuration-root:NAME [--live-reconfiguration]]
+                      [--accepts-admission-reference]
   lcn-common describe --common [--out:DIR]
   lcn-common describe --check:FILE
   lcn-common exports [--out:DIR] [--system] [--module:NAME] [PRIMARY.cddl]
@@ -142,11 +143,13 @@ proc describeCommand*(
     configuration, configurationRoot: string,
     live, system: bool,
     outDir: string,
+    acceptsAdmissionReference = false,
 ): int =
   ## [IMPL] (DECISIONS G601; I180) `lcn-common describe` / `lcn-gen describe`.
   if check.len > 0:
     if common or primary.len > 0 or module.len > 0 or interfaces.len > 0 or
-        supporting.len > 0 or extends.len > 0 or configuration.len > 0:
+        supporting.len > 0 or extends.len > 0 or configuration.len > 0 or
+        acceptsAdmissionReference:
       return fail("describe --check takes the description alone\n" & usage)
     let data =
       try:
@@ -159,7 +162,7 @@ proc describeCommand*(
     return 0
   if common:
     if primary.len > 0 or module.len > 0 or interfaces.len > 0 or supporting.len > 0 or
-        extends.len > 0 or configuration.len > 0:
+        extends.len > 0 or configuration.len > 0 or acceptsAdmissionReference:
       return fail("describe --common takes no documents\n" & usage)
     let bytes = describe(commonDescribed()).valueOr:
       return fail(error)
@@ -207,15 +210,19 @@ proc describeCommand*(
         let own = set.binding.valueOr:
           return fail(error)
         own.module
-    let b = acceptBinding(name, primaryText, ifaces, supp, aopts, earlier).valueOr:
+    var b = acceptBinding(name, primaryText, ifaces, supp, aopts, earlier).valueOr:
       return fail("the module binding is not accepted: " & error)
+    b.acceptsAdmissionReference = acceptsAdmissionReference
     d = described(b, system, config)
   else:
     let set = acceptContractSet(primaryText.get, ifaces, supp, aopts).valueOr:
       return fail("the schema set is not accepted: " & error)
     if config.isSome and set.primary.model.role != srModule:
       return fail("--configuration needs a module binding\n" & usage)
-    d = described(set, system, config)
+    if acceptsAdmissionReference and set.primary.model.role != srModule:
+      return
+        fail("--accepts-admission-reference needs a provider module binding\n" & usage)
+    d = described(set, system, config, acceptsAdmissionReference)
   let bytes = describe(d).valueOr:
     return fail(error)
   let stem = d.cSchemaSet.headerName
@@ -331,6 +338,7 @@ proc main(): int =
     interfaces, supporting, extends: seq[string]
     configuration, configurationRoot = ""
     live = false
+    acceptsAdmissionReference = false
     asyncApi = false
     lintSelfTest = false
     common = false
@@ -371,6 +379,8 @@ proc main(): int =
         configurationRoot = val
       of "live-reconfiguration":
         live = true
+      of "accepts-admission-reference":
+        acceptsAdmissionReference = true
       of "async-api":
         asyncApi = true
       of "self-test":
@@ -395,6 +405,8 @@ proc main(): int =
     return fail("--configuration options apply to describe only\n" & usage)
   if live and command notin ["describe", "exports"]:
     return fail("--live-reconfiguration applies to describe and exports only\n" & usage)
+  if acceptsAdmissionReference and command != "describe":
+    return fail("--accepts-admission-reference applies to describe only\n" & usage)
   if asyncApi and command != "exports":
     return fail("--async-api applies to exports only\n" & usage)
   if extends.len > 0 and command notin ["describe", "exports"]:
@@ -446,7 +458,7 @@ proc main(): int =
   of "describe":
     describeCommand(
       check, common, primary, module, interfaces, supporting, extends, configuration,
-      configurationRoot, live, opts.system, outDir,
+      configurationRoot, live, opts.system, outDir, acceptsAdmissionReference,
     )
   of "static-table":
     staticTableCommand(primary, module, binding, opts.system, outDir)
