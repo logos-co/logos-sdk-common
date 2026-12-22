@@ -3075,10 +3075,18 @@ def baseline_findings(lay: Layout, deferred: dict, cleared: dict, state, left: l
         """A row of docs/DECISIONS.md that names this unit, not merely any row."""
         return re.search(rf"\b{uid}\b", rows.get(str(record.get("decision", "")).strip(), "")) is not None
 
+    retired = {
+        u.id
+        for path in ledger_files(lay)
+        for u in load_ledger(path)[1]
+        if u.retired
+    }
     records = {r.get("id"): r for r in cleared.get("units", [])}
     base_units, base_held = base.get("units", {}), set(base.get("deferred", {}))
     tracked = set(base_units.get("added", {})) | set(base_units.get("changed", {})) | base_held | (set(records) - {None})
     for uid in sorted(tracked - set(deferred)):
+        if uid in retired:
+            continue
         status, named = state(uid)
         record = records.get(uid, {})
         if elsewhere(status):
@@ -3464,6 +3472,10 @@ def pending_self_test() -> int:
         # Leaving: the frozen list's [deferred] only claimed; any other unit claimed, or named with a decision row.
         ("a unit of the frozen [deferred] leaving claimed with a test passes", clean(frozen("", held, tests=cites)), True),
         ("a unit of the frozen [deferred] leaving out of scope fails, even with a decision", says(frozen("", held, ruled, files=rows), "without being claimed", out), True),
+        # A unit retired in a later spec revision's ledger cannot be cited in tests or claims and is skipped.
+        ("a retired unit of the frozen [units.added] passes without evidence", clean(frozen("", added, files={"conformance/requirements/RUN.jsonl": '{"spec": "s.md", "rev": "x", "next": 2}\n' + unit_line[:-1] + ', "retired": true}\n'})), True),
+        ("a retired unit of the frozen [deferred] passes without evidence", clean(frozen("", held, files={"conformance/requirements/RUN.jsonl": '{"spec": "s.md", "rev": "x", "next": 2}\n' + unit_line[:-1] + ', "retired": true}\n'})), True),
+        ("a live unit in a ledger still fails without evidence", clean(frozen("", added, files=ledger)), False),
         ("a unit leaving out of scope by name with a decision passes", clean(frozen("", added, ruled, files=rows), out), True),
         ("a unit leaving out of scope with no decision fails", says(frozen("", added, record), "left the list as out-of-scope", out), True),
         ("a unit leaving out of scope by its section fails", clean(frozen("", added, ruled, files=rows), (out[0], False)), False),
