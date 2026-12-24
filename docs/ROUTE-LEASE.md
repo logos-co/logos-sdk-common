@@ -264,7 +264,7 @@ descriptor, a handle's own end, or a refused call.
 - **Closing the lease closes its route by name** here too (R11).
 - One lease may be used both from the module's thread and from another. A callback that waits for a renewal or open
   that blocks on the other thread is answered when it ends, on the module's thread.
-- The lease's callbacks run on the module's thread too (R12).
+- The replacement hook and the lease's end run on the module's thread too (R12).
 
 ## R9. Typed clients keep the lease
 
@@ -391,9 +391,15 @@ These are the replacement hook (R6), the lease's end (R11) and a carried subscri
 - They run after the lease has finished its own work, and never under its lock [G348]. The lease never calls its hook or
   its end from inside a native callback: a handle's end report comes in one, and is only noted there
   [SPEC INTERFACE l.1470]; the next use or `renew_if_due` acts on it.
-- In a confined module they run on the module's thread, as a task of their own, queued before the uses that waited are
-  answered. A use in between may see the new handle, or the lease's end, first. Elsewhere they run on the thread of the
-  use that found the end or, when that use is made inside a handler or a completion, on a thread of the SDK's.
+- **Where they run.** In a confined module the replacement hook and the lease's end run on the module's thread, as a
+  task of their own, queued before the uses that waited are answered. A use in between may see the new handle, or the
+  lease's end, first. In a plain module they run on the thread of the use that found the end or, when that use is made
+  inside a handler or a completion, on a thread of the SDK's. A carried subscription's end runs where that SDK runs the
+  subscription's other handlers. In a confined module that is the module's thread in C++ and Nim, and the
+  subscription's own thread in Rust.
+- **The lease's end comes last [G1410].** It is queued, or called, only after each subscription's end handler has
+  returned, also one that the subscription's own end had begun. So where that handler has a thread of its own, what it
+  passes on to the module's thread is there before the lease's end.
 - **In any of them, close the lease if you like [G1410].** It returns at once. The hook and the lease's end may also
   close the route set. A subscription's end callback should not: close the set later, or in your destroy. What an SDK
   does otherwise there it does for every end, the Runtime's and the lease's alike.
