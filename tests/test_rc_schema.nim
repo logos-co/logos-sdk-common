@@ -711,24 +711,32 @@ suite "run.schema: a second thread's first load (DECISIONS G1075)":
 
 import logos_sdk_common/abi/[checks, types]
 import logos_sdk_common/testing/[kitruntime, routerefusal]
-import logos_sdk_common/testing/standin/rc as standin_rc
+when defined(posix):
+  # The stand-in drives a library loaded by path, which is POSIX only.
+  import logos_sdk_common/testing/standin/rc as standin_rc
 
 suite "run.schema: test-runtime RC vtables carry the live RC schema_root":
-  test "kitruntime, routerefusal, and standin RC vtables carry rcSchema().root":
+  test "kitruntime and routerefusal RC vtables carry rcSchema().root":
     var zero: ContractRoot
     let want = rcSchema().root
     check want != zero
     check checkRuntimeControl(addr kitruntime.rcBinding, Opt.some(want)).isOk
     check checkRuntimeControl(addr routerefusal.refusingBinding, Opt.some(want)).isOk
-    var stageState: byte
-    var stageBinding = LogosRuntimeControlBinding(
-      vtable: addr standin_rc.stageRcVtable, state: addr stageState
-    )
-    check checkRuntimeControl(addr stageBinding, Opt.some(want)).isOk
     # A wrong expected root must still fail with VERSION_MISMATCH.
     check checkRuntimeControl(addr kitruntime.rcBinding, Opt.some(zero)).error.code ==
       ecVersionMismatch
     check checkRuntimeControl(addr routerefusal.refusingBinding, Opt.some(zero)).error.code ==
       ecVersionMismatch
-    check checkRuntimeControl(addr stageBinding, Opt.some(zero)).error.code ==
-      ecVersionMismatch
+
+  when defined(posix):
+    test "the stand-in's RC vtable carries rcSchema().root":
+      var zero: ContractRoot
+      let want = rcSchema().root
+      check want != zero
+      var stageState: byte
+      var stageBinding = LogosRuntimeControlBinding(
+        vtable: addr standin_rc.stageRcVtable, state: addr stageState
+      )
+      check checkRuntimeControl(addr stageBinding, Opt.some(want)).isOk
+      check checkRuntimeControl(addr stageBinding, Opt.some(zero)).error.code ==
+        ecVersionMismatch
