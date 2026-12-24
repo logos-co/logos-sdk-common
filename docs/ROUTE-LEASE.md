@@ -141,6 +141,8 @@ arrive, from a lost handle.
   or has refused a call. It has ended when its end was reported, or passed on one of the two clocks. A route that was
   closed, failed, revoked or expired is not renewed [SPEC RUNTIME l.3332, l.3594-3596, l.1271-1272], and its handles
   end with it, so the next use, or the retry of the refused call (R7), re-opens.
+- A blocking call that the SDK itself refused, inside a handler of the lease's own route, is no refused call here (R7):
+  that handle lives.
 - `not-continued` and `unconfirmed` are no sign of the route's end: the renewal "remains successful"
   [SPEC RUNTIME l.3600].
 - Then the same use **opens a new route** from the request it holds, as G348's `acquire` does ("established if there
@@ -215,9 +217,18 @@ descriptor, a handle's own end, or a refused call.
 - **One retry,** on a handle obtained after a renewal or a re-open, never on the handle that refused [G348]. If no new
   handle can be had, the first failure stands.
 - **The lease's own `NOT_READY`** (R2, R8) is not retried: no handle refused anything.
-- **An SDK's own refusal.** An SDK that refuses a call before the binding is asked, such as a blocking call on a
-  confined module's thread, answers `NOT_READY` too, and is retried as the Runtime's is: the retry asks for another
-  handle, and so starts a renewal each time. Harmless, and wasteful: on such a thread use the forms it allows.
+- **An SDK's own refusal** answers `NOT_READY` before the binding is asked. It does not come from the boundary above
+  and says nothing of the route, so the lease goes by its cause, not by its code:
+  - **The calling thread may not block**, as a confined module's thread. Every handle refuses there, so the call is not
+    retried, and the first failure stands. It starts nothing: no renewal, one that is due included, no handle, no hook.
+    An SDK tests the thread before the lease looks at its end. On such a thread use the forms it allows. A form that
+    takes the consumer's own function cannot know whether that function blocks: it asks for a handle first, so a
+    renewal that is due may begin.
+  - **The call is made inside a handler of the lease's own route.** Another handle for the same route may take it, so
+    it is retried after a renewal. It never re-opens the route: when that renewal is refused, the first failure stands,
+    or a second route would open beside one that is still ready. The price: each event whose handler calls this way
+    costs a renewal, a handle and a move of the subscriptions. Better leave the handler first, and make the call
+    then, with the asynchronous form where there is one.
 - **Idempotency values.** Where the contract has its own, such as a spend's request id, the retry reuses it: build
   the request once, outside the retried call. Then even a wrong retry cannot act twice.
 
@@ -319,12 +330,14 @@ subscriptions it saw, not what the probe says of its lease.
 | | `old_handles` | At most four replaced handles (R5) |
 | | `listen_failed` | `renew_if_due` answers its failure (R6) |
 | | `renew_now` | On demand: made when none is due, a success without a gain, and no pause (R2) |
+| | `handler_call` | A blocking call in a handler gets another handle, never another route (R7) |
 | `--lease-confined` | `confined` | Renewal and re-open in the background, a deadline never straddled (R8) |
 | | `confined_subscription` | A subscription across a renewal and a re-open, on the module's thread (R6, R8) |
 | | `confined_open` | A slow `materialize_route` holds neither the module's thread nor a close (R8) |
 | | `confined_unclosed` | The stop ends in time when nobody closed the lease or its set (R8) |
 | | `confined_no_gain` | A deadline that cannot be met does not renew for every use (R2, R7) |
 | | `confined_renew_now` | On demand, with the answer, on the module's thread (R2) |
+| | `confined_blocking` | A blocking call on the module's thread fails and starts nothing (R7) |
 | `--lease-remote` | `admission_end` | The lease ends with its admission, in order, once (R11) |
 | | `admission_refused` | Two refusals while the handle lives do not end it (R11) |
 | | `admission_quiet` | At the deadline nothing is due, and a renewal on demand is made (R2, R11) |

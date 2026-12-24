@@ -71,10 +71,11 @@ when defined(posix):
       "renew", "subscription", "continued", "not_continued", "unconfirmed",
       "refused_alive", "event_lost", "clock_back", "reopen", "late_renewal", "retry",
       "no_extension", "transport_end", "old_handles", "listen_failed", "renew_now",
+      "handler_call",
     ] ## [docs/ROUTE-LEASE.md R10] `consumer --lease`'s cases
     LeaseConfinedRows* = [
       "confined", "confined_subscription", "confined_open", "confined_unclosed",
-      "confined_no_gain", "confined_renew_now",
+      "confined_no_gain", "confined_renew_now", "confined_blocking",
     ]
       ## [docs/ROUTE-LEASE.md R8, R10] `consumer --lease-confined`'s cases, for
       ## a consumer whose probe runs on its confined module thread
@@ -1479,6 +1480,10 @@ when defined(posix):
   #   counts to, `note` the route.
   # - 52 answers what is left on the current handle: `value` in ms, or `code`
   #   NOT_READY when the lease has no live one.
+  # - 54 with `slot` 1 has the handler of 43's next event, once, read `channel`
+  #   through the SDK's typed client made from the lease, in its blocking form.
+  #   With `slot` 0 it answers that read: `code` 255 until it returned, then its
+  #   code, and `value` the reading.
   #
   # A confined consumer (`--lease-confined`) runs its probe on its module
   # thread, where nothing blocks (R8). There 40 answers once the lease's
@@ -1490,6 +1495,8 @@ when defined(posix):
   # - 47 asks the lease's plain form once for a handle with `slot` ms left (0:
   #   no deadline), without waiting: `code` 0 and `note` its route id, or the
   #   refusal (NOT_READY while a renewal or a re-open runs in the background).
+  # - 53 reads `channel` through the typed client made from the lease in its
+  #   blocking form, which that thread refuses: `code` is the refusal.
 
   const ChangedEvent = "meter.changed_event"
 
@@ -2220,6 +2227,74 @@ when defined(posix):
     x.renewsNow(x.t0 + 1_000 + V, "unconfirmed")
     x.saw("unconfirmed", handles = 1, renewals = 2)
 
+  proc rowConfinedBlocking(x: LeaseCase, due: int64) =
+    # R7: the SDK refuses a blocking call on the module's thread before any handle
+    # is asked. It is not retried, and starts nothing, not even what is due.
+    x.st.setClock(due)
+    proc blocks(what: string) =
+      let r = watchProbe(x.st, x.c, 53, channel = 4, value = uint64(due))
+      x.ok(r.code == NotReady, what & " answered " & $r.code)
+
+    for i in 1 .. 5:
+      blocks("blocking call " & $i)
+    # With a Runtime that refuses: a retry would open a second route.
+    withStage:
+      x.st.script.renewFail = CErrorCode(ord(ecNotReady))
+    blocks("a blocking call with a Runtime that refuses")
+    sleep(100) # what one had begun in the background would be seen by now
+    x.saw("after six blocking calls", handles = 1, renewals = 0)
+    x.ok(
+      leaseStat(watchProbe(x.st, x.c, 44).note, "replaced") == 0,
+      "a blocking call ran the hook",
+    )
+    withStage:
+      x.st.script.renewFail = CErrorCode(0)
+    x.ok(x.plain().code == 0, "the lease lost its handle")
+    waitFor(
+      x.row & ": the renewal that was due",
+      proc(): bool =
+        x.st.renewals(x.rid) == 1,
+    )
+
+  proc rowHandlerCall(x: LeaseCase) =
+    # R7: a handle refuses a blocking call inside a handler of its own route. The
+    # lease gives another one for that route after a renewal, and opens no second
+    # route when the renewal is refused: the first is still ready.
+    x.subscribes(1)
+    proc calledInHandler(value: uint64, what: string): uint32 =
+      x.ok(
+        watchProbe(x.st, x.c, 54, channel = 4, slot = 1, value = uint64(x.st.clock)).code ==
+          0,
+        what & ": not armed",
+      )
+      x.st.changed(x.p, value)
+      waitFor(
+        x.row & ": " & what,
+        proc(): bool =
+          watchProbe(x.st, x.c, 54).code != 255,
+      )
+      let r = watchProbe(x.st, x.c, 54)
+      x.ok(r.code != 0 or r.value == 40, what & ": it read " & $r.value)
+      r.code
+
+    let first = calledInHandler(2, "a call in the handler")
+    x.ok(first == 0, "a call in the handler answered " & $first)
+    x.saw("a call in the handler", handles = 2, renewals = 1)
+    waitFor(
+      x.row & ": the subscription on the new handle",
+      proc(): bool =
+        x.st.subscribesMade(x.c, ChangedEvent) == 2 and
+          x.st.subscribed(x.c, ChangedEvent) == 1,
+    )
+    withStage:
+      x.st.script.renewFail = CErrorCode(ord(ecNotReady))
+    let second = calledInHandler(3, "with a Runtime that refuses")
+    x.ok(second == NotReady, "with a Runtime that refuses it answered " & $second)
+    x.saw("with a Runtime that refuses", handles = 2, renewals = 2)
+    withStage:
+      x.st.script.renewFail = CErrorCode(0)
+    x.hears(4, "after both", made = 2)
+
   proc leaseEnd(x: LeaseCase): tuple[code: uint32, runs: uint64, subEnds: string] =
     let r = watchProbe(x.st, x.c, 50)
     (r.code, r.value, r.note)
@@ -2408,6 +2483,8 @@ when defined(posix):
       x.rowListenFailed()
     of "renew_now":
       x.rowRenewNow()
+    of "handler_call":
+      x.rowHandlerCall()
     of "confined":
       x.rowConfined(due)
     of "confined_subscription":
@@ -2420,6 +2497,8 @@ when defined(posix):
       x.rowConfinedNoGain(due)
     of "confined_renew_now":
       x.rowConfinedRenewNow()
+    of "confined_blocking":
+      x.rowConfinedBlocking(due)
     of "admission_end":
       x.rowAdmissionEnd()
     of "admission_quiet":
