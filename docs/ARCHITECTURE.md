@@ -231,7 +231,7 @@ Pinned identifiers and roots are data recomputed from mirrored spec text, never 
 |---|---|
 | `vectors` | Shared validation vectors with the exact error code and `invalid_params_detail` bytes, for the meter, sensor, shapes, coverage, ledger and probe contracts. |
 | `check LIB --module:NAME` | Thirteen rows, each in a child process: `exports`, `call_surface`, `init`, `dispatch`, `diagnostics`, `typed`, `async_provider`, `publish`, `destroy_order`, `outstanding_invocations`, `lanes`, `panics`, and `route_refusal` (twice, with `NOT_READY` and `NOT_AUTHORISED`). A row that does not apply is skipped. The module's Runtime Control binding (`testing/routerefusal`) refuses a route request as the Runtime does with no provider ready, and aborts on every other call. `route_refusal` checks that the module lives with that refusal: `_MODULE_init` succeeds, methods answer without `INVALID_PARAMS`, `METHOD_NOT_FOUND` or `NOT_READY`, `_MODULE_destroy` returns within 2 s, and no request comes after it. A module that has made no route request within 2 s of `_MODULE_init` (8 s when lcn-conform itself is a sanitizer build, where a first request from a new thread is far slower; the module's own build does not change this) gets "not applicable", even if one comes later, and a module that made none at all is not run again with the second code. A method with no valid vector is named in the row as not checked, and does not count as passed: a module that asked, with such methods, gets `PARTIAL`, which does not fail the run. The report ends with the number of route requests refused. The `init` row's item 7 starts four inits together. `--one-instance` declares a module that allows one live instance per process: item 7 then expects exactly one of the four to succeed, the other three refused with a null context and a message, the live one still answering, and one more init after its destroy. The report says when this mode ran. |
-| `consumer` | A consumer library against a provider library under the stand-in Runtime, across end-report orders and the delivery bound; `--lease` adds the route-lease rows (`renew`, `subscription`, `reopen`, `late_renewal`, `retry`, `no_extension`, `transport_end`), `--lease-confined` the confined one. |
+| `consumer` | A consumer library against a provider library under the stand-in Runtime, across end-report orders and the delivery bound; `--lease` adds the route-lease rows; `--lease-confined` and `--lease-remote` run those of a confined consumer and of a lease over `connect_remote` alone ([ROUTE-LEASE.md](ROUTE-LEASE.md) R10 lists them). |
 | `coload` | Two libraries loaded in both orders in one process. Each gets the Runtime Control binding that aborts on every call, so a module that asks for a route in `_MODULE_init` cannot be co-loaded by this tool. |
 
 `check`, `consumer` and `coload` are POSIX only.
@@ -289,7 +289,7 @@ sequenceDiagram
 
 ### The Route Lease
 
-[ROUTE-LEASE.md](ROUTE-LEASE.md) states, once for all three SDKs, how a consumer keeps a route alive (rules R1–R10, cited to RUNTIME §9.3.12–§9.3.16 by line). This repository has no lease implementation: it has the rules, the stand-in's expiry behaviour, and the `lcn-conform consumer --lease` rows. Today only the C++ SDK has a lease (`RouteLease`); the Nim kit and Rust have none yet. The reference behaviour is `logosd-nim`'s `logos_daemon/cli/routes.nim`.
+[ROUTE-LEASE.md](ROUTE-LEASE.md) states, once for all three SDKs, how a consumer keeps a route alive (rules R1–R11, cited to RUNTIME §9.3.9–§9.3.16 by line, at `513c8faa`). This repository has no lease implementation: it has the rules, what the stand-in does for them (expiry, renewal in place, remote sessions, Open Admission), and the `lcn-conform consumer` rows `--lease`, `--lease-confined` and `--lease-remote`. Today only the C++ SDK has a lease (`RouteLease`); the Nim kit and Rust have none yet. The reference behaviour is `logosd-nim`'s `logos_daemon/cli/routes.nim`.
 
 ---
 
@@ -338,7 +338,6 @@ All 19 suites run on Android (SDK platform 35, NDK 29, x86_64 emulator; arm64 su
 - **Nimble** 0.26.2 checks no lock checksums, hence `check_installs`; the lock check finds mismatches and is not evidence against tampering.
 - **Generated outputs** carry "PROVISIONAL (spec 513c8faa)"; the C headers do not.
 - **The Credential Store** is not ledgered.
-- **The route lease** has no row with a subscription on a confined thread, and the stand-in's request-key replay returns `invocation`, which the Runtime leaves out (RUNTIME l.3080-3081).
 
 ### Documentation Drift Noticed While Writing This Guide
 
@@ -358,7 +357,7 @@ These comments disagree with the code and are left for a separate change:
 
 | Document | Topic |
 |---|---|
-| [ROUTE-LEASE.md](ROUTE-LEASE.md) | Route-lease rules R1–R10 for every SDK, with RUNTIME line cites and known follow-ups. |
+| [ROUTE-LEASE.md](ROUTE-LEASE.md) | Route-lease rules R1–R11 for every SDK, with RUNTIME line cites, and the conformance rows that hold them. |
 | [README](../README.md) | Overview and the `lcn-common` command list. |
 | `logos_sdk_common/codegen/description.cddl` | The binding-description format, its version rule and its fields. |
 | `spec/mirrors.toml`, `spec/pins.toml` | What spec text is mirrored and pinned, and where each pin is used. |

@@ -5,128 +5,173 @@ the rules for the lease in every Logos SDK (`logos-sdk-nim`, `logos-sdk-rust`, `
 three do not drift. Each SDK names its own types and records its own choices in its own documents; where one differs
 from a rule here, it says so there.
 
-Spec references are to logos-lips `6cac8335` (`spec-module-runtime.md` as RUNTIME, `spec-module-interface.md` as
+Spec references are to logos-lips `513c8faa` (`spec-module-runtime.md` as RUNTIME, `spec-module-interface.md` as
 INTERFACE). Labels: `[SPEC X l.n]` mandated, `[Gn]` a recorded decision (core's `DECISIONS.md`), `[IMPL]` our
 choice. The reference is logosd's CLI, `logos_daemon/cli/routes.nim` (G348).
 
 | SDK | Lease | Since |
 |---|---|---|
 | C++ | `RouteLease` (`consumer.hpp`) | Basecamp Step 12 |
-| Nim kit | none yet: follows under these rules | |
-| Rust | none yet: follows under these rules | |
+| Nim kit | in work, under these rules | |
+| Rust | in work, under these rules | |
 
 ## Why
 
-A route's authority has a validity end, and `expires_at` reports it [SPEC RUNTIME l.2893-2894]. At that end the
-Runtime revokes the route with `authority-expired` [SPEC RUNTIME l.2966]: new operations get `NOT_AUTHORISED`
-[SPEC RUNTIME l.1261], and the route cannot be renewed any more [SPEC RUNTIME l.3094, l.3342-3344]. A consumer
+A route's authority has a validity end, and `expires_at` reports it [SPEC RUNTIME l.3102-3103]. At that end the
+Runtime revokes the route with `authority-expired` [SPEC RUNTIME l.3181]: new operations get `NOT_AUTHORISED`
+[SPEC RUNTIME l.1271], and the route cannot be renewed any more [SPEC RUNTIME l.3332, l.3594-3596]. A consumer
 that only holds a handle fails after one validity, then opens a new route and retries whatever failed. A retry
 after `TRANSPORT_ERROR` can run a call twice. The lease renews before the end, re-opens after one, and retries only
 what the spec says never reached the provider.
+
+A renewal normally leaves the handle in place. For a route of the same Runtime the Runtime MUST apply it to the live
+handles "without replacing either" the handle or its session [SPEC RUNTIME l.3588], and a remote session can be
+continued [SPEC RUNTIME l.3598-3643]. So a lease makes a new handle only when the answer calls for one (R2).
 
 ## R1. What a lease holds
 
 - The request that opened the route: contract root, schema response, access, provider selector. Cardinality is
   `single`: a lease is one route [IMPL].
-- The route identifier, its `expires_at` (whole milliseconds since 1970-01-01T00:00:00Z, wall clock
-  [SPEC RUNTIME l.2940]) and its **validity**: `expires_at` minus the wall clock when the lease learned it (at the
-  open, the re-open or the renewal).
+- The route identifier, the **end** the lease counts to (R2) and the **validity**: that end minus the time when the
+  lease learned it (at the open, the re-open or the renewal).
 - The current handle, and the handles it replaced that are not released yet (R5).
-- A wall clock, given as a parameter (R3).
+- Two clocks, given as a parameter (R3).
 
 ## R2. Renewal ahead of expiry
 
-- **Due** when `expires_at` is present and less than `max(validity / 10, 5 s)` is left, or less than the
-  caller's deadline is left [G348]. A validity of zero or less is always due.
-- **No `expires_at`:** never due. The route's authority has no validity end [SPEC RUNTIME l.2893].
+- **Due** when the lease has an end and less than `max(validity / 10, 5 s)` is left, or less than the caller's
+  deadline is left [G348]. A validity of zero or less is always due.
+- **No `expires_at`:** never due. The route's authority has no validity end [SPEC RUNTIME l.3102].
 - **Lazily:** checked at each use of the lease, and by an explicit `renew_if_due` (R6). Nothing renews from a
   timer alone (R3).
-- **How:** `renew_route` with a fresh request key [G339, G348; SPEC RUNTIME l.3072], then a new handle from the
-  route (materialize). Renewal does not extend the session an existing handle is bound to: "That session remains
-  subject to its previous decision and expiry" [SPEC RUNTIME l.3337-3338]. So the renewed authority is used only
-  through the new handle, and the old one keeps its old end.
+- **How:** `renew_route` with a fresh request key [G339, G348; SPEC RUNTIME l.3308]. What the answer says of the
+  session decides about the handle [G1400]:
+
+| Answer | The handle has not ended | The handle has ended |
+|---|---|---|
+| No `session`: the same Runtime [SPEC RUNTIME l.3588, l.3622] | Keep it. The end moves to the answer's `expires_at` | Make a new one. The end moves |
+| `continued` | Keep it. The end moves | Make a new one. The end moves |
+| `not-continued` with a descriptor | Make a new one, once (below). The end does **not** move | Make a new one. The end moves |
+| `not-continued` without one, or `unconfirmed` | Keep it. The end does not move, and the renewal counts as failed | The use fails with `NOT_READY`: the lease has no handle to give, and sent nothing |
+| Refused | A failed renewal (R4) | R4 |
+
+- **The end moves in three cases only:** a success in the same Runtime, `continued`, or a handle made after the old
+  one's end was reported. A handle made beside a live one may be on the old session, which "remains subject to its
+  previous decision and expiry" [SPEC RUNTIME l.743, l.3590].
+- **`not-continued` with a descriptor, once.** The Runtime gives this answer as long as an earlier exchange on the
+  session is pending, and starts no other [SPEC RUNTIME l.3602-3604]. So one new handle is made after the first such
+  answer. The same answer again, on the handle made after it, keeps that handle and counts as failed. Otherwise
+  every renewal would make another handle, on the same session.
+- **The end** is the earliest of the route's `expires_at`; after `continued`, the session's `expires_at` and the
+  attempt's start plus `valid_for_ms` [SPEC RUNTIME l.3642]; and an admission's deadline (R11). A session can end
+  long before its route [SPEC RUNTIME l.3614-3616]. This is the best the lease can know, not a promise:
+  `materialize_route` returns no end. The handle's own end report and a refused call stay the last word (R4, R7).
+- A `continued` whose `revision` is not newer than the last one for this handle counts as failed
+  [SPEC RUNTIME l.3642-3643].
 - **One at a time.** A second caller that needs the renewal waits for the running one rather than take a handle
-  that may end first [G348]. Then it gets what the caller that ran it gets: the new handle, whatever it has left,
-  since no better handle exists; after a failed renewal, the current handle while it has the caller's deadline left,
-  else the failure [IMPL]. In the asynchronous form (R8) it is not blocked.
+  that may end first [G348]. Then it gets what the caller that ran it gets: the handle, whatever it has left, since
+  no better one exists; after a failed renewal, the current handle while it has the caller's deadline left, else the
+  failure [IMPL]. In the asynchronous form (R8) it is not blocked.
 - **A failed renewal** keeps the current handle, unless the route has ended (R4) [G348].
 
 ## R3. Time
 
-- `expires_at` is wall clock [SPEC RUNTIME l.2940]. The Runtime ends the route at that time or at its own
+- `expires_at` is wall clock [SPEC RUNTIME l.3155]. The Runtime ends the route at that time or at its own
   monotonic deadline, whichever comes first (core `engine.nim` `expired`), and clocks are not synchronized
-  [SPEC RUNTIME l.2943-2945].
-- Compare with the wall clock **at each use**. Never schedule renewal from a monotonic timer alone: it stops while
-  the machine sleeps, and the route's validity does not.
-- The clock is a parameter of the lease, so a test moves it and never sleeps. It is the same clock as the
+  [SPEC RUNTIME l.3158-3160].
+- **Two clocks [G1401].** When an answer arrives the lease reads the wall clock and a monotonic one, and fixes the end
+  on both: the wall end, and the monotonic reading plus what the wall clock says is left. What is left at a use is
+  the **smaller** of the two. A monotonic clock may stand still while the machine sleeps, and the route's validity
+  does not: the wall clock covers that. A wall clock can be set back, and a lease that knows no other would then
+  hand out a handle that has ended: the monotonic clock covers that.
+- A limit: a wall clock that is wrong when the answer arrives misleads both ends. Only `continued` brings a validity
+  that needs no wall clock [SPEC RUNTIME l.3640].
+- Compare **at each use**. Never schedule renewal from a timer alone.
+- Both clocks are a parameter of the lease, so a test moves them and never sleeps. The wall clock is the same as the
   stand-in's (R10).
 
 ## R4. Re-open after the route ended
 
 - **A handle's end is not the route's.** The end a handle reports is the loss of its invocation path
-  [SPEC INTERFACE l.1443], `TRANSPORT_ERROR` when no cause is known [SPEC INTERFACE l.1456], and connection loss
-  alone need not make the route terminal [SPEC RUNTIME l.3335]. So after the current handle's end the next use
-  **renews first**: a renewal makes a replacement handle for the same route [SPEC RUNTIME l.3338], and the route
-  identifier stays.
-- The lease learns that the route ended from a renewal refused with `NOT_AUTHORISED`, or with `NOT_READY` once the
-  current handle's end was reported. A closed, failed, revoked or expired route is not renewed, and the refusal is
-  classified by its cause [SPEC RUNTIME l.3094, l.3342-3344, l.1261-1262]. A `NOT_READY` renewal while the handle
-  has not ended is the provider's readiness, not the route's end: the handle stays (R2).
+  [SPEC INTERFACE l.1445], `TRANSPORT_ERROR` when no cause is known [SPEC INTERFACE l.1458], and the loss of a session
+  alone "need not end the logical route" [SPEC RUNTIME l.3584]. So after the current handle's end the next use
+  **renews first**, and makes a new handle for the same route: the route identifier stays.
+- **A refused renewal is not the route's end while the handle lives [G1408].** A Runtime whose authority cannot be
+  asked for a moment refuses a renewal with `NOT_AUTHORISED` too, and "a temporary evaluation failure does not by
+  itself withdraw authority" [SPEC RUNTIME l.2840]. Then it is a failed renewal: the handle stays (R2), and no second
+  route is opened beside one that is still ready.
+- **The lease re-opens** when a renewal was refused with `NOT_AUTHORISED` or `NOT_READY` **and** the handle has ended
+  or has refused a call. It has ended when its end was reported, or passed on one of the two clocks. A route that was
+  closed, failed, revoked or expired is not renewed [SPEC RUNTIME l.3332, l.3594-3596, l.1271-1272], and its handles
+  end with it, so the next use, or the retry of the refused call (R7), re-opens.
+- `not-continued` and `unconfirmed` are no sign of the route's end: the renewal "remains successful"
+  [SPEC RUNTIME l.3600].
 - Then the same use **opens a new route** from the request it holds, as G348's `acquire` does ("established if there
   is none"): at most one renewal and one open per use, and the route identifier changes. Once the lease knows the
   route ended, later uses open without a renewal.
 - With a **fresh request key.** The first key would replay the ended route's retained result
-  [SPEC RUNTIME l.3074-3082], and replay never revives a route.
+  [SPEC RUNTIME l.3310-3320], and replay never revives a route.
 - A refused open is the use's failure (`NOT_AUTHORISED` when authority is denied, `NOT_READY` when no provider is
-  ready [SPEC RUNTIME l.3061-3063]). The next use tries again.
+  ready [SPEC RUNTIME l.3297-3299]). The next use tries again.
 - A route closed through the lease, or a lease that was closed, is never re-opened. A route set's close closes its
   leases, and a use that waits for one of their renewals returns. The lease knows only of a close made through it: a
-  `close_route` made otherwise ends the handle with `NOT_READY` [SPEC RUNTIME l.1262], and the next use renews, is
+  `close_route` made otherwise ends the handle with `NOT_READY` [SPEC RUNTIME l.1272], and the next use renews, is
   refused, and opens a new route as above.
 
 ## R5. Old handles
 
-- A replaced handle stays valid for whoever still holds it, until its own end [SPEC RUNTIME l.3338].
+A renewal that keeps the handle leaves nothing behind, so replaced handles are rare: after `not-continued` with a
+descriptor, a handle's own end, or a refused call.
+
+- A replaced handle stays valid for whoever still holds it, until its own end [SPEC RUNTIME l.744, l.3590].
 - The lease releases it once its end was reported and no prepared call is open on it, or when the lease is closed.
-  Past a few replaced handles that have not ended (each SDK says how many), it releases the oldest one without an
-  open call. A release never cancels a call in flight [IMPL].
+  It keeps **at most four** that have not ended [IMPL]: past that it releases the oldest one without an open call. A
+  release never cancels a call in flight [IMPL].
 - A call on a handle the lease already released is refused before dispatch with `NOT_READY`, which R7 retries.
 
 ## R6. Subscriptions across a replacement
 
-- A subscription lives on the handle it was made on, and that handle's session ends at its old expiry whatever the
-  renewal did [SPEC RUNTIME l.3337-3338; INTERFACE l.1396].
+- A renewal that keeps the handle leaves its subscriptions alone: it "MUST NOT interrupt an active subscription on
+  that handle or change its identifier" [SPEC RUNTIME l.3589]. Nothing is subscribed again, and no hook runs.
+- A subscription lives on the handle it was made on. A new handle inherits none [SPEC INTERFACE l.1478].
 - **Subscriptions made through the lease.** An SDK's typed client made from a lease subscribes through the lease,
   and the lease carries each such subscription itself, so a consumer does not write the hook for it. At each
   replacement, before the hook, it subscribes on the new handle, then ends the subscription on the old one. The
-  consumer holds one subscription object throughout; ending it ends the carrying. Its end callback hears only the
-  subscription's own end: the SDK's (such as its delivery bound), or a resubscription refused with a contract error.
-  A handle's end is carried past [IMPL]. A resubscription refused with `NOT_AUTHORISED`, `NOT_READY` or
-  `TRANSPORT_ERROR` is tried again at the next replacement, and the old subscription delivers until its handle ends.
-  A closed lease ends them without their end callbacks.
+  consumer holds one subscription object throughout; ending it ends the carrying. A resubscription refused with
+  `NOT_AUTHORISED`, `NOT_READY` or `TRANSPORT_ERROR` is tried again at the next replacement, and the old subscription
+  delivers until its handle ends. A closed lease ends them without their end callbacks.
+- **A subscription's own end** goes to the consumer, once, and ends the carrying. The Runtime ends one, and leaves its
+  handle, when the consumer may no longer receive that event [SPEC RUNTIME l.961], and reports that as the
+  subscription's end with `NOT_AUTHORISED` [SPEC INTERFACE l.1482-1483]; an SDK's delivery bound and a
+  resubscription refused with a contract error are such ends too. A **handle's** end is never one
+  [SPEC INTERFACE l.1477], and is carried past.
 - **The replacement hook.** The lease calls it once for every new handle, after a renewal or a re-open, with the old
   handle and the new one. In it the consumer moves the subscriptions it made on a handle: it subscribes on the new
   handle, then ends the old subscription. Hooks
   run one at a time, in the order of the replacements, and never under the lease's own lock [G348: no callback
   takes a handle lock]. A use of the lease from inside the hook gets the new handle and renews nothing.
 - **`renew_if_due`.** A consumer that only listens never makes a call, so a lazy renewal never runs for it. It calls
-  `renew_if_due` from its loop or a timer, at least once per `max(validity / 10, 5 s)`; R3 still compares with the
-  wall clock when it runs. The handle's end report is the last resort: the next use renews, or re-opens (R4).
+  `renew_if_due` from its loop or a timer, at most half of `max(validity / 10, 5 s)` apart; once a second is a good
+  default. R3 still compares with the clocks when it runs. The handle's end report is the last resort: the next use
+  renews, or re-opens (R4).
+- **Act on what `renew_if_due` answers.** A consumer that only listens has no other sign that the lease has nothing for
+  it: a handle's end is not its subscriptions' [SPEC INTERFACE l.1477]. A helper that calls it in a loop gives each
+  failure to a callback, with the code, and goes on: a lost local route heals.
 - **What the consumer may see.** A duplicate, when both subscriptions deliver during the overlap. A gap, when the old
   session ended before the new subscription was made. Nothing is replayed: a subscription hears only what is
-  published once its `subscribe` succeeded [SPEC INTERFACE l.1394]. A consumer that needs exactness reads the state
+  published once its `subscribe` succeeded [SPEC INTERFACE l.1395]. A consumer that needs exactness reads the state
   again after it resubscribes.
 
 ## R7. Retry: `retry_is_safe`
 
 - **Safe only for `NOT_AUTHORISED` and `NOT_READY`.** Provider code may complete only with `OK`,
   `METHOD_NOT_FOUND`, `INVALID_PARAMS`, `MODULE` or (for its own known cancellation) `CANCELLED`, and any other
-  status from it is turned into `MODULE` [SPEC INTERFACE l.3308-3311]. `NOT_AUTHORISED` and `NOT_READY` come from
-  "the boundary deciding whether to admit a new operation" [SPEC RUNTIME l.1261-1262, l.1269]: the call was not
+  status from it is turned into `MODULE` [SPEC INTERFACE l.3331-3334]. `NOT_AUTHORISED` and `NOT_READY` come from
+  "the boundary deciding whether to admit a new operation" [SPEC RUNTIME l.1271-1272, l.1279]: the call was not
   admitted, so it never reached the provider. The same codes from a failed preparation are safe by the same rule
   [G348].
 - **Never safe:** `TRANSPORT_ERROR` ("does not prove that the provider did not execute the call"
-  [SPEC RUNTIME l.1271-1272]), `TIMEOUT`, `CANCELLED`, `MODULE`, and every contract error.
+  [SPEC RUNTIME l.1281-1282]), `TIMEOUT`, `CANCELLED`, `MODULE`, and every contract error.
 - **One retry,** on a handle obtained after a renewal or a re-open, never on the handle that refused [G348]. If no new
   handle can be had, the first failure stands.
 - **An SDK's own refusal.** An SDK that refuses a call before the binding is asked, such as a blocking call on a
@@ -138,13 +183,25 @@ what the spec says never reached the provider.
 ## R8. The asynchronous (confined) form
 
 - Where a blocking Runtime Control call is refused (a confined module's own thread), renewal and re-open run as
-  prepared Runtime Control calls, and the new handle is made on the module's thread when the answer arrives. Until
-  then calls use the current handle.
-- **A deadline is never straddled.** A call admitted on the old handle that outlives the old session completes with
-  `TRANSPORT_ERROR` and is never retried [SPEC RUNTIME l.1271-1272]. So the plain form never hands out a handle with
+  prepared Runtime Control calls. Until the answer arrives calls use the current handle.
+- **A new handle is made on a thread of the lease's own [G1404].** `materialize_route` has no asynchronous form, and
+  for a transported route it completes the connection and the Hello before it returns [SPEC RUNTIME l.741], which can
+  take many seconds. Operations on one Runtime Control binding may start from several module threads
+  [SPEC INTERFACE l.1922]. So the lease calls it there for every route, one call at a time, and the result comes
+  back to the module's thread as a posted task. If no thread can be started the use answers `NOT_READY`; it never
+  falls back to the module's thread.
+- **Nothing on the module's thread waits for that thread.** Closing the lease or its set returns at once, and so does
+  dropping the last copy of a lease. The thread later finds the lease closed, releases the handle it made and calls
+  nothing back. An asynchronous close ends when the thread is done and `close_route` was answered.
+- **Only the module's stop waits for it,** once the module's own thread has ended and before `_MODULE_destroy`
+  returns, because the binding and the code are gone afterwards. That holds also when nobody closed the lease or its
+  set: the thread is known to the module's instance, not only to its set. The wait is short, since the stop
+  ends what is still connecting.
+- **A deadline is never straddled.** A call admitted on a handle that outlives the handle's session completes with
+  `TRANSPORT_ERROR` and is never retried [SPEC RUNTIME l.1281-1282]. So the plain form never hands out a handle with
   less than the caller's deadline left: while the renewal runs it refuses with `NOT_READY` (retry-safe, nothing
   dispatched). The asynchronous form calls back with a handle once one has the deadline left, or with the renewal's
-  or re-open's failure.
+  or re-open's failure. That a kept handle has the renewed time is the Runtime's duty [SPEC RUNTIME l.3588].
 - **A deadline longer than the route's validity can never be met.** Every use with it is due (R2). The plain form
   then refuses it every time, and the asynchronous form answers `NOT_READY` after each renewal; the blocking form
   renews at each such use. Keep a call's deadline below the validity.
@@ -152,6 +209,7 @@ what the spec says never reached the provider.
   and a call that outlives the handle's session ends with `TRANSPORT_ERROR`. On a confined thread, give a deadline.
 - **The first use opens in the background.** With no route yet, the plain form answers `NOT_READY` and the open runs
   meanwhile. Start with the asynchronous form on a confined thread.
+- **Closing the lease closes its route by name** here too (R11).
 - One lease may be used both from the module's thread and from another. A callback that waits for a renewal or open
   that blocks on the other thread is answered when it ends, on the module's thread.
 - Replacement hooks (R6) run on the module's thread too.
@@ -170,32 +228,86 @@ keeps an old handle until it fails.
 - `establish_route` and `renew_route` return `expires_at` (the stage clock plus the validity);
 - the route ends at that time: `revoked`, `NOT_AUTHORISED` on its handles, its subscriptions ended;
 - a renewal after it is refused with `NOT_AUTHORISED`;
-- a handle keeps the end it was made with after a renewal of its route [SPEC RUNTIME l.3338], as a session does in
-  core (`engine.nim` `sessionExpired`): at that end it reports `NOT_AUTHORISED` while the route stays `ready`;
+- **a renewal of a route of the same Runtime is applied in place** [SPEC RUNTIME l.3588]: the route's live handles go
+  on to the new end;
 - the clock is the stage's, Unix milliseconds, moved by the test; an SDK's lease test gives its lease the same
   time;
 - with `Script.authorityUntilMs`, no `expires_at` passes the authority's end, as the Runtime's is its decision's
   `valid_until` (core `engine.setValidity`): a renewal close to it does not extend, and at it both operations are
   refused with `NOT_AUTHORISED`;
-- request keys [SPEC RUNTIME l.3074-3082]: a successful result is retained for its key, and the key reused with the
-  same request answers it again without making, renewing or reviving a route; with another request it is
-  `INVALID_PARAMS`. A lease that re-opened with its first key would get the ended route back;
+- request keys [SPEC RUNTIME l.3310-3320]: a successful result is retained for its key, and the key reused with the
+  same request answers it again without making, renewing or reviving a route, and without `invocation`; with another
+  request it is `INVALID_PARAMS`. A lease that re-opened with its first key would get the ended route back;
 - `endHandles` ends a route's handles while the route stays `ready`, as a lost invocation path does
-  [SPEC INTERFACE l.1443; RUNTIME l.3335], and `endsReported` says when the consumer has heard.
+  [SPEC INTERFACE l.1445; RUNTIME l.3584], and `endsReported` says when the consumer has heard.
+
+**Remote routes** (`Script.remoteRoutes`) are what a consumer sees of a provider in another Runtime. No Transport is
+involved. A route's handles share one live session [SPEC RUNTIME l.742-744], which a descriptor opens, once, and which
+has an end of its own (`Script.sessionValidityMs`). `Script.renewSession` says what a renewal answers: `continued`,
+`not-continued` with or without a descriptor, or `unconfirmed`. Only `continued` moves the session's end.
+
+**Refusals and waits:** `renewFail` refuses renewals while the route goes on, `refuseCalls` refuses the next calls while
+their handle lives, `renewLosesEvent` takes an event away with a renewal, and `holdMaterialize` makes
+`materialize_route` wait as a dial does, until the test or the consumer's stop ends it.
+
+**Open Admission** (`Script.admissionValidityMs`): a small `connect_remote`. Its binding has `establish_route`,
+`renew_route`, `close_route`, `materialize_route` and its release, and nothing else. The admission caps each
+`expires_at` under it, is shared while a binding or a live route needs it [SPEC RUNTIME l.2985, l.2988], and ends at
+its deadline or by `endAdmissions`.
 
 A lease test against a stand-in that only returned `expires_at` would pass where the Runtime fails.
-`lcn-conform consumer --lease` runs the lease cases on a consumer that implements the `watch` probe's lease
-operations: `renew`, `subscription`, `reopen`, `late_renewal` and `retry`; `no_extension` (a renewal that does not
-extend is made once per use, never in a loop); `transport_end` (after a handle's own end the route is renewed, not
-re-opened). `lcn-conform consumer --lease-confined` runs `confined` (R8) on a consumer whose probe runs on its
-confined module thread: the renewal and the re-open in the background, a deadline never straddled.
 
-## Known follow-ups
+**The rows.** `lcn-conform consumer` runs these on a consumer that implements the `watch` probe's lease operations
+(`logos_sdk_common/testing/conform/runner.nim`). They count at the stage: the handles, renewals, routes and
+subscriptions it saw, not what the probe says of its lease.
 
-From Fable's close of the lease review (2026-12-10). None affects a lease row as they stand:
+| Option | Row | Holds |
+|---|---|---|
+| `--lease` | `renew` | One handle lives past its first end (R2) |
+| | `subscription` | One subscription goes on across a renewal, and no end is reported (R6) |
+| | `continued` | The same for a remote session; the next renewal is due by the session's end (R2) |
+| | `not_continued` | One new handle for a descriptor, and the end moves only if the old session was gone (R2) |
+| | `unconfirmed` | The handle stays, and nothing is re-opened (R2, R4) |
+| | `refused_alive` | A renewal refused while the handle lives opens no second route (R4) |
+| | `event_lost` | A subscription's own end is reported once, and is not carried (R6) |
+| | `clock_back` | Either clock alone shows what is left (R3) |
+| | `reopen`, `late_renewal` | A new route after the route's end (R4) |
+| | `retry` | One retry, and only where it is safe (R7) |
+| | `no_extension` | A renewal that gains nothing is not made for every use (R2) |
+| | `transport_end` | After a handle's own end the route is renewed, not re-opened (R4) |
+| | `old_handles` | At most four replaced handles (R5) |
+| | `listen_failed` | `renew_if_due` answers its failure (R6) |
+| `--lease-confined` | `confined` | Renewal and re-open in the background, a deadline never straddled (R8) |
+| | `confined_subscription` | A subscription across a renewal and a re-open, on the module's thread (R6, R8) |
+| | `confined_open` | A slow `materialize_route` holds neither the module's thread nor a close (R8) |
+| | `confined_unclosed` | The stop ends in time when nobody closed the lease or its set (R8) |
+| `--lease-remote` | `admission_end` | The lease ends with its admission, in order, once (R11) |
+| | `admission_refused` | Two refusals while the handle lives do not end it (R11) |
 
-- No row carries a subscription on a confined module's thread. `subscription` runs off it, and `confined` subscribes
-  to nothing. Add that row when the first confined app subscribes through a lease.
-- The stand-in's replay of a request key returns the retained result whole, `invocation` included. The Runtime's
-  replayed route record leaves `invocation` out, and a consumer gets one through `renew_route` [SPEC RUNTIME
-  l.3080-3081]. This matters only for a row about replay itself.
+`--lease-confined` needs a consumer whose probe runs on its confined module thread. The meter contract of these rows has
+one event, so that another subscription goes on after `event_lost` is for each SDK's own tests.
+
+## R11. A lease over `connect_remote`
+
+A lease can be made over a Runtime Control binding that `connect_remote` gave. While its admission lives it is like any
+other, R4 included: a provider that restarts is opened again on the same binding.
+
+- **It ends with its admission, and gets no new one [G1403].** The routes of one consumer to that provider share the
+  admission [SPEC RUNTIME l.2985], so one lease cannot replace it for the others, and "a fresh admission does not
+  restore prior routes, handles or subscriptions" [SPEC RUNTIME l.3001]. The gap is the consumer's to see: it connects
+  again, makes a new lease, subscribes, and reads its state again.
+- **It has ended** when the admission's deadline is reached on either clock; when the binding was released; or, under
+  Open Admission, when a renewal and the open after it were both refused with `NOT_AUTHORISED` **and** the handle has
+  reported its end. The two refusals alone prove nothing: a Runtime refuses both while its authority is away for a
+  moment. An admission that ends closes its sessions [SPEC RUNTIME l.2999], so the handle reports it.
+- **Then, in this order:** each carried subscription gets its end callback, with `NOT_AUTHORISED` (`NOT_READY` for a
+  released binding); the lease's own end callback runs, once; and every later use answers that code without a Runtime
+  Control call.
+- `TRANSPORT_ERROR` is not an end. The use fails with it, and the next one shows which it was.
+- **Never due at the deadline.** "Route and provider session renewal cannot extend admission" [SPEC RUNTIME l.2994]:
+  once the lease's end has reached the deadline, no renewal is made.
+- **The route is closed by name before the binding is released.** A route keeps its admission alive
+  [SPEC RUNTIME l.2988], and the next `connect_remote` would then share the old one, with whatever it has left. So
+  closing a lease closes its route.
+- **Under Mutual Runtime Enrollment** there is no deadline, and such a lease does not end by itself: once the binding's
+  connection is lost each use fails, with `TRANSPORT_ERROR` in core.
