@@ -68,13 +68,23 @@ when defined(posix):
       ## `route_refusal` check 5: how long it watches for a request after
       ## `_MODULE_destroy`; a later one is not seen
     LeaseRows* = [
-      "renew", "subscription", "reopen", "late_renewal", "retry", "no_extension",
-      "transport_end",
+      "renew", "subscription", "continued", "not_continued", "unconfirmed",
+      "refused_alive", "event_lost", "clock_back", "reopen", "late_renewal", "retry",
+      "no_extension", "transport_end", "old_handles", "listen_failed",
     ] ## [docs/ROUTE-LEASE.md R10] `consumer --lease`'s cases
-    LeaseConfinedRows* = ["confined"]
+    LeaseConfinedRows* =
+      ["confined", "confined_subscription", "confined_open", "confined_unclosed"]
       ## [docs/ROUTE-LEASE.md R8, R10] `consumer --lease-confined`'s cases, for
       ## a consumer whose probe runs on its confined module thread
+    LeaseRemoteRows* = ["admission_end", "admission_refused"]
+      ## [docs/ROUTE-LEASE.md R10] `consumer --lease-remote`'s cases: a lease
+      ## over a binding `connect_remote` gave
+    RemoteSessionRows = ["continued", "not_continued", "unconfirmed"]
+      ## the cases of `LeaseRows` whose route is remote from its open
     LeaseValidityMs = 60_000'i64 ## the stand-in's route validity in those cases
+    LeaseAdmissionMs = 3 * LeaseValidityMs ## its admissions' in `LeaseRemoteRows`
+    MaxOldHandles = 4
+      ## [docs/ROUTE-LEASE.md R5] replaced handles a lease keeps that have not ended
 
   type
     RowResult* = object
@@ -1423,12 +1433,19 @@ when defined(posix):
 
   # Route leases (docs/ROUTE-LEASE.md) -----------------------------------------------------
   #
+  # What the stand-in's stage counted decides: the handles, renewals, routes and
+  # subscriptions it saw. A lease that quietly makes a second handle fails, whatever
+  # its probe says of itself.
+  #
   # A consumer that implements the `watch` probe's lease operations, each at the
   # time `value` (Unix ms; the case passes the stage clock, so the lease's clock
   # and the stage's agree, R3, R10):
   #
   # - 40 opens a lease on the provider's contract (one route); `value` answers
-  #   its `expires_at` (0: none), `note` its route id.
+  #   its `expires_at` (0: none), `note` its route id. With a line `remote:HEX`
+  #   in `watch.cmd` it first acquires a binding with `connect_remote`, HEX the
+  #   endpoint and the kit's own Runtime Control root the expected one, and the
+  #   lease is over that binding.
   # - 41 reads `channel` through the lease, retrying as R7 allows, with a
   #   deadline of `slot` ms (0: none); `value` is the reading, `note` the
   #   lease's route id after the call.
@@ -1436,7 +1453,7 @@ when defined(posix):
   # - 43 subscribes to `meter.changed_event` through the lease, carried to
   #   each new handle when `route` is 1: by the lease, through the SDK's typed
   #   client made from it, or by the replacement hook (R6); events count into
-  #   `13`'s note and value as `6`'s do.
+  #   `13`'s note and value as `6`'s do, and its end into that note's `subends`.
   # - 44 answers `replaced=N reopens=N attempts=N` (handles replaced, of those
   #   the re-opens, and how many times 41's last call ran), `value` the
   #   lease's `expires_at`.
@@ -1444,15 +1461,26 @@ when defined(posix):
   #   answers the renewed route's `expires_at`.
   # - 46 reads `channel` as 41 does, through the SDK's typed client made from
   #   the lease (R9), without a deadline.
+  # - 48 sets the lease's monotonic clock to `value` ms, where it stays. Until
+  #   then, and after `value` 0, it reads what the wall clock reads.
+  # - 49 closes: the lease (`route` 0) or its route set (1). With 2 it closes
+  #   nothing, and neither does the module's destroy: what the kit then does
+  #   itself is the case.
+  # - 50 answers the lease's own end: `code` 255 until its end callback ran,
+  #   then the code that got, `value` how often it ran, and `note`
+  #   `subends=N`, the subscription ends the consumer had heard by its first.
   #
   # A confined consumer (`--lease-confined`) runs its probe on its module
   # thread, where nothing blocks (R8). There 40 answers once the lease's
   # asynchronous form gave a handle, 41 reads through the SDK's typed client
-  # made from the lease in its non-blocking form, 44 is as above, and:
+  # made from the lease in its non-blocking form, 13, 43, 44 and 49 are as
+  # above (49 answers at once), and:
   #
   # - 47 asks the lease's plain form once for a handle with `slot` ms left (0:
   #   no deadline), without waiting: `code` 0 and `note` its route id, or the
   #   refusal (NOT_READY while a renewal or a re-open runs in the background).
+
+  const ChangedEvent = "meter.changed_event"
 
   proc leaseStat(note, key: string): int =
     ## `key=N` in 44's note.
@@ -1464,16 +1492,31 @@ when defined(posix):
           failCase("lease stats: " & note)
     failCase("lease stats without " & key & ": " & note)
 
-  proc waitStat(st: ptr Stage, c: ConsumerId, key: string, n: int, what: string) =
-    ## 44's `key` reaches `n` within 5 s: a background renewal or open (R8).
+  type
+    Cond = proc(): bool {.gcsafe, raises: [].}
+    Step = proc() {.gcsafe, raises: [].}
+
+  proc waitFor(what: string, cond: Cond, boundMs = 5_000) =
+    ## Until `cond`, at most `boundMs`: what happens in the background (R8).
     let began = getMonoTime()
-    while (getMonoTime() - began).inMilliseconds < 5_000:
-      if leaseStat(watchProbe(st, c, 44).note, key) >= n:
+    while (getMonoTime() - began).inMilliseconds < boundMs:
+      if cond():
         return
       sleep(2)
-    failCase(
-      what & ": " & key & " did not reach " & $n & ": " & watchProbe(st, c, 44).note
-    )
+    failCase(what & ": not within " & $boundMs & " ms")
+
+  proc subEnds(st: ptr Stage, c: ConsumerId): string =
+    ## The subscription ends the consumer heard, as 13's note counts them by
+    ## code ("" for none).
+    let note = watchProbe(st, c, 13).note
+    let at = note.find("subends")
+    if at < 0:
+      failCase("13's note without subends: " & note)
+    note[at + len("subends") .. ^1].strip()
+
+  proc changed(st: ptr Stage, p: ProviderId, value: uint64) =
+    let bytes = encodeCbor(cborMap((cbor("value"), cbor(value))))
+    need(st.publish(p, ChangedEvent, bytes) == ecOk, "publish " & $value)
 
   proc waitReported(st: ptr Stage, route, what: string) =
     ## The ends of route `route`'s handles reached the consumer within 5 s.
@@ -1492,8 +1535,656 @@ when defined(posix):
       sleep(2)
     failCase(what & ": event " & $value & " not heard")
 
+  type LeaseCase = object ## a lease the consumer opened at `t0`, on route `rid`
+    row: string
+    st: ptr Stage
+    p: ProviderId
+    c: ConsumerId
+    t0: int64
+    rid: string
+
+  const
+    V = LeaseValidityMs
+    NotAuthorised = uint32(ord(ecNotAuthorised))
+    NotReady = uint32(ord(ecNotReady))
+
+  proc ok(x: LeaseCase, cond: bool, what: string) =
+    if not cond:
+      failCase(x.row & ": " & what)
+
+  proc reads(x: LeaseCase, channel: uint32, what: string, deadline = 0'i64) =
+    ## One read through the lease, now, on its first route.
+    let r = watchProbe(
+      x.st,
+      x.c,
+      41,
+      channel = channel,
+      slot = uint32(deadline),
+      value = uint64(x.st.clock),
+    )
+    x.ok(
+      r.code == 0 and r.value == uint64(channel) * 10,
+      what & ": the read answered " & $r.code & " " & $r.value,
+    )
+    x.ok(r.note == x.rid, what & ": on route " & r.note & ", not " & x.rid)
+
+  proc saw(x: LeaseCase, what: string, handles, renewals: int) =
+    ## The stage made `handles` handles from the lease's first route and got
+    ## `renewals` renewals of it, and the lease opened no other route.
+    let made = x.st.handleEnds(x.rid).len
+    x.ok(made == handles, what & ": " & $made & " handles were made, not " & $handles)
+    let renewed = x.st.renewals(x.rid)
+    x.ok(renewed == renewals, what & ": " & $renewed & " renewals, not " & $renewals)
+    let routes = x.st.routeIds(x.c).len
+    x.ok(routes == 1, what & ": " & $routes & " routes were opened, not 1")
+
+  proc subscribes(x: LeaseCase, value: uint64) =
+    ## 43, carried by the lease, and event `value` heard.
+    x.ok(
+      watchProbe(x.st, x.c, 43, route = 1, value = uint64(x.st.clock)).code == 0,
+      "subscribe",
+    )
+    x.st.changed(x.p, value)
+    waitHeard(x.st, x.c, value, x.row & ": after subscribing")
+
+  proc hears(x: LeaseCase, value: uint64, what: string, made = 1) =
+    ## Event `value` reaches the consumer, on the one active subscription of the
+    ## `made` it ever made, and none of its ends was reported.
+    x.st.changed(x.p, value)
+    waitHeard(x.st, x.c, value, x.row & ": " & what)
+    let n = x.st.subscribesMade(x.c, ChangedEvent)
+    x.ok(n == made, what & ": " & $n & " subscriptions were made, not " & $made)
+    let active = x.st.subscribed(x.c, ChangedEvent)
+    x.ok(active == 1, what & ": " & $active & " subscriptions are active, not 1")
+    let ends = subEnds(x.st, x.c)
+    x.ok(ends == "", what & ": the consumer heard subscription ends: " & ends)
+
+  proc rowRenew(x: LeaseCase, due: int64) =
+    # R2: renewed ahead of expiry, in place. The one handle lives past its first
+    # end [SPEC RUNTIME l.3588].
+    x.reads(4, "the first read")
+    x.saw("before it is due", handles = 1, renewals = 0)
+    x.st.setClock(due)
+    x.reads(5, "when due")
+    x.saw("when due", handles = 1, renewals = 1)
+    let s = watchProbe(x.st, x.c, 44)
+    x.ok(s.value == uint64(due + V), "expires_at after it " & $s.value)
+    x.st.setClock(x.t0 + V)
+    x.ok(x.st.routeKind(x.rid) == rkReady, "the renewed route ended")
+    x.ok(x.st.handleEnds(x.rid) == @[ecOk], "the handle ended at its first end")
+    x.reads(6, "past the first end")
+    x.saw("past the first end", handles = 1, renewals = 1)
+    let a = watchProbe(x.st, x.c, 44)
+    x.ok(leaseStat(a.note, "attempts") == 1, "past the first end: " & a.note)
+    # R2: a deadline longer than what is left renews first.
+    x.reads(7, "with a deadline", deadline = due + V - (x.t0 + V) + 1_000)
+    x.saw("a deadline past the end", handles = 1, renewals = 2)
+
+  proc rowSubscription(x: LeaseCase, due: int64) =
+    # R6: a renewal that keeps the handle leaves its subscription alone
+    # [SPEC RUNTIME l.3589].
+    x.subscribes(1)
+    x.st.setClock(due)
+    let r = watchProbe(x.st, x.c, 42, value = uint64(due))
+    x.ok(r.code == 0 and r.value == uint64(due + V), "renew_if_due: " & $r.code)
+    x.saw("renew_if_due", handles = 1, renewals = 1)
+    x.hears(2, "after the renewal")
+    x.st.setClock(x.t0 + V)
+    x.hears(3, "past the first end")
+
+  proc rowContinued(x: LeaseCase, due: int64) =
+    # Section 9.3.16's `continued`: the handle stays, and the lease counts to the
+    # session's end, which is earlier than the route's.
+    const session = 20_000'i64
+    x.subscribes(1)
+    x.st.setClock(due)
+    withStage:
+      x.st.script.sessionValidityMs = session
+    x.reads(4, "when due")
+    x.saw("when due", handles = 1, renewals = 1)
+    x.st.setClock(due + session - 5_001)
+    x.reads(4, "before the session is due")
+    x.saw("before the session is due", handles = 1, renewals = 1)
+    x.st.setClock(due + session - 4_999)
+    x.reads(4, "when the session is due")
+    x.saw("when the session is due", handles = 1, renewals = 2)
+    x.st.setClock(due + session)
+    x.ok(x.st.handleEnds(x.rid) == @[ecOk], "the session was not continued")
+    x.hears(2, "past the session's end")
+
+  proc rowNotContinued(x: LeaseCase, due: int64) =
+    x.subscribes(1)
+    # With a descriptor and no session: one new handle, on a new session, with
+    # the subscription, and the end moves.
+    let t1 = x.t0 + 10_000
+    x.st.setClock(t1)
+    x.st.endHandles(x.rid, ecTransport)
+    waitReported(x.st, x.rid, x.row)
+    x.reads(4, "after the session's loss")
+    x.saw("after the session's loss", handles = 2, renewals = 1)
+    x.ok(x.st.sessionsMade(x.rid) == 2, "no new session")
+    x.hears(2, "on the new session", made = 2)
+    x.st.setClock(due)
+    x.reads(4, "at the first due time")
+    x.saw("the end moved", handles = 2, renewals = 1)
+    # Without a descriptor: the handle stays, and the call is made on it.
+    let due1 = due + 10_000
+    x.st.setClock(due1)
+    withStage:
+      x.st.script.renewSession = rsRefused
+    x.reads(5, "refused by the provider")
+    x.saw("refused by the provider", handles = 2, renewals = 2)
+    # With a descriptor and the old session alive: one new handle, on that
+    # session, the first time. The end does not move, so the lease renews again
+    # after each pause, and keeps the handle it has.
+    withStage:
+      x.st.script.renewSession = rsPending
+    for i, step in [1_600'i64, 1_200, 900]:
+      x.st.advanceClock(step)
+      x.reads(6, "answer " & $(i + 1) & " with the old session alive")
+      x.saw(
+        "answer " & $(i + 1) & " with the old session alive",
+        handles = 3,
+        renewals = 3 + i,
+      )
+    x.ok(x.st.sessionsMade(x.rid) == 2, "a session beside the live one")
+    x.hears(3, "on the third handle", made = 3)
+
+  proc rowUnconfirmed(x: LeaseCase, due: int64) =
+    # The route was renewed and the session was not: no sign of the route's end
+    # [SPEC RUNTIME l.3600]. The handle stays, and the next renewal waits for a
+    # quarter of what is left, at least 100 ms.
+    let theEnd = x.t0 + V
+    withStage:
+      x.st.script.renewSession = rsUnconfirmed
+    x.st.setClock(due)
+    for i in 1 .. 10:
+      x.reads(4, "call " & $i & " when due")
+    x.saw("ten calls when due", handles = 1, renewals = 1)
+    # 5,999 ms were left: the pause is 1,499.
+    x.st.setClock(due + 1_400)
+    x.reads(4, "in the pause")
+    x.saw("in the pause", handles = 1, renewals = 1)
+    x.st.setClock(due + 1_550)
+    x.reads(4, "after the pause")
+    x.saw("after the pause", handles = 1, renewals = 2)
+    x.st.setClock(theEnd - 300)
+    x.reads(4, "300 ms before the end")
+    x.saw("300 ms before the end", handles = 1, renewals = 3)
+    x.st.setClock(theEnd - 210)
+    x.reads(4, "90 ms later")
+    x.saw("the shortest pause", handles = 1, renewals = 3)
+    x.st.setClock(theEnd - 195)
+    x.reads(4, "105 ms later")
+    x.saw("after the shortest pause", handles = 1, renewals = 4)
+    # Once the session has ended there is nothing to hand out: NOT_READY, which
+    # nothing was sent for, and the next use renews again.
+    x.st.setClock(theEnd)
+    x.ok(
+      x.st.handleEnds(x.rid) == @[ecNotAuthorised] and x.st.routeKind(x.rid) == rkReady,
+      "the session's end",
+    )
+    waitReported(x.st, x.rid, x.row)
+    let r = watchProbe(x.st, x.c, 41, channel = 4, value = uint64(theEnd))
+    x.ok(r.code == NotReady, "a use with no handle to give answered " & $r.code)
+    withStage:
+      x.st.script.renewSession = rsContinued
+    x.reads(4, "the next use")
+    x.ok(x.st.sessionsMade(x.rid) == 2, "the next use made no session")
+    x.ok(x.st.routeIds(x.c).len == 1, "the lease opened another route")
+
+  proc rowRefusedAlive(x: LeaseCase, due: int64) =
+    # R4: "A temporary evaluation failure does not by itself withdraw authority"
+    # [SPEC RUNTIME l.2840]. While the handle lives, a refused renewal is a failed
+    # one; the lease re-opens when it is refused and the handle has ended.
+    x.subscribes(1)
+    withStage:
+      x.st.script.renewFail = CErrorCode(ord(ecNotAuthorised))
+    x.st.setClock(due)
+    for i in 1 .. 10:
+      x.reads(4, "call " & $i & " when due")
+    x.saw("refused while the handle lives", handles = 1, renewals = 1)
+    x.hears(2, "after the refusal")
+    x.st.endHandles(x.rid, ecTransport)
+    waitReported(x.st, x.rid, x.row)
+    let r = watchProbe(x.st, x.c, 41, channel = 4, value = uint64(due))
+    x.ok(r.code == 0 and r.value == 40, "after the handle's end: " & $r.code)
+    x.ok(r.note.len > 0 and r.note != x.rid, "refused and ended: not re-opened")
+    x.ok(x.st.routeIds(x.c).len == 2, "not one re-open")
+    x.hears(3, "on the new route", made = 2)
+
+  proc rowEventLost(x: LeaseCase, due: int64) =
+    # R6: a subscription's own end goes to the consumer and ends the carrying
+    # [SPEC RUNTIME l.961; INTERFACE l.1483]. The meter has one event, so the
+    # SDK's own tests hold that another subscription goes on.
+    let lost = $ord(ecNotAuthorised) & ":1"
+    x.subscribes(1)
+    withStage:
+      x.st.script.renewLosesEvent = toName(ChangedEvent)
+    x.st.setClock(due)
+    let r = watchProbe(x.st, x.c, 42, value = uint64(due))
+    x.ok(r.code == 0, "renew_if_due: " & $r.code)
+    waitFor(
+      x.row & ": the subscription's end",
+      proc(): bool =
+        subEnds(x.st, x.c) == lost,
+    )
+    x.reads(4, "after the event was lost")
+    x.saw("after the event was lost", handles = 1, renewals = 1)
+    # The event is allowed again, and the handle is replaced: the subscription
+    # is over all the same.
+    withStage:
+      x.st.script.renewLosesEvent = toName("")
+    x.st.endHandles(x.rid, ecTransport)
+    waitReported(x.st, x.rid, x.row)
+    x.reads(4, "on a new handle")
+    x.saw("on a new handle", handles = 2, renewals = 2)
+    let n = x.st.subscribesMade(x.c, ChangedEvent)
+    x.ok(n == 1, "the ended subscription was made again: " & $n)
+    let ends = subEnds(x.st, x.c)
+    x.ok(ends == lost, "its end was not reported once: " & ends)
+
+  proc rowClockBack(x: LeaseCase, due: int64) =
+    # R3: what is left is the smaller of two clocks' answers.
+    template monotonic(ms: int64) =
+      let m = watchProbe(x.st, x.c, 48, value = uint64(ms))
+      x.ok(m.code == 0, "the probe's 48 answered " & $m.code)
+
+    proc at(wall: int64, what: string) =
+      let r = watchProbe(x.st, x.c, 41, channel = 4, value = uint64(wall))
+      x.ok(
+        r.code == 0 and r.value == 40 and r.note == x.rid,
+        what & ": the read answered " & $r.code,
+      )
+
+    # The wall clock was set back to the open's time; the route is due.
+    x.st.setClock(due)
+    monotonic(due)
+    at(x.t0, "the wall clock set back")
+    x.saw("the wall clock set back", handles = 1, renewals = 1)
+    # The wall clock is right again, and a renewal by both clocks sets the ends.
+    let due2 = due + V - V div 10 + 1
+    x.st.setClock(due2)
+    monotonic(due2)
+    at(due2, "both clocks")
+    x.saw("both clocks", handles = 1, renewals = 2)
+    # The monotonic clock stood still while the machine slept.
+    let due3 = due2 + V - V div 10 + 1
+    x.st.setClock(due3)
+    at(due3, "the monotonic clock standing still")
+    x.saw("the monotonic clock standing still", handles = 1, renewals = 3)
+
+  proc rowReopen(x: LeaseCase) =
+    # R4: past the route's end a use re-opens, once, with a new route.
+    x.reads(4, "the first read")
+    x.st.setClock(x.t0 + 2 * V)
+    x.ok(x.st.routeKind(x.rid) == rkRevoked, "the route did not expire")
+    # Through the typed client on the lease (R9), which asks the lease at each call.
+    let r = watchProbe(x.st, x.c, 46, channel = 4, value = uint64(x.t0 + 2 * V))
+    x.ok(r.code == 0 and r.value == 40, "read after the end: " & $r.code)
+    x.ok(r.note.len > 0 and r.note != x.rid, "the route id did not change")
+    let s = watchProbe(x.st, x.c, 44)
+    x.ok(leaseStat(s.note, "reopens") == 1, s.note)
+    x.ok(s.value == uint64(x.t0 + 3 * V), "the new route's expires_at " & $s.value)
+    x.ok(x.st.routeIds(x.c).len == 2, "not one new route")
+
+  proc rowLateRenewal(x: LeaseCase) =
+    # R10: a renewal in time extends; one at or after the end is refused.
+    x.st.advanceClock(1_000)
+    let r1 = watchProbe(x.st, x.c, 45)
+    x.ok(
+      r1.code == 0 and r1.value == uint64(x.t0 + 1_000 + V),
+      "a renewal in time: " & $r1.code & " " & $r1.value,
+    )
+    x.st.setClock(x.t0 + 1_000 + V)
+    x.ok(x.st.routeKind(x.rid) == rkRevoked, "the route did not expire")
+    let r2 = watchProbe(x.st, x.c, 45)
+    x.ok(r2.code == NotAuthorised, "a late renewal answered " & $r2.code)
+
+  proc rowRetry(x: LeaseCase) =
+    # R7, run under `endWithin`: the refused call's end report comes with its
+    # next operation, so the lease learns the end only from the refusal.
+    let m = watchProbe(x.st, x.c, 41, channel = 13, value = uint64(x.t0))
+    x.ok(m.code == uint32(ord(ecModule)), "channel 13 answered " & $m.code)
+    x.ok(
+      leaseStat(watchProbe(x.st, x.c, 44).note, "attempts") == 1,
+      "MODULE_ERROR was retried",
+    )
+    x.st.setClock(x.t0 + V)
+    # The lease's own clock is still t0: nothing is due, and the handle refuses.
+    let r = watchProbe(x.st, x.c, 41, channel = 20, value = uint64(x.t0))
+    x.ok(r.code == 0, "NOT_AUTHORISED was not retried: " & $r.code)
+    x.ok(r.value == 2, "the meter ran " & $r.value & " reads, not 2")
+    x.ok(r.note != x.rid, "the retry was not on a new route")
+    let s = watchProbe(x.st, x.c, 44)
+    x.ok(
+      leaseStat(s.note, "attempts") == 2 and leaseStat(s.note, "reopens") == 1, s.note
+    )
+    withStage:
+      x.st.script.endAt = epWhileAdmitted
+      x.st.script.endReason = CErrorCode(ord(ecNotAuthorised))
+    let t = watchProbe(x.st, x.c, 41, channel = 4, value = uint64(x.t0 + V))
+    x.ok(
+      t.code == uint32(ord(ecTransport)), "an end while admitted answered " & $t.code
+    )
+    x.ok(
+      leaseStat(watchProbe(x.st, x.c, 44).note, "attempts") == 1,
+      "TRANSPORT_ERROR was retried",
+    )
+
+  proc rowNoExtension(x: LeaseCase, due: int64) =
+    # R2, R10: a renewal need not extend `expires_at`, which is the authority's
+    # `valid_until`. The handle goes on to its end, and the next renewal waits.
+    withStage:
+      x.st.script.authorityUntilMs = x.t0 + V
+    x.st.advanceClock(1_000)
+    let r0 = watchProbe(x.st, x.c, 45)
+    x.ok(
+      r0.code == 0 and r0.value == uint64(x.t0 + V),
+      "a renewal moved expires_at: " & $r0.code & " " & $r0.value,
+    )
+    x.st.setClock(due)
+    for i in 1 .. 10:
+      x.reads(5, "call " & $i & " when due")
+    # One of them is 45's own.
+    x.saw("ten calls when due", handles = 1, renewals = 2)
+    let s1 = watchProbe(x.st, x.c, 44)
+    x.ok(leaseStat(s1.note, "attempts") == 1, "when due: " & s1.note)
+    x.ok(s1.value == uint64(x.t0 + V), "expires_at " & $s1.value)
+    # A deadline past the authority's end can never be met: a use renews once at
+    # most (R8), and the blocking form goes on with the handle it has (R2).
+    for i in 1 .. 2:
+      let before = x.st.renewals(x.rid)
+      x.reads(7, "a deadline past the end", deadline = V)
+      x.ok(x.st.renewals(x.rid) <= before + 1, "more than one renewal for a use")
+      x.ok(
+        x.st.handleEnds(x.rid).len == 1, "a renewal that gained nothing made a handle"
+      )
+    # At the authority's end nothing can be had: the use fails once.
+    x.st.setClock(x.t0 + V)
+    let r3 = watchProbe(x.st, x.c, 41, channel = 4, value = uint64(x.t0 + V))
+    x.ok(
+      r3.code == NotAuthorised, "a use past the authority's end answered " & $r3.code
+    )
+
+  proc rowTransportEnd(x: LeaseCase) =
+    # R4: a handle's end is not the route's. After the handle ends with
+    # TRANSPORT_ERROR while its route stays ready, the next use renews the
+    # route onto a new handle, and opens no new route.
+    x.reads(4, "the first read")
+    x.st.endHandles(x.rid, ecTransport)
+    x.ok(x.st.routeKind(x.rid) == rkReady, "the route ended")
+    waitReported(x.st, x.rid, x.row)
+    x.reads(5, "after the handle's end")
+    x.saw("after the handle's end", handles = 2, renewals = 1)
+    let s = watchProbe(x.st, x.c, 44)
+    x.ok(
+      leaseStat(s.note, "replaced") == 1 and leaseStat(s.note, "reopens") == 0, s.note
+    )
+
+  proc rowOldHandles(x: LeaseCase) =
+    # R5: a handle that refused a call without having ended is replaced, and
+    # kept for whoever still holds it, a few at a time.
+    const n = MaxOldHandles + 4
+    for i in 1 .. n:
+      withStage:
+        x.st.script.refuseCalls = 1
+        x.st.script.refuseCode = CErrorCode(ord(ecNotReady))
+      x.reads(4, "refusal " & $i)
+      let s = watchProbe(x.st, x.c, 44)
+      x.ok(leaseStat(s.note, "attempts") == 2, "refusal " & $i & ": " & s.note)
+    x.saw("after " & $n & " refusals", handles = n + 1, renewals = n)
+    let held = x.st.handlesHeld(x.c)
+    x.ok(
+      held <= MaxOldHandles + 1,
+      $held & " handles are held, more than " & $MaxOldHandles & " old ones",
+    )
+
+  proc rowListenFailed(x: LeaseCase) =
+    # R6: a module that only listens makes no use, and the end of its handle is
+    # not its subscription's [SPEC INTERFACE l.1477]. It hears that the lease has
+    # nothing for it from each `renew_if_due`.
+    x.subscribes(1)
+    withStage:
+      x.st.script.establishFail = CErrorCode(ord(ecNotReady))
+    x.st.setClock(x.t0 + V)
+    waitReported(x.st, x.rid, x.row)
+    for i in 1 .. 2:
+      let r = watchProbe(x.st, x.c, 42, value = uint64(x.t0 + V))
+      x.ok(r.code == NotReady, "tick " & $i & " answered " & $r.code)
+    withStage:
+      x.st.script.establishFail = CErrorCode(0)
+    let r = watchProbe(x.st, x.c, 42, value = uint64(x.t0 + V))
+    x.ok(r.code == 0 and r.note != x.rid, "the tick after it answered " & $r.code)
+    x.hears(2, "on the new route", made = 2)
+
+  proc plain(x: LeaseCase, deadline = 0'i64): tuple[code: uint32, route: string] =
+    ## 47, now: the confined lease's plain form, asked once.
+    let r =
+      watchProbe(x.st, x.c, 47, slot = uint32(deadline), value = uint64(x.st.clock))
+    (r.code, r.note)
+
+  proc plainSoon(x: LeaseCase, what: string, deadline = 0'i64): string =
+    ## The route of the handle 47 gives within 5 s, NOT_READY until then.
+    var got: tuple[code: uint32, route: string]
+    waitFor(
+      x.row & ": " & what,
+      proc(): bool =
+        got = x.plain(deadline)
+        x.ok(got.code in [0'u32, NotReady], what & ": 47 answered " & $got.code)
+        got.code == 0,
+    )
+    got.route
+
+  proc renewed(x: LeaseCase, n: int, theEnd: int64, what: string) =
+    ## The `n`-th renewal ran in the background, and the lease has taken its answer:
+    ## it counts to `theEnd`. What it did with the answer may be counted only then.
+    waitFor(
+      x.row & ": " & what & " at the stage",
+      proc(): bool =
+        x.st.renewals(x.rid) >= n,
+    )
+    waitFor(
+      x.row & ": " & what & " in the lease",
+      proc(): bool =
+        watchProbe(x.st, x.c, 44).value == uint64(theEnd),
+    )
+
+  proc rowConfined(x: LeaseCase, due: int64) =
+    # R8: on the module's thread nothing blocks. Renewal and re-open run in
+    # the background, and the plain form never hands out a handle with less
+    # than the caller's deadline left.
+    let a = x.plain()
+    x.ok(a.code == 0 and a.route == x.rid, "the plain form: " & $a.code)
+    x.st.setClock(due)
+    # Due, without a deadline: the handle still has time left, and a renewal
+    # starts in the background.
+    let b = x.plain()
+    x.ok(b.code == 0 and b.route == x.rid, "when due: " & $b.code)
+    x.renewed(1, due + V, "the renewal")
+    x.saw("the renewal", handles = 1, renewals = 1)
+    # A deadline longer than what is left: refused until the renewal gave the
+    # handle that much.
+    let due2 = due + V - V div 10 + 1
+    x.st.setClock(due2)
+    let wide = due + V - due2 + 1_000
+    let c1 = x.plain(wide)
+    x.ok(c1.code == NotReady, "a handle without the deadline left: " & $c1.code)
+    x.ok(x.plainSoon("after the renewal for a deadline", wide) == x.rid, "its route")
+    x.saw("the renewal for a deadline", handles = 1, renewals = 2)
+    # Past the route's end: re-opened in the background, with a new route.
+    x.st.setClock(due2 + 2 * V)
+    x.ok(x.st.routeKind(x.rid) == rkRevoked, "the route did not expire")
+    waitReported(x.st, x.rid, x.row)
+    let next = x.plainSoon("the re-open")
+    x.ok(next.len > 0 and next != x.rid, "the route id did not change")
+    x.ok(x.st.routeIds(x.c).len == 2, "not one re-open")
+    # Calls go through the typed client on the module's thread.
+    let r = watchProbe(x.st, x.c, 41, channel = 4, value = uint64(x.st.clock))
+    x.ok(r.code == 0 and r.value == 40 and r.note == next, "read: " & $r.code)
+
+  proc rowConfinedSubscription(x: LeaseCase, due: int64) =
+    # R6, R8: a subscription on the module's thread across a renewal, which
+    # leaves it alone, and a re-open, which carries it.
+    x.subscribes(1)
+    x.st.setClock(due)
+    x.ok(x.plain().code == 0, "when due")
+    x.renewed(1, due + V, "the renewal")
+    x.saw("the renewal", handles = 1, renewals = 1)
+    x.hears(2, "after the renewal")
+    x.st.setClock(x.t0 + V)
+    x.hears(3, "past the first end")
+    x.saw("past the first end", handles = 1, renewals = 1)
+    x.st.setClock(due + V)
+    waitReported(x.st, x.rid, x.row)
+    x.ok(x.plainSoon("the re-open") != x.rid, "the route id did not change")
+    waitFor(
+      x.row & ": the subscription on the new route",
+      proc(): bool =
+        x.st.subscribed(x.c, ChangedEvent) == 1,
+    )
+    x.hears(4, "on the new route", made = 2)
+
+  proc heldMaterialize(x: LeaseCase) =
+    ## The lease needs a new handle, and `materialize_route` takes its time.
+    x.st.endHandles(x.rid, ecTransport)
+    waitReported(x.st, x.rid, x.row)
+    x.st.holdMaterialize(true)
+    x.ok(x.plain().code == NotReady, "the plain form without a handle")
+    waitFor(
+      x.row & ": materialize_route",
+      proc(): bool =
+        x.st.materializing == 1,
+    )
+
+  proc quick(x: LeaseCase, what: string, body: Step) =
+    ## `body` returns within 2 s: it did not wait for the held call.
+    let began = getMonoTime()
+    body()
+    let took = (getMonoTime() - began).inMilliseconds
+    x.ok(took < 2_000, what & " took " & $took & " ms")
+
+  proc rowConfinedOpen(x: LeaseCase) =
+    # R8: `materialize_route` has no asynchronous form and may dial. The module's
+    # thread never waits for it: not for its answer, and not to close.
+    x.heldMaterialize()
+    x.quick(
+      "a call on the module's thread",
+      proc() =
+        x.ok(x.plain().code == NotReady, "while the handle is being made"),
+    )
+    x.quick(
+      "the close",
+      proc() =
+        x.ok(watchProbe(x.st, x.c, 49).code == 0, "the close was refused"),
+    )
+    x.ok(x.st.materializing == 1, "the close ended materialize_route")
+    x.st.holdMaterialize(false)
+    # The handle that came too late is released, and the route is closed by name.
+    waitFor(
+      x.row & ": the late handle's release",
+      proc(): bool =
+        x.st.handlesHeld(x.c) == 0,
+    )
+    waitFor(
+      x.row & ": the route's close",
+      proc(): bool =
+        x.st.closes(x.rid) == 1,
+    )
+
+  proc rowConfinedUnclosed(x: LeaseCase) =
+    # R8: nobody closed the lease or its set. The module's stop ends the held
+    # call, waits for the thread that made it, and leaves nothing behind (the
+    # stand-in's witness W6).
+    x.ok(watchProbe(x.st, x.c, 49, route = 2).code == 0, "49 with route 2")
+    x.heldMaterialize()
+    x.quick(
+      "the stop",
+      proc() =
+        x.st.stop(),
+    )
+
+  proc leaseEnd(x: LeaseCase): tuple[code: uint32, runs: uint64, subEnds: string] =
+    let r = watchProbe(x.st, x.c, 50)
+    (r.code, r.value, r.note)
+
+  proc needEnd(x: LeaseCase, what: string) =
+    ## The lease reported its end once, NOT_AUTHORISED, after its subscription's,
+    ## and every later use answers the same without a Runtime Control call.
+    let e = x.leaseEnd()
+    x.ok(e.code == NotAuthorised, what & ": the lease's end is " & $e.code)
+    x.ok(e.runs == 1, what & ": its end callback ran " & $e.runs & " times")
+    x.ok(
+      e.subEnds == "subends=1",
+      what & ": before it the subscription's end was not heard: " & e.subEnds,
+    )
+    let ends = subEnds(x.st, x.c)
+    x.ok(ends == $ord(ecNotAuthorised) & ":1", what & ": subscription ends " & ends)
+    let calls = x.st.rcCalls(x.c)
+    for op in [41'u32, 42, 41]:
+      let r = watchProbe(x.st, x.c, op, channel = 4, value = uint64(x.st.clock))
+      x.ok(r.code == NotAuthorised, what & ": a later use answered " & $r.code)
+    x.ok(x.st.rcCalls(x.c) == calls, what & ": a later use asked the Runtime")
+    x.ok(x.leaseEnd().runs == 1, what & ": the end was reported again")
+
+  proc rowAdmissionEnd(x: LeaseCase) =
+    # A lease over Open Admission ends with it, and gets no new one: a fresh
+    # admission restores nothing [SPEC RUNTIME l.3001].
+    let deadline = x.t0 + LeaseAdmissionMs
+    x.subscribes(1)
+    var renewals = 0
+    while x.st.clock + V < deadline:
+      x.st.advanceClock(V - V div 10 + 1)
+      x.reads(4, "renewal " & $(renewals + 1))
+      inc renewals
+      x.saw("under the admission", handles = 1, renewals = renewals)
+    # The lease's end has reached the deadline: a renewal gains nothing.
+    x.st.setClock(deadline - 1_000)
+    x.reads(4, "a second before the deadline")
+    x.saw("a second before the deadline", handles = 1, renewals = renewals)
+    x.hears(2, "a second before the deadline")
+    x.ok(x.leaseEnd().code == 255, "the lease ended before its admission")
+    x.st.setClock(deadline)
+    x.ok(x.st.handleEnds(x.rid) == @[ecNotAuthorised], "the handle's end")
+    waitReported(x.st, x.rid, x.row)
+    let r = watchProbe(x.st, x.c, 41, channel = 4, value = uint64(deadline))
+    x.ok(r.code == NotAuthorised, "a use at the deadline answered " & $r.code)
+    x.needEnd("at the deadline")
+    x.ok(x.st.routeIds(x.c).len == 1, "a route was opened after the end")
+
+  proc rowAdmissionRefused(x: LeaseCase, due: int64) =
+    # Two refusals prove nothing while the handle lives: an authority may be away
+    # for a moment, and an admission that ends takes its handles with it
+    # [SPEC RUNTIME l.2840, l.2998-2999].
+    x.subscribes(1)
+    let refused = CErrorCode(ord(ecNotAuthorised))
+    withStage:
+      x.st.script.renewFail = refused
+      x.st.script.establishFail = refused
+    x.st.setClock(due)
+    x.reads(4, "refused while the handle lives")
+    x.saw("refused while the handle lives", handles = 1, renewals = 1)
+    x.ok(x.leaseEnd().code == 255, "the lease ended while its handle lives")
+    x.hears(2, "after the refusal")
+    withStage:
+      x.st.script.renewFail = CErrorCode(0)
+      x.st.script.establishFail = CErrorCode(0)
+    x.st.setClock(due + 1_600)
+    x.reads(4, "once the authority is back")
+    x.saw("once the authority is back", handles = 1, renewals = 2)
+    # Now the handle has ended as well.
+    withStage:
+      x.st.script.renewFail = refused
+      x.st.script.establishFail = refused
+    x.st.endHandles(x.rid, ecNotAuthorised)
+    waitReported(x.st, x.rid, x.row)
+    let r = watchProbe(x.st, x.c, 41, channel = 4, value = uint64(x.st.clock))
+    x.ok(r.code == NotAuthorised, "refused after the handle's end: " & $r.code)
+    x.needEnd("refused after the handle's end")
+
   proc childConsumerLease() =
-    ## One row of `LeaseRows`, under the order the parent named.
+    ## One row of `LeaseRows`, `LeaseConfinedRows` or `LeaseRemoteRows`, under
+    ## the order the parent named.
     let row = getEnv(EnvLeaseRow)
     let consLibPath = getEnv(EnvLib)
     let consMod = getEnv(EnvModule)
@@ -1511,19 +2202,21 @@ when defined(posix):
         removeDir(dir)
       except CatchableError:
         discard
-    let st = newStage(order = ord, caseMs = 60_000)
+    let st = newStage(order = ord, caseMs = 30_000)
     st.script.routeValidityMs = LeaseValidityMs
+    st.script.remoteRoutes = row in RemoteSessionRows
     let p = st.provider(load(provLibPath, provMod))
     let (root, schema) = st.contract(p)
+    var cmd = toHex(root) & "\n" & toHex(schema) & "\nnoopen\n"
+    if row in LeaseRemoteRows:
+      st.script.admissionValidityMs = LeaseAdmissionMs
+      cmd.add("remote:" & toHex(remoteEndpoint()) & "\n")
     try:
-      writeFile(dir / "watch.cmd", toHex(root) & "\n" & toHex(schema) & "\nnoopen\n")
+      writeFile(dir / "watch.cmd", cmd)
     except IOError as e:
       failCase("write watch.cmd: " & e.msg)
     let c = st.consumer(load(consLibPath, consMod), stateDir = dir)
     st.start()
-    const
-      V = LeaseValidityMs
-      notAuthorised = uint32(ord(ecNotAuthorised))
     let t0 = st.clock
     let opened = watchProbe(st, c, 40, value = uint64(t0))
     need(opened.code == 0, row & ": the lease did not open: " & $opened.code)
@@ -1531,273 +2224,52 @@ when defined(posix):
       opened.value == uint64(t0 + V),
       row & ": expires_at " & $opened.value & ", not the clock plus the validity",
     )
-    let rid = opened.note
+    let x = LeaseCase(row: row, st: st, p: p, c: c, t0: t0, rid: opened.note)
     # Less than a tenth of the validity left: due (R2).
     let due = t0 + V - V div 10 + 1
     case row
     of "renew":
-      # R2, R5, R10: renewed ahead of expiry onto a new handle; the old one keeps
-      # its old end, and the route stays ready past it.
-      let r1 = watchProbe(st, c, 41, channel = 4, value = uint64(t0))
-      need(r1.code == 0 and r1.value == 40 and r1.note == rid, "renew: first read")
-      need(
-        leaseStat(watchProbe(st, c, 44).note, "replaced") == 0, "renew: early renewal"
-      )
-      st.setClock(due)
-      let r2 = watchProbe(st, c, 41, channel = 5, value = uint64(due))
-      need(r2.code == 0 and r2.value == 50, "renew: read when due: " & $r2.code)
-      need(r2.note == rid, "renew: the route was re-opened, not renewed")
-      let s2 = watchProbe(st, c, 44)
-      need(
-        leaseStat(s2.note, "replaced") == 1 and leaseStat(s2.note, "reopens") == 0,
-        "renew: not one renewal: " & s2.note,
-      )
-      need(s2.value == uint64(due + V), "renew: expires_at after it " & $s2.value)
-      st.setClock(t0 + V)
-      need(st.routeKind(rid) == rkReady, "renew: the renewed route ended")
-      let ends = st.handleEnds(rid)
-      need(
-        ends == @[ecNotAuthorised, ecOk],
-        "renew: the handles' ends at the old expiry: " & $ends,
-      )
-      let r3 = watchProbe(st, c, 41, channel = 6, value = uint64(t0 + V))
-      need(
-        r3.code == 0 and r3.value == 60 and r3.note == rid,
-        "renew: read past the old end",
-      )
-      let s3 = watchProbe(st, c, 44)
-      need(
-        leaseStat(s3.note, "replaced") == 1 and leaseStat(s3.note, "attempts") == 1,
-        "renew: past the old end: " & s3.note,
-      )
-      # R2: a deadline longer than what is left renews first.
-      let left = due + V - (t0 + V)
-      let r4 = watchProbe(
-        st, c, 41, channel = 7, slot = uint32(left + 1000), value = uint64(t0 + V)
-      )
-      need(r4.code == 0 and r4.value == 70, "renew: read with a deadline")
-      need(
-        leaseStat(watchProbe(st, c, 44).note, "replaced") == 2,
-        "renew: a deadline past the end did not renew",
-      )
+      x.rowRenew(due)
     of "subscription":
-      # R6: the subscription is carried to the new handle before the old
-      # handle's session ends.
-      need(
-        watchProbe(st, c, 43, route = 1, value = uint64(t0)).code == 0,
-        "subscription: subscribe",
-      )
-      need(
-        st.publish(
-          p, "meter.changed_event", encodeCbor(cborMap((cbor("value"), cbor(1'u64))))
-        ) == ecOk,
-        "publish 1",
-      )
-      waitHeard(st, c, 1, "subscription: before the renewal")
-      st.setClock(due)
-      let r = watchProbe(st, c, 42, value = uint64(due))
-      need(
-        r.code == 0 and r.value == uint64(due + V),
-        "subscription: renew_if_due: " & $r.code,
-      )
-      need(
-        leaseStat(watchProbe(st, c, 44).note, "replaced") == 1,
-        "subscription: no renewal",
-      )
-      st.setClock(t0 + V)
-      need(
-        st.handleEnds(rid) == @[ecNotAuthorised, ecOk],
-        "subscription: the old handle's end",
-      )
-      need(
-        st.publish(
-          p, "meter.changed_event", encodeCbor(cborMap((cbor("value"), cbor(2'u64))))
-        ) == ecOk,
-        "publish 2",
-      )
-      waitHeard(st, c, 2, "subscription: after the old handle ended")
+      x.rowSubscription(due)
+    of "continued":
+      x.rowContinued(due)
+    of "not_continued":
+      x.rowNotContinued(due)
+    of "unconfirmed":
+      x.rowUnconfirmed(due)
+    of "refused_alive":
+      x.rowRefusedAlive(due)
+    of "event_lost":
+      x.rowEventLost(due)
+    of "clock_back":
+      x.rowClockBack(due)
     of "reopen":
-      # R4: past the route's end a use re-opens, once, with a new route.
-      need(
-        watchProbe(st, c, 41, channel = 4, value = uint64(t0)).code == 0,
-        "reopen: first read",
-      )
-      st.setClock(t0 + 2 * V)
-      need(st.routeKind(rid) == rkRevoked, "reopen: the route did not expire")
-      # Through the typed client on the lease (R9), which asks the lease at each call.
-      let r = watchProbe(st, c, 46, channel = 4, value = uint64(t0 + 2 * V))
-      need(r.code == 0 and r.value == 40, "reopen: read after the end: " & $r.code)
-      need(r.note.len > 0 and r.note != rid, "reopen: the route id did not change")
-      let s = watchProbe(st, c, 44)
-      need(leaseStat(s.note, "reopens") == 1, "reopen: " & s.note)
-      need(
-        s.value == uint64(t0 + 3 * V), "reopen: the new route's expires_at " & $s.value
-      )
+      x.rowReopen()
     of "late_renewal":
-      # R10: a renewal in time extends; one at or after the end is refused.
-      st.advanceClock(1_000)
-      let r1 = watchProbe(st, c, 45)
-      need(
-        r1.code == 0 and r1.value == uint64(t0 + 1_000 + V),
-        "late_renewal: a renewal in time: " & $r1.code & " " & $r1.value,
-      )
-      st.setClock(t0 + 1_000 + V)
-      need(st.routeKind(rid) == rkRevoked, "late_renewal: the route did not expire")
-      let r2 = watchProbe(st, c, 45)
-      need(
-        r2.code == notAuthorised, "late_renewal: a late renewal answered " & $r2.code
-      )
+      x.rowLateRenewal()
     of "retry":
-      # R7, run under `endWithin`: the refused call's end report comes with its
-      # next operation, so the lease learns the end only from the refusal.
-      let m = watchProbe(st, c, 41, channel = 13, value = uint64(t0))
-      need(m.code == uint32(ord(ecModule)), "retry: channel 13 answered " & $m.code)
-      need(
-        leaseStat(watchProbe(st, c, 44).note, "attempts") == 1,
-        "retry: MODULE_ERROR was retried",
-      )
-      st.setClock(t0 + V)
-      # The lease's own clock is still t0: nothing is due, and the handle refuses.
-      let r = watchProbe(st, c, 41, channel = 20, value = uint64(t0))
-      need(r.code == 0, "retry: NOT_AUTHORISED was not retried: " & $r.code)
-      need(r.value == 2, "retry: the meter ran " & $r.value & " reads, not 2")
-      need(r.note != rid, "retry: the retry was not on a new route")
-      let s = watchProbe(st, c, 44)
-      need(
-        leaseStat(s.note, "attempts") == 2 and leaseStat(s.note, "reopens") == 1,
-        "retry: " & s.note,
-      )
-      withStage:
-        st.script.endAt = epWhileAdmitted
-        st.script.endReason = CErrorCode(ord(ecNotAuthorised))
-      let t = watchProbe(st, c, 41, channel = 4, value = uint64(t0 + V))
-      need(
-        t.code == uint32(ord(ecTransport)),
-        "retry: an end while admitted answered " & $t.code,
-      )
-      need(
-        leaseStat(watchProbe(st, c, 44).note, "attempts") == 1,
-        "retry: TRANSPORT_ERROR was retried",
-      )
+      x.rowRetry()
     of "no_extension":
-      # R2, R10: a renewal need not extend `expires_at`, which is the
-      # authority's `valid_until`. A use renews once at most and goes on with
-      # the handle it got; it never renews in a loop for a handle that fits.
-      withStage:
-        st.script.authorityUntilMs = t0 + V
-      st.advanceClock(1_000)
-      let r0 = watchProbe(st, c, 45)
-      need(
-        r0.code == 0 and r0.value == uint64(t0 + V),
-        "no_extension: a renewal moved expires_at: " & $r0.code & " " & $r0.value,
-      )
-      st.setClock(due)
-      let r1 = watchProbe(st, c, 41, channel = 5, value = uint64(due))
-      need(
-        r1.code == 0 and r1.value == 50 and r1.note == rid,
-        "no_extension: read when due: " & $r1.code,
-      )
-      let s1 = watchProbe(st, c, 44)
-      need(
-        leaseStat(s1.note, "replaced") == 1 and leaseStat(s1.note, "attempts") == 1,
-        "no_extension: when due: " & s1.note,
-      )
-      need(s1.value == uint64(t0 + V), "no_extension: expires_at " & $s1.value)
-      # A deadline past the authority's end can never be met: each use renews
-      # once (R8), and the blocking form goes on with the new handle (R2).
-      for i in 1 .. 2:
-        let r =
-          watchProbe(st, c, 41, channel = 7, slot = uint32(V), value = uint64(due))
-        need(
-          r.code == 0 and r.value == 70,
-          "no_extension: read with a deadline past the end: " & $r.code,
-        )
-        let s = watchProbe(st, c, 44)
-        need(
-          leaseStat(s.note, "replaced") <= 1 + i and leaseStat(s.note, "attempts") == 1,
-          "no_extension: more than one renewal for a use: " & s.note,
-        )
-      # At the authority's end nothing can be had: the use fails once.
-      st.setClock(t0 + V)
-      let r3 = watchProbe(st, c, 41, channel = 4, value = uint64(t0 + V))
-      need(
-        r3.code == notAuthorised,
-        "no_extension: a use past the authority's end answered " & $r3.code,
-      )
+      x.rowNoExtension(due)
     of "transport_end":
-      # R4: a handle's end is not the route's. After the handle ends with
-      # TRANSPORT_ERROR while its route stays ready, the next use renews the
-      # route onto a new handle, and opens no new route.
-      let r1 = watchProbe(st, c, 41, channel = 4, value = uint64(t0))
-      need(r1.code == 0 and r1.value == 40, "transport_end: first read")
-      st.endHandles(rid, ecTransport)
-      need(st.routeKind(rid) == rkReady, "transport_end: the route ended")
-      waitReported(st, rid, "transport_end")
-      let r2 = watchProbe(st, c, 41, channel = 5, value = uint64(t0))
-      need(
-        r2.code == 0 and r2.value == 50,
-        "transport_end: read after the handle's end: " & $r2.code,
-      )
-      need(r2.note == rid, "transport_end: a new route was opened, not renewed")
-      let s = watchProbe(st, c, 44)
-      need(
-        leaseStat(s.note, "replaced") == 1 and leaseStat(s.note, "reopens") == 0,
-        "transport_end: " & s.note,
-      )
+      x.rowTransportEnd()
+    of "old_handles":
+      x.rowOldHandles()
+    of "listen_failed":
+      x.rowListenFailed()
     of "confined":
-      # R8: on the module's thread nothing blocks. Renewal and re-open run in
-      # the background, and the plain form never hands out a handle with less
-      # than the caller's deadline left.
-      let a = watchProbe(st, c, 47, value = uint64(t0))
-      need(a.code == 0 and a.note == rid, "confined: the plain form: " & $a.code)
-      st.setClock(due)
-      # Due, without a deadline: the handle still has time left, and a renewal
-      # starts in the background.
-      let b = watchProbe(st, c, 47, value = uint64(due))
-      need(b.code == 0 and b.note == rid, "confined: when due: " & $b.code)
-      waitStat(st, c, "replaced", 1, "confined: the renewal")
-      let s1 = watchProbe(st, c, 44)
-      need(
-        leaseStat(s1.note, "reopens") == 0 and s1.value == uint64(due + V),
-        "confined: after the renewal: " & s1.note & " " & $s1.value,
-      )
-      # A deadline longer than what is left: refused until a renewal gives a
-      # handle that has it.
-      let due2 = due + V - V div 10 + 1
-      st.setClock(due2)
-      let wide = uint32(due + V - due2 + 1_000)
-      let c1 = watchProbe(st, c, 47, slot = wide, value = uint64(due2))
-      need(
-        c1.code == uint32(ord(ecNotReady)),
-        "confined: a handle without the deadline left: " & $c1.code,
-      )
-      waitStat(st, c, "replaced", 2, "confined: the renewal for a deadline")
-      let c2 = watchProbe(st, c, 47, slot = wide, value = uint64(due2))
-      need(c2.code == 0 and c2.note == rid, "confined: after it: " & $c2.code)
-      # Past the route's end: re-opened in the background, with a new route.
-      let gone = due2 + 2 * V
-      st.setClock(gone)
-      need(st.routeKind(rid) == rkRevoked, "confined: the route did not expire")
-      waitReported(st, rid, "confined")
-      var d = watchProbe(st, c, 47, value = uint64(gone))
-      let began = getMonoTime()
-      while d.code != 0 and (getMonoTime() - began).inMilliseconds < 5_000:
-        need(
-          d.code == uint32(ord(ecNotReady)), "confined: during the re-open: " & $d.code
-        )
-        sleep(2)
-        d = watchProbe(st, c, 47, value = uint64(gone))
-      need(d.code == 0, "confined: no handle after the re-open: " & $d.code)
-      need(d.note.len > 0 and d.note != rid, "confined: the route id did not change")
-      need(
-        leaseStat(watchProbe(st, c, 44).note, "reopens") == 1,
-        "confined: not one re-open",
-      )
-      # Calls go through the typed client on the module's thread.
-      let r = watchProbe(st, c, 41, channel = 4, value = uint64(gone))
-      need(
-        r.code == 0 and r.value == 40 and r.note == d.note, "confined: read: " & $r.code
-      )
+      x.rowConfined(due)
+    of "confined_subscription":
+      x.rowConfinedSubscription(due)
+    of "confined_open":
+      x.rowConfinedOpen()
+    of "confined_unclosed":
+      x.rowConfinedUnclosed()
+    of "admission_end":
+      x.rowAdmissionEnd()
+    of "admission_refused":
+      x.rowAdmissionRefused(due)
     else:
       failCase("unknown lease row " & row)
     st.stop()
@@ -2137,25 +2609,43 @@ when defined(posix):
       deadlineMs = 180_000,
       checkLease = false,
       leaseConfined = false,
+      leaseRemote = false,
   ): seq[RowResult] =
     ## With `leaseConfined`, the consumer's probe runs on its confined module
-    ## thread, and only `LeaseConfinedRows` run.
+    ## thread, and only `LeaseConfinedRows` run; with `leaseRemote`, only
+    ## `LeaseRemoteRows`.
     let env = @[
       (EnvLib, consLib),
       (EnvModule, consMod),
       (EnvProvLib, provLib),
       (EnvProvMod, provMod),
     ]
+    proc leaseRow(row: string): seq[RowResult] =
+      ## [docs/ROUTE-LEASE.md R10] One case once per order; `retry` under
+      ## `endWithin` only, where the lease learns of the end from the refusal.
+      var e = env
+      e.add((EnvLeaseRow, row))
+      let under =
+        if row == "retry":
+          {Order.endWithin}
+        else:
+          orders
+      for (ord, r) in runOrders("consumer_lease", under, e, deadlineMs):
+        result.add(
+          RowResult(
+            row: "lease[" & row & "][" & $ord & "]",
+            status: (if r.passed: rsPass else: rsFail),
+            detail: (if r.passed: "" else: r.describe),
+          )
+        )
+
     if leaseConfined:
       for row in LeaseConfinedRows:
-        var e = env
-        e.add((EnvLeaseRow, row))
-        for (ord, r) in runOrders("consumer_lease", orders, e, deadlineMs):
-          let name = "lease[" & row & "][" & $ord & "]"
-          if r.passed:
-            result.add(RowResult(row: name, status: rsPass, detail: ""))
-          else:
-            result.add(RowResult(row: name, status: rsFail, detail: r.describe))
+        result.add(leaseRow(row))
+      return
+    if leaseRemote:
+      for row in LeaseRemoteRows:
+        result.add(leaseRow(row))
       return
     for (ord, r) in runOrders("consumer_standard", orders, env, deadlineMs):
       if r.passed:
@@ -2173,22 +2663,8 @@ when defined(posix):
           RowResult(row: "delivery_bound[1024]", status: rsFail, detail: r.describe)
         )
     if checkLease:
-      # [docs/ROUTE-LEASE.md R10] Each case once per order; `retry` under
-      # `endWithin` only, where the lease learns of the end from the refusal.
       for row in LeaseRows:
-        var e = env
-        e.add((EnvLeaseRow, row))
-        let runs =
-          if row == "retry":
-            runOrders("consumer_lease", {Order.endWithin}, e, deadlineMs)
-          else:
-            runOrders("consumer_lease", orders, e, deadlineMs)
-        for (ord, r) in runs:
-          let name = "lease[" & row & "][" & $ord & "]"
-          if r.passed:
-            result.add(RowResult(row: name, status: rsPass, detail: ""))
-          else:
-            result.add(RowResult(row: name, status: rsFail, detail: r.describe))
+        result.add(leaseRow(row))
 
   proc runColoadSuite*(
       libA, modA, libB, modB: string, preload = "", deadlineMs = 60_000

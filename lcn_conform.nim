@@ -15,7 +15,9 @@
 ##   exactly one to succeed (Fable's chat-module-one-per-process decision)
 ## - `consumer`: run by-path consumer conformance checks via SDK-2a `standin`
 ##   across end-report orders and G339 delivery bound, and with `--lease` the
-##   route-lease cases (docs/ROUTE-LEASE.md R10)
+##   route-lease cases (docs/ROUTE-LEASE.md R10). `--lease-confined` runs those
+##   of a confined consumer alone, `--lease-remote` those of a lease over a
+##   binding `connect_remote` gave
 ## - `coload`: load two module libraries in both orders in one process (Fable P5).
 ##   Each gets `kitruntime`'s binding, which aborts on every call, so a module
 ##   that asks for a route in `_MODULE_init` cannot be co-loaded by this tool
@@ -38,7 +40,8 @@ Usage:
                     [--deadline-ms:MS] [--one-instance]
   lcn-conform consumer CONSUMER_LIB --module:NAME --provider:PROVIDER_LIB
                        --provider-module:NAME [--orders:all|runtime]
-                       [--delivery-bound] [--lease | --lease-confined]
+                       [--delivery-bound]
+                       [--lease | --lease-confined | --lease-remote]
   lcn-conform coload LIB_A --module-a:NAME LIB_B --module-b:NAME [--preload:LIB]
     (coload gives each module the Runtime Control binding that aborts on every
     call, so a module that asks for a route in _MODULE_init cannot be
@@ -107,6 +110,7 @@ proc main(): int =
     deliveryBound = false
     lease = false
     leaseConfined = false
+    leaseRemote = false
     modA = ""
     modB = ""
     preload = ""
@@ -160,6 +164,9 @@ proc main(): int =
       of "lease-confined":
         # [docs/ROUTE-LEASE.md R8] a confined consumer: its lease rows only
         leaseConfined = true
+      of "lease-remote":
+        # [docs/ROUTE-LEASE.md R10] a lease over an acquired binding: its rows only
+        leaseRemote = true
       of "module-a":
         modA = val
       of "module-b":
@@ -244,6 +251,7 @@ proc main(): int =
         deadlineMs,
         lease,
         leaseConfined,
+        leaseRemote,
       )
       var failed = 0
       for r in rows:
