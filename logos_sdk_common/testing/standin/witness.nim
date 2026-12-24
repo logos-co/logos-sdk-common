@@ -57,14 +57,22 @@ proc callIndex*(call: ptr LogosAsyncCall): int =
   if result < 0:
     finding("an operation on a prepared call the stage never gave", "l.2044")
 
-proc consumerIndex*(binding: ptr LogosRuntimeControlBinding): int =
+proc bindingOwner*(
+    binding: ptr LogosRuntimeControlBinding
+): tuple[consumer, remote: int] =
+  ## The consumer whose Runtime Control binding this is, and the acquired
+  ## binding it is (ROUTE-LEASE R10), or -1 for the consumer's own.
   if binding.isNil or binding.state.isNil:
     finding("a Runtime Control operation on a null binding", "l.3926")
   locked:
-    result = indexIn(
+    result.consumer = indexIn(
       addr stage.consumers[0], stage.nConsumers, sizeof(ConsumerRec), binding.state
     )
-  if result < 0:
+    result.remote =
+      indexIn(addr stage.remotes[0], stage.nRemotes, sizeof(RemoteRec), binding.state)
+    if result.remote >= 0:
+      result.consumer = stage.remotes[result.remote].consumer
+  if result.consumer < 0:
     finding("a Runtime Control operation on a binding the stage never gave", "l.3926")
 
 proc runningHandlerOn(h: int): int =
@@ -140,6 +148,40 @@ proc checkBinding*(c: int, release: bool) =
       "l.1480",
     )
 
+proc checkRemote*(i: int, release: bool) =
+  ## Under the lock: [ROUTE-LEASE R10] an operation through acquired binding
+  ## `i`. Released once, by the module, with nothing running on it and no
+  ## response buffer of it held, and never from its own callbacks
+  ## (INTERFACE l.3955-3959).
+  let r = addr stage.remotes[i]
+  if r.released:
+    if release:
+      finding("a second release of an acquired Runtime Control binding", "l.3955")
+    finding(
+      "a Runtime Control operation after its acquired binding's release", "l.3960"
+    )
+  if stage.consumers[r.consumer].destroyed:
+    finding(
+      "an acquired Runtime Control binding used after _MODULE_destroy returned",
+      "l.3955",
+    )
+  if release:
+    if r.ops > 0:
+      finding(
+        "an acquired Runtime Control binding released while an operation runs on it",
+        "l.3957",
+      )
+    if r.buffers > 0:
+      finding(
+        "a response buffer still held when its acquired binding is released", "l.3957"
+      )
+    for i2 in 0 ..< min(nFrames, frames.len):
+      if frames[i2].kind == fkCompletion and stage.calls[frames[i2].id].via == i:
+        finding(
+          "an acquired Runtime Control binding released from its own completion",
+          "l.3958",
+        )
+
 proc checkCall*(k: int, op: CallOp) =
   ## Under the lock: W1, W4, W5 and W12 for operation `op` on call `k`.
   let c = addr stage.calls[k]
@@ -187,6 +229,13 @@ proc checkDestroyed*(c: int) =
         "a Runtime Control subscription to " & $x.event &
           " not unsubscribed when _MODULE_destroy returned",
         "l.1959-1962",
+      )
+  for i in 0 ..< stage.nRemotes:
+    let x = addr stage.remotes[i]
+    if x.consumer == c and not x.released:
+      finding(
+        "an acquired Runtime Control binding not released when _MODULE_destroy returned",
+        "l.3955",
       )
   for b in 0 ..< stage.nBufs:
     let x = addr stage.bufs[b]

@@ -16,6 +16,8 @@
 ##   provider to cancel. Zero expires at `submit`, with no dispatch.
 ## - [row 4] Release of a submitted, undecided call decides CANCELLED ("the
 ##   call was released") and waits for its completion callback.
+## - [ROUTE-LEASE R10] With `Script.refuseCalls`, a call on a live handle is
+##   refused before admission, as while a provider is not ready for a moment.
 ## - Provider invocations are built in `fakeprovider`'s slots, which the stage
 ##   owns for its child: it never calls `bypath.call` or `submit`.
 
@@ -89,6 +91,10 @@ proc admit*(h: int, bare: string, params: openArray[byte]): Opt[InvocationFailur
     return f
   locked:
     result = admitLocked(h)
+    if result.isNone and stage.script.refuseCalls > 0:
+      dec stage.script.refuseCalls
+      result =
+        Opt.some(failure(ErrorCode(stage.script.refuseCode), "refused as the test set"))
 
 proc runDispatch*(
     h: int, fi: ptr FakeInvocation, bare: string, params: openArray[byte]
@@ -149,7 +155,7 @@ proc offerLocked*(k: int, r: Result[seq[byte], InvocationFailure]) =
 # Runtime Control calls are served by `rc.nim`.
 
 type RcServe* = proc(
-  c: int, bare: string, params: seq[byte]
+  c, via: int, bare: string, params: seq[byte]
 ): Result[seq[byte], InvocationFailure] {.nimcall, gcsafe, raises: [].}
 
 var rcServe*: RcServe
@@ -226,7 +232,7 @@ proc runRouteCall(k: int) =
       changed()
 
 proc runRcCall(k: int) =
-  var c: int
+  var c, via: int
   var bare: string
   var params: seq[byte]
   locked:
@@ -235,12 +241,13 @@ proc runRcCall(k: int) =
       return
     x.started = true
     c = x.consumer
+    via = x.via
     bare = $x.meth
     params = x.params.bytes
     if not stage.consumers[c].rcValid:
       discard decideLocked(k, failure(ecNotReady, "the module is stopping"))
       return
-  let r = rcServe(c, bare, params)
+  let r = rcServe(c, via, bare, params)
   locked:
     let x = addr stage.calls[k]
     x.dispatched = true
@@ -472,10 +479,12 @@ proc prepare*(
     options: ptr LogosAsyncOptions,
     callbacks: ptr LogosAsyncCallbacks,
     outCall: ptr LogosAsyncCall,
+    via = -1,
 ): LogosResult =
   ## [SPEC INTERFACE §2.9.1 l.2035-2048, §5.2] Copies what the call keeps; runs
   ## no provider code and no callback; admission runs at submission. `h` -1:
-  ## a Runtime Control call. A failure leaves the outputs null.
+  ## a Runtime Control call, `via` the acquired binding it is prepared on. A
+  ## failure leaves the outputs null.
   if outCall.isNil:
     return status(ecInvalidParams, "a null call output")
   outCall[] = LogosAsyncCall()
@@ -499,6 +508,7 @@ proc prepare*(
     x.used = true
     x.consumer = c
     x.handle = h
+    x.via = via
     x.meth = toName(methodName)
     x.params = copyBuf(params, int(paramsLen))
     x.complete = callbacks.complete

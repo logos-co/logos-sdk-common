@@ -51,6 +51,8 @@ proc giveBuffer(c, h: int, p: pointer) =
   b.p = p
   if h >= 0:
     inc stage.handles[h].buffers
+  elif h < -1:
+    inc stage.remotes[-2 - h].buffers
 
 proc takeBuffer*(c, h: int, p: pointer) =
   ## Under the lock: the consumer gives back `p` (W11).
@@ -63,6 +65,8 @@ proc takeBuffer*(c, h: int, p: pointer) =
       b.released = true
       if h >= 0:
         dec stage.handles[h].buffers
+      elif h < -1:
+        dec stage.remotes[-2 - h].buffers
       return
     dec i
   finding("a response buffer released that the stage never gave", "l.3927")
@@ -186,6 +190,9 @@ proc routeSubscribeOp(
   var s: int
   var window = false
   locked:
+    if stage.routes[stage.handles[h].route].denied == toName(eventName):
+      # [ROUTE-LEASE R10; SPEC RUNTIME l.960] No subscription is made.
+      return status(ecNotAuthorised, "not authorised to receive " & $eventName)
     s = newSub(stage.handles[h].consumer, h, eventName, handler, userData)
     outId[] = stage.subs[s].id
     if stage.script.subscribeWindow:

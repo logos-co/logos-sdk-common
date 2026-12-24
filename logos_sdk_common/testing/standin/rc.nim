@@ -23,26 +23,45 @@
 ## - Its subscriptions get the Runtime Control events a test publishes
 ##   (`publishRc`), and only those: the stage emits none of its own.
 ## - `release` of the module's own binding is ignored; `connect_remote` is
-##   refused.
+##   refused unless `Script.admissionValidityMs` is set.
 ## - [row 13] Once its stop is committed, a request answers NOT_READY.
 ## - [ROUTE-LEASE R10] With `Script.routeValidityMs`, `establish_route` and
-##   `renew_route` give a route an `expires_at` that far past the stage clock,
-##   and a handle keeps the one its route had when it was made. A renewal of
-##   a route that has ended is refused: NOT_AUTHORISED once it is revoked, as
-##   an expired route is, NOT_READY once closed or failed (RUNTIME l.3094,
+##   `renew_route` give a route an `expires_at` that far past the stage clock.
+##   A renewal of a route of the same Runtime is applied in place: its live
+##   handles go on to the new end [SPEC RUNTIME l.3588]. A renewal of a route
+##   that has ended is refused: NOT_AUTHORISED once it is revoked, as an
+##   expired route is, NOT_READY once closed or failed (RUNTIME l.3094,
 ##   l.3342-3344; core `engine.renew`).
+## - [ROUTE-LEASE R10] A remote route (`Script.remoteRoutes`, and every route
+##   made through a `connect_remote` binding) has at most one live session, on
+##   which each `materialize_route` gives a handle, and which one of them opens
+##   with the descriptor of the last answer [SPEC RUNTIME l.742-743]. Without
+##   either it is NOT_READY. A renewal answers `session` as
+##   `Script.renewSession` says; only `continued` moves the session's end.
+## - [ROUTE-LEASE R10] With `Script.admissionValidityMs`, `connect_remote`
+##   gives a binding under an Open Admission with a deadline
+##   [SPEC RUNTIME §9.3.9.2]. It serves `establish_route`, `renew_route`,
+##   `close_route`, `materialize_route` and its release, and nothing else. The
+##   admission caps each `expires_at` under it, a live one is shared (l.2985),
+##   and once it ended every request under it is NOT_AUTHORISED.
 ## - [ROUTE-LEASE R10] With `Script.authorityUntilMs`, no `expires_at` passes
 ##   the authority's end, so a renewal close to it does not extend, and at it
 ##   both operations are refused NOT_AUTHORISED.
 ## - [SPEC RUNTIME l.3074-3082] Request keys: a successful `establish_route`
 ##   or `renew_route` result is retained for its consumer's `request_key`. The
 ##   key reused with the same request answers that result again, and makes,
-##   renews or revives nothing; with another request it is INVALID_PARAMS.
+##   renews or revives nothing; with another request it is INVALID_PARAMS. A
+##   replayed record leaves `invocation` out, and a remote renewal's replayed
+##   session is `unconfirmed` (l.3317, l.3632 at `513c8faa`).
+##
+## Line numbers in the ROUTE-LEASE R10 notes here and in the other parts of the
+## stand-in are those of `513c8faa`.
 
 {.push raises: [], gcsafe.}
 
 import std/strutils
 import results
+import ../../cbor
 import ../../contracts/rc_types
 import ../../iface/surface
 from ../kitruntime import runtimeId
@@ -52,6 +71,9 @@ import ./[calls, core, ends, events, route, witness]
 const
   Served =
     ["establish_route", "renew_route", "close_route", "get_self", "report_failure"]
+  ServedRemotely = ["establish_route", "renew_route", "close_route"]
+    ## on an acquired binding (ROUTE-LEASE R10)
+  RemoteRuntimeId = "runtime-b" ## the target of every admission
   RcNamespace = "logos.runtime_control."
 
 proc declared(name: string): bool =
@@ -69,10 +91,52 @@ proc isRcEvent(name: string): bool =
 
 # Records ----------------------------------------------------------------------------------
 
+proc listenerAddress(): LogosNSRuntimeRemoteListenerAddress =
+  LogosNSRuntimeRemoteListenerAddress(
+    kind:
+      LogosNSRuntimeRemoteListenerAddressKind.logos_NS_runtime_Tls_tcp_runtime_address,
+    arm_logos_NS_runtime_Tls_tcp_runtime_address: LogosNSRuntimeTlsTcpRuntimeAddress(
+      host: "standin.invalid", port: 7000, profile: "logos.remote.open.quic"
+    ),
+  )
+
+proc remoteEndpoint*(): seq[byte] =
+  ## [ROUTE-LEASE R10] The one `endpoint_cbor` this stand-in's `connect_remote`
+  ## takes: a `logos.capability_authority.remote_binding_input` with an
+  ## `admission`, so an Open Admission.
+  let address = listenerAddress().toCbor()
+  encodeCbor(
+    cborMap(
+      (cbor("runtime_instance_id"), cbor(RemoteRuntimeId)),
+      (cbor("address"), address),
+      (
+        cbor("admission"),
+        cborMap((cbor("listener"), address), (cbor("provider"), cbor("standin"))),
+      ),
+    )
+  )
+
+proc descriptorOf(r: int): LogosNSRuntimeControlInvocationDescriptor =
+  ## Under the lock: remote route `r`'s fresh descriptor. Its ticket is the
+  ## stage's own mark (`RouteRec.ticket`); these bytes only fill its place.
+  var ticket = newSeq[byte](32)
+  ticket[0] = byte(r and 0xff)
+  ticket[1] = byte(stage.routes[r].renewals and 0xff)
+  LogosNSRuntimeControlInvocationDescriptor(
+    kind: LogosNSRuntimeControlInvocationDescriptorKind.Case1,
+    arm_1: LogosNSRuntimeControlInvocationDescriptorAR1Map(
+      endpoint: listenerAddress(),
+      provider: $stage.providers[stage.routes[r].provider].id,
+      runtime: RemoteRuntimeId,
+      ticket: ticket,
+    ),
+  )
+
 proc recordOf(r: int): LogosNSRuntimeControlRouteRecord =
   ## Under the lock: [SPEC RUNTIME §9.3] as `routes.record` makes it for a
   ## direct route: no `invocation`; `expires_at` only with the script's
-  ## validity (ROUTE-LEASE R10).
+  ## validity (ROUTE-LEASE R10). A remote route's answer adds its descriptor
+  ## (`descriptorOf`).
   let x = addr stage.routes[r]
   let p = addr stage.providers[x.provider]
   let c = addr stage.consumers[x.consumer]
@@ -113,7 +177,15 @@ proc routeOf(c: int, id: string): int =
       return r
   -1
 
-proc newRoute(c, p: int, kind: RouteKind): int =
+proc admissionOf(via: int): int =
+  ## Under the lock: the admission of acquired binding `via`; -1 for the
+  ## module's own binding.
+  if via < 0:
+    -1
+  else:
+    stage.remotes[via].admission
+
+proc newRoute(c, p: int, kind: RouteKind, admission: int): int =
   ## Under the lock.
   if stage.nRoutes >= MaxRoutes:
     fault("its route table is full")
@@ -125,8 +197,13 @@ proc newRoute(c, p: int, kind: RouteKind): int =
   r.consumer = c
   r.provider = p
   r.kind = kind
+  r.admission = admission
+  r.remote = admission >= 0 or stage.script.remoteRoutes
 
 # The methods ------------------------------------------------------------------------------
+
+type Answer = object ## a route operation's result, and as a replay answers it
+  fresh, replay: seq[byte]
 
 proc encoded[T](x: T): Result[seq[byte], InvocationFailure] =
   let b = encode(x)
@@ -154,14 +231,14 @@ proc replayLocked(
     if x.consumer != c or x.key != k:
       continue
     if x.meth == toName(bare) and bytesOf(x.request) == @params:
-      return Opt.some(Result[seq[byte], InvocationFailure].ok(bytesOf(x.response)))
+      return Opt.some(Result[seq[byte], InvocationFailure].ok(bytesOf(x.replay)))
     return Opt.some(
       Result[seq[byte], InvocationFailure].err(
         failure(ecInvalidParams, "the request key was used with another request")
       )
     )
 
-proc retainLocked(c: int, bare, key: string, params, response: openArray[byte]) =
+proc retainLocked(c: int, bare, key: string, params, replay: openArray[byte]) =
   ## Under the lock: [SPEC RUNTIME l.3075] a successful result, for its key.
   ## Retained for the stage's life; a failed attempt is not.
   if stage.nKeys >= MaxKeys:
@@ -171,7 +248,7 @@ proc retainLocked(c: int, bare, key: string, params, response: openArray[byte]) 
     key: toName(key),
     meth: toName(bare),
     request: copyBuf(params),
-    response: copyBuf(response),
+    replay: copyBuf(replay),
   )
   inc stage.nKeys
 
@@ -185,17 +262,20 @@ template keyed(
   if kept.isSome:
     kept.get
   else:
-    let fresh = body
-    if fresh.isOk:
+    let answer: Result[Answer, InvocationFailure] = body
+    if answer.isOk:
       locked:
-        retainLocked(c, bare, key, params, fresh.get)
-    fresh
+        retainLocked(c, bare, key, params, answer.get.replay)
+      Result[seq[byte], InvocationFailure].ok(answer.get.fresh)
+    else:
+      Result[seq[byte], InvocationFailure].err(answer.error)
 
-proc expiryLocked(): Result[int64, InvocationFailure] =
+proc expiryLocked(admission: int): Result[int64, InvocationFailure] =
   ## Under the lock: [ROUTE-LEASE R10] the `expires_at` a route gets now (0:
   ## none): the script's validity past the clock, never past the authority's
-  ## end (core `engine.setValidity`). At or past that end the decision is not
-  ## used (core `engine.evaluated`, CAP-0260), and the operation is refused
+  ## end (core `engine.setValidity`), nor past the deadline of the admission
+  ## it is under. At or past the authority's end the decision is not used (core
+  ## `engine.evaluated`, CAP-0260), and the operation is refused
   ## NOT_AUTHORISED [IMPL].
   let sc = addr stage.script
   if sc.authorityUntilMs > 0 and stage.clockMs >= sc.authorityUntilMs:
@@ -205,24 +285,46 @@ proc expiryLocked(): Result[int64, InvocationFailure] =
     at = stage.clockMs + sc.routeValidityMs
   if sc.authorityUntilMs > 0 and (at == 0 or at > sc.authorityUntilMs):
     at = sc.authorityUntilMs
+  if admission >= 0:
+    let until = stage.admissions[admission].endsAt
+    if at == 0 or at > until:
+      at = until
   ok(at)
 
+proc sessionEndLocked(r: int): int64 =
+  ## Under the lock: [ROUTE-LEASE R10] the end of an authorization a session of
+  ## remote route `r` gets now: the script's, or the route's if that is earlier.
+  let at = stage.routes[r].expiresAt
+  if at <= 0:
+    fault("a remote route needs a validity (Script.routeValidityMs)")
+  let v = stage.script.sessionValidityMs
+  if v > 0:
+    min(at, stage.clockMs + v)
+  else:
+    at
+
+proc replayOf(rec: LogosNSRuntimeControlRouteRecord): LogosNSRuntimeControlRouteRecord =
+  ## [SPEC RUNTIME l.3317] "a replayed route record omits `invocation`".
+  result = rec
+  result.invocation = Opt.none(LogosNSRuntimeControlInvocationDescriptor)
+
 proc establish(
-    c: int, req: LogosNSRuntimeControlEstablishRouteRequest
-): Result[seq[byte], InvocationFailure] =
+    c, admission: int, req: LogosNSRuntimeControlEstablishRouteRequest
+): Result[Answer, InvocationFailure] =
   ## [SPEC RUNTIME §9.3] The Runtime's choice, unless the script sets another
   ## (plan §5). `req` passed `establishRequest`.
   let single =
     req.cardinality.kind ==
     LogosNSRuntimeControlProviderRequirementCardinalityKind.Single
   var resp = LogosNSRuntimeControlEstablishRouteResponse()
+  var replayed: LogosNSRuntimeControlEstablishRouteResponse
   locked:
     let sc = addr stage.script
     if sc.establishFail != CErrorCode(0):
       return err(
         failure(ErrorCode(sc.establishFail), "establish_route failed as the test set")
       )
-    let expiry = ?expiryLocked()
+    let expiry = ?expiryLocked(admission)
     var matches: seq[int]
     for p in 0 ..< stage.nProviders:
       let x = addr stage.providers[p]
@@ -246,10 +348,13 @@ proc establish(
     if matches.len == 0 and sc.establishRoutes != 0:
       return err(noProviderReady())
     for i in 0 ..< n:
-      let r = newRoute(c, matches[i mod matches.len], sc.establishState)
+      let r = newRoute(c, matches[i mod matches.len], sc.establishState, admission)
       stage.routes[r].expiresAt = expiry
       var rec = recordOf(r)
       rec.access = req.access
+      if stage.routes[r].remote:
+        stage.routes[r].ticket = true
+        rec.invocation = Opt.some(descriptorOf(r))
       resp.routes.add(rec)
     resp.partial = sc.establishPartial
     if sc.establishContinuation and matches.len > 0:
@@ -270,36 +375,137 @@ proc establish(
           ),
         )
       )
-  encoded(resp)
+    replayed = resp
+    for i in 0 ..< resp.routes.len:
+      replayed.routes[i] = replayOf(resp.routes[i])
+  let fresh = ?encoded(resp)
+  let replay = ?encoded(replayed)
+  ok(Answer(fresh: fresh, replay: replay))
+
+proc continuedOutcome(
+    session: ptr SessionRec
+): LogosNSRuntimeControlRenewalSessionOutcome =
+  ## Under the lock: `session`'s authorization, as installed now.
+  LogosNSRuntimeControlRenewalSessionOutcome(
+    kind:
+      LogosNSRuntimeControlRenewalSessionOutcomeKind.logos_NS_runtime_control_Renewal_session_continued,
+    arm_logos_NS_runtime_control_Renewal_session_continued: LogosNSRuntimeControlRenewalSessionContinued(
+      outcome: "continued",
+      revision: session.revision,
+      expires_at: uint64(session.endsAt),
+      valid_for_ms: uint64(session.endsAt - stage.clockMs),
+    ),
+  )
+
+proc notContinuedOutcome(): LogosNSRuntimeControlRenewalSessionOutcome =
+  LogosNSRuntimeControlRenewalSessionOutcome(
+    kind:
+      LogosNSRuntimeControlRenewalSessionOutcomeKind.logos_NS_runtime_control_Renewal_session_not_continued,
+    arm_logos_NS_runtime_control_Renewal_session_not_continued:
+      LogosNSRuntimeControlRenewalSessionNotContinued(outcome: "not-continued"),
+  )
+
+proc unconfirmedOutcome(): LogosNSRuntimeControlRenewalSessionOutcome =
+  LogosNSRuntimeControlRenewalSessionOutcome(
+    kind:
+      LogosNSRuntimeControlRenewalSessionOutcomeKind.logos_NS_runtime_control_Renewal_session_unconfirmed,
+    arm_logos_NS_runtime_control_Renewal_session_unconfirmed:
+      LogosNSRuntimeControlRenewalSessionUnconfirmed(outcome: "unconfirmed"),
+  )
+
+proc applyEventsLocked(r: int) =
+  ## Under the lock: [ROUTE-LEASE R10; SPEC RUNTIME l.961] the events the
+  ## authorization just applied to route `r` allows: an active subscription to
+  ## the one it lost ends, and its handle goes on.
+  let lost = stage.script.renewLosesEvent
+  stage.routes[r].denied = lost
+  if lost.len == 0:
+    return
+  for s in 0 ..< stage.nSubs:
+    let x = addr stage.subs[s]
+    if x.handle >= 0 and x.active and x.event == lost and
+        stage.handles[x.handle].route == r:
+      scheduleSubEnd(s, CErrorCode(ord(ecNotAuthorised)))
+
+proc renewSessionLocked(
+    r: int, rec: var LogosNSRuntimeControlRouteRecord
+): LogosNSRuntimeControlRenewalSessionOutcome =
+  ## Under the lock: [ROUTE-LEASE R10; SPEC RUNTIME l.3601-3632] what renewed
+  ## remote route `r`'s answer says of its session, and `rec`'s descriptor.
+  let x = addr stage.routes[r]
+  let s = liveSession(r)
+  # An earlier answer's ticket is not used after a renewal.
+  x.ticket = false
+  let does = stage.script.renewSession
+  if does == rsPending or (does == rsContinued and s < 0):
+    x.ticket = true
+    rec.invocation = Opt.some(descriptorOf(r))
+    return notContinuedOutcome()
+  case does
+  of rsRefused:
+    notContinuedOutcome()
+  of rsUnconfirmed:
+    unconfirmedOutcome()
+  else:
+    let live = addr stage.sessions[s]
+    live.endsAt = sessionEndLocked(r)
+    inc live.revision
+    applyEventsLocked(r)
+    continuedOutcome(live)
 
 proc renew(
-    c: int, req: LogosNSRuntimeControlRenewRouteRequest
-): Result[seq[byte], InvocationFailure] =
-  var rec: LogosNSRuntimeControlRouteRecord
+    c, via: int, req: LogosNSRuntimeControlRenewRouteRequest
+): Result[Answer, InvocationFailure] =
+  var resp, replayed: LogosNSRuntimeControlRenewRouteResponse
   locked:
     let r = routeOf(c, req.route)
-    if r < 0:
+    if r < 0 or (via >= 0 and stage.routes[r].admission != admissionOf(via)):
       return err(failure(ecNotAuthorised, "not authorised"))
     let x = addr stage.routes[r]
+    inc x.renewals
     if x.endCode == CErrorCode(ord(ecNotAuthorised)):
       # [ROUTE-LEASE R10; SPEC RUNTIME l.3094, l.3343] An expired or revoked
       # route is not renewed, by its cause (§7.5).
       return err(failure(ecNotAuthorised, "the route is " & $x.kind))
     if x.endCode != CErrorCode(0) or x.kind != rkReady:
       return err(failure(ecNotReady, "the route is " & $x.kind))
-    # A new decision: its `valid_until`, which need not be later (R10).
-    x.expiresAt = ?expiryLocked()
-    rec = recordOf(r)
-  encoded(LogosNSRuntimeControlRenewRouteResponse(route: rec))
+    if stage.script.renewFail != CErrorCode(0):
+      return err(
+        failure(ErrorCode(stage.script.renewFail), "renew_route failed as the test set")
+      )
+    # A new decision: its `valid_until`, which need not be later (R10). A route
+    # of the same Runtime takes its live handles along (`HandleRec.session`).
+    x.expiresAt = ?expiryLocked(x.admission)
+    resp.route = recordOf(r)
+    replayed.route = resp.route
+    if x.remote:
+      resp.session = Opt.some(renewSessionLocked(r, resp.route))
+      replayed.session = Opt.some(unconfirmedOutcome())
+    else:
+      applyEventsLocked(r)
+    changed()
+  let fresh = ?encoded(resp)
+  let replay = ?encoded(replayed)
+  ok(Answer(fresh: fresh, replay: replay))
 
 proc serve(
-    c: int, bare: string, params: seq[byte]
+    c, via: int, bare: string, params: seq[byte]
 ): Result[seq[byte], InvocationFailure] =
-  ## [row 8] One Runtime Control method of consumer `c`.
-  if bare notin Served:
+  ## [row 8] One Runtime Control method of consumer `c`, through its own
+  ## binding (`via` -1) or an acquired one (ROUTE-LEASE R10).
+  if bare notin Served or (via >= 0 and bare notin ServedRemotely):
     if isRcMethod(bare):
-      refused("Runtime Control's " & bare)
+      refused(
+        (if via >= 0: "an acquired Runtime Control's " else: "Runtime Control's ") & bare
+      )
     return err(InvocationFailure(code: ecMethodNotFound))
+  var admission = -1
+  locked:
+    inc stage.consumers[c].rcCalls
+    admission = admissionOf(via)
+    if admission >= 0 and stage.admissions[admission].ended:
+      # [SPEC RUNTIME l.2997] Nothing is admitted under it any more.
+      return err(failure(ecNotAuthorised, "the admission has ended"))
   case bare
   of "get_self":
     discard LogosNSRuntimeControlGetSelfRequest.decode(params).valueOr:
@@ -328,20 +534,21 @@ proc serve(
     let req = establishRequest(params).valueOr:
       return err(error)
     keyed(c, bare, req.request_key, params):
-      establish(c, req)
+      establish(c, admission, req)
   of "renew_route":
     let req = LogosNSRuntimeControlRenewRouteRequest.decode(params).valueOr:
       return err(badRequest(bare))
     keyed(c, bare, req.request_key, params):
-      renew(c, req)
+      renew(c, via, req)
   else: # close_route
     let req = LogosNSRuntimeControlCloseRouteRequest.decode(params).valueOr:
       return err(badRequest(bare))
     var resp: LogosNSRuntimeControlCloseRouteResponse
     locked:
       let r = routeOf(c, req.route)
-      if r < 0:
+      if r < 0 or (via >= 0 and stage.routes[r].admission != admission):
         return err(failure(ecNotAuthorised, "not authorised"))
+      inc stage.routes[r].closes
       endRouteLocked(r, CErrorCode(ord(ecNotReady)))
       resp = LogosNSRuntimeControlCloseRouteResponse(
         route: req.route, state: recordOf(r).state
@@ -349,19 +556,45 @@ proc serve(
     encoded(resp)
 
 proc serveHook(
-    c: int, bare: string, params: seq[byte]
+    c, via: int, bare: string, params: seq[byte]
 ): Result[seq[byte], InvocationFailure] {.nimcall, gcsafe, raises: [].} =
-  serve(c, bare, params)
+  serve(c, via, bare, params)
 
 rcServe = serveHook
 
 # The vtable -------------------------------------------------------------------------------
 
-proc enterRc(binding: ptr LogosRuntimeControlBinding, release = false): int =
-  ## After the op's own `bindingEnter`.
-  result = consumerIndex(binding)
+type Entered = tuple[consumer, remote: int]
+
+proc enterRc(binding: ptr LogosRuntimeControlBinding, release = false): Entered =
+  ## After the op's own `bindingEnter`. An operation on an acquired binding is
+  ## counted on it until `leaveRc`.
+  result = bindingOwner(binding)
   locked:
-    checkBinding(result, release)
+    if result.remote >= 0:
+      checkRemote(result.remote, release)
+      if not release:
+        inc stage.remotes[result.remote].ops
+    else:
+      checkBinding(result.consumer, release)
+
+proc leaveRc(e: Entered) =
+  if e.remote >= 0:
+    locked:
+      dec stage.remotes[e.remote].ops
+      changed()
+
+proc bufferOwner(e: Entered): int =
+  ## `BufRec.handle` for a response buffer of this binding.
+  if e.remote >= 0:
+    -2 - e.remote
+  else:
+    -1
+
+proc ownOnly(e: Entered, what: string) =
+  ## [ROUTE-LEASE R10] An acquired binding here has no events.
+  if e.remote >= 0:
+    refused("an acquired Runtime Control binding's " & what)
 
 proc ready(c: int): bool =
   locked:
@@ -376,7 +609,10 @@ proc rcCallOp(
     outLen: ptr csize_t,
 ): LogosResult {.cdecl, gcsafe, raises: [].} =
   bindingEnter()
-  let c = enterRc(binding)
+  let e = enterRc(binding)
+  defer:
+    leaveRc(e)
+  let c = e.consumer
   if outBuf.isNil or outLen.isNil:
     return status(ecInvalidParams, "null response outputs")
   outBuf[] = nil
@@ -386,10 +622,10 @@ proc rcCallOp(
   if not ready(c):
     return status(ecNotReady, "the module is stopping")
   let bytes = (if params.isNil: newSeq[byte]() else: view(params, paramsLen))
-  let r = serve(c, $`method`, bytes)
+  let r = serve(c, e.remote, $`method`, bytes)
   if r.isErr:
     return status(r.error)
-  give(c, -1, r.get, outBuf, outLen)
+  give(c, bufferOwner(e), r.get, outBuf, outLen)
 
 proc rcReleaseResponseOp(
     binding: ptr LogosRuntimeControlBinding,
@@ -397,10 +633,11 @@ proc rcReleaseResponseOp(
     len: csize_t,
 ) {.cdecl, gcsafe, raises: [].} =
   bindingEnter()
-  let c = enterRc(binding)
+  let e = enterRc(binding)
   locked:
-    takeBuffer(c, -1, response)
+    takeBuffer(e.consumer, bufferOwner(e), response)
   releaseGiven(response)
+  leaveRc(e)
 
 proc rcSubscribeOp(
     binding: ptr LogosRuntimeControlBinding,
@@ -410,7 +647,9 @@ proc rcSubscribeOp(
     outId: ptr LogosSubscriptionId,
 ): LogosResult {.cdecl, gcsafe, raises: [].} =
   bindingEnter()
-  let c = enterRc(binding)
+  let e = enterRc(binding)
+  ownOnly(e, "subscribe")
+  let c = e.consumer
   if outId.isNil or eventName.isNil or handler.isNil:
     return status(ecInvalidParams, "a null event, handler or subscription output")
   if not ready(c):
@@ -426,10 +665,11 @@ proc rcUnsubscribeOp(
     binding: ptr LogosRuntimeControlBinding, id: LogosSubscriptionId
 ): LogosResult {.cdecl, gcsafe, raises: [].} =
   bindingEnter()
-  let c = enterRc(binding)
+  let e = enterRc(binding)
+  ownOnly(e, "unsubscribe")
   var s: int
   locked:
-    s = subOf(c, -1, id)
+    s = subOf(e.consumer, -1, id)
   if s < 0:
     return status(ecInvalidParams, "unknown subscription")
   unsubscribe(s)
@@ -443,9 +683,13 @@ proc rcMaterializeOp(
     outRoute: ptr LogosRouteHandle,
 ): LogosResult {.cdecl, gcsafe, raises: [].} =
   ## [SPEC INTERFACE §5.2 l.3880-3911] As `bindings.rcMaterializeOp` and
-  ## `engine.materialize`.
+  ## `engine.materialize`. With `Script.materializeHold` it waits once it is
+  ## allowed, as a dial does, and then looks again (ROUTE-LEASE R10).
   bindingEnter()
-  let c = enterRc(binding)
+  let e = enterRc(binding)
+  defer:
+    leaveRc(e)
+  let c = e.consumer
   if outRoute.isNil:
     return status(ecInvalidParams, "null route output")
   outRoute.vtable = nil
@@ -467,8 +711,10 @@ proc rcMaterializeOp(
     rebuilt = set.get.primary.root
   var h = -1
   locked:
+    inc stage.consumers[c].rcCalls
     let r = routeOf(c, id)
-    if r < 0:
+    # [SPEC INTERFACE §5.2] "returned through the same Runtime Control binding".
+    if r < 0 or stage.routes[r].admission != admissionOf(e.remote):
       return status(ecNotAuthorised, "not authorised")
     let x = addr stage.routes[r]
     let sc = addr stage.script
@@ -489,6 +735,36 @@ proc rcMaterializeOp(
       return status(
         ecVersionMismatch, "the expected contract root is not the route's contract"
       )
+    if sc.materializeHold:
+      # A remote dial is not cut short by its route's end, as core's is not; a
+      # local one is, and the consumer's stop ends both.
+      inc stage.materializing
+      changed()
+      while sc.materializeHold and stage.consumers[c].rcValid and
+          (x.remote or x.endCode == CErrorCode(0)):
+        waitStage()
+      dec stage.materializing
+      changed()
+      if not stage.consumers[c].rcValid:
+        return status(ecNotReady, "the module is stopping")
+      if x.endCode != CErrorCode(0):
+        return status(ErrorCode(x.endCode), "the route is " & $x.kind)
+    var session = -1
+    if x.remote:
+      session = liveSession(r)
+      if session < 0:
+        if not x.ticket:
+          return status(
+            ecNotReady, "the remote route has no live session and no unused ticket"
+          )
+        if stage.nSessions >= MaxSessions:
+          fault("its session table is full")
+        x.ticket = false
+        session = stage.nSessions
+        inc stage.nSessions
+        stage.sessions[session] = SessionRec(
+          used: true, live: true, route: r, endsAt: sessionEndLocked(r), revision: 1
+        )
     if stage.nHandles >= MaxHandles:
       fault("its handle table is full")
     h = stage.nHandles
@@ -500,10 +776,22 @@ proc rcMaterializeOp(
     hr.provider = x.provider
     hr.schema = copyBuf(bytes)
     hr.root = root
-    hr.endsAt = x.expiresAt
+    hr.session = session
   outRoute.vtable = addr routeVtable
   outRoute.state = addr stage.handles[h]
   LogosResult()
+
+proc admissionNeeded(a: int): bool =
+  ## Under the lock: [SPEC RUNTIME l.2988] a binding or a live route holds
+  ## admission `a`.
+  for i in 0 ..< stage.nRemotes:
+    if stage.remotes[i].admission == a and not stage.remotes[i].released:
+      return true
+  for r in 0 ..< stage.nRoutes:
+    if stage.routes[r].admission == a and stage.routes[r].endCode == CErrorCode(0):
+      return true
+
+var stageRcVtable*: LogosRuntimeControlVtable
 
 proc rcConnectRemoteOp(
     binding: ptr LogosRuntimeControlBinding,
@@ -513,16 +801,76 @@ proc rcConnectRemoteOp(
     outBinding: ptr LogosRuntimeControlBinding,
     outAdmissionValidUntil: ptr uint64,
 ): LogosResult {.cdecl, gcsafe, raises: [].} =
+  ## [ROUTE-LEASE R10; SPEC INTERFACE l.3914-3950] A binding under an Open
+  ## Admission, when the script gives one a validity: the live admission this
+  ## consumer already has, with its first deadline, else a new one.
   bindingEnter()
-  refused("connect_remote")
+  let e = enterRc(binding)
+  defer:
+    leaveRc(e)
+  if e.remote >= 0:
+    # [SPEC INTERFACE l.3918]
+    return status(ecInvalidParams, "connect_remote through an acquired binding")
+  var served: bool
+  locked:
+    served = stage.script.admissionValidityMs > 0
+  if not served:
+    refused("connect_remote")
+  if outBinding.isNil or outAdmissionValidUntil.isNil or endpoint.isNil or
+      expectedRoot.isNil:
+    return status(ecInvalidParams, "a null endpoint, root or output")
+  if not outBinding.vtable.isNil or not outBinding.state.isNil or
+      outAdmissionValidUntil[] != 0:
+    finding("connect_remote's outputs are not cleared by the caller", "l.3942, l.3947")
+  if not ready(e.consumer):
+    return status(ecNotReady, "the module is stopping")
+  if view(endpoint, endpointLen) != remoteEndpoint():
+    return status(ecInvalidParams, "not this stand-in's endpoint (remoteEndpoint)")
+  if expectedRoot[] != stageRcVtable.schemaRoot:
+    return status(ecVersionMismatch, "not this Runtime Control contract")
+  locked:
+    let c = e.consumer
+    inc stage.consumers[c].rcCalls
+    var a = -1
+    for i in 0 ..< stage.nAdmissions:
+      if stage.admissions[i].consumer == c and not stage.admissions[i].ended:
+        if admissionNeeded(i):
+          a = i
+        else:
+          # [SPEC RUNTIME l.2989] Its last binding and route went.
+          stage.admissions[i].ended = true
+    if a < 0:
+      if stage.nAdmissions >= MaxAdmissions:
+        fault("its admission table is full")
+      a = stage.nAdmissions
+      inc stage.nAdmissions
+      stage.admissions[a] = AdmissionRec(
+        used: true,
+        consumer: c,
+        endsAt: stage.clockMs + stage.script.admissionValidityMs,
+      )
+    if stage.nRemotes >= MaxRemotes:
+      fault("its acquired-binding table is full")
+    let i = stage.nRemotes
+    inc stage.nRemotes
+    stage.remotes[i] = RemoteRec(used: true, consumer: c, admission: a)
+    outBinding.vtable = addr stageRcVtable
+    outBinding.state = addr stage.remotes[i]
+    outAdmissionValidUntil[] = uint64(stage.admissions[a].endsAt)
+  LogosResult()
 
 proc rcReleaseOp(
     binding: ptr LogosRuntimeControlBinding
 ) {.cdecl, gcsafe, raises: [].} =
   ## [SPEC INTERFACE §5.2 l.3864] The init input's binding is borrowed; its
-  ## release is ignored, after the witness's W2.
+  ## release is ignored, after the witness's W2. An acquired binding's release
+  ## closes no route (ROUTE-LEASE R10; SPEC INTERFACE l.3961).
   bindingEnter()
-  discard enterRc(binding, release = true)
+  let e = enterRc(binding, release = true)
+  if e.remote >= 0:
+    locked:
+      stage.remotes[e.remote].released = true
+      changed()
 
 proc rcPrepareCallOp(
     binding: ptr LogosRuntimeControlBinding,
@@ -534,8 +882,12 @@ proc rcPrepareCallOp(
     outCall: ptr LogosAsyncCall,
 ): LogosResult {.cdecl, gcsafe, raises: [].} =
   bindingEnter()
-  let c = enterRc(binding)
-  prepare(c, -1, `method`, params, paramsLen, options, callbacks, outCall)
+  let e = enterRc(binding)
+  defer:
+    leaveRc(e)
+  prepare(
+    e.consumer, -1, `method`, params, paramsLen, options, callbacks, outCall, e.remote
+  )
 
 proc rcObserveSubscriptionEndOp(
     binding: ptr LogosRuntimeControlBinding,
@@ -544,7 +896,9 @@ proc rcObserveSubscriptionEndOp(
 ): LogosResult {.cdecl, gcsafe, raises: [].} =
   ## [SPEC INTERFACE §2.5 l.1476-1484] The binding's one registration.
   bindingEnter()
-  let c = enterRc(binding)
+  let e = enterRc(binding)
+  ownOnly(e, "observe_subscription_end")
+  let c = e.consumer
   if handler.isNil:
     return status(ecInvalidParams, "a null subscription-end handler")
   locked:
@@ -555,7 +909,7 @@ proc rcObserveSubscriptionEndOp(
     x.subEndUser = userData
   LogosResult()
 
-var stageRcVtable* = LogosRuntimeControlVtable(
+stageRcVtable = LogosRuntimeControlVtable(
   abiVersion: RuntimeControlVtableAbiVersion,
   structSize: csize_t(sizeof(LogosRuntimeControlVtable)),
   schemaRoot: rcSchema().root,

@@ -26,17 +26,27 @@
 ##   driven by `call`. Provider entries run where the Runtime runs them (row
 ##   1).
 ## - **Not served** (refused: one line on stderr, then `abort`, as
-##   `kitruntime` refuses): `connect_remote`, every Runtime Control method
-##   outside row 8, remote and transported routes. A provider's own Runtime
+##   `kitruntime` refuses): every Runtime Control method outside row 8, and
+##   `connect_remote` unless the script asks for it. A provider's own Runtime
 ##   Control binding is `kitruntime`'s refusing one.
 ## - **Route expiry, on request** (`Script.routeValidityMs`; docs/ROUTE-LEASE.md
-##   R10): routes get an `expires_at`, end at it, refuse a late renewal, and a
-##   handle keeps the end it was made with. The clock is the stage's, which
-##   only the test moves (`setClock`, `advanceClock`). With
-##   `Script.authorityUntilMs` no `expires_at` passes the authority's end, so
-##   a renewal close to it does not extend.
+##   R10): routes get an `expires_at`, end at it and refuse a late renewal. A
+##   renewal is applied to the route's live handles, which go on to the new
+##   end. The clock is the stage's, which only the test moves (`setClock`,
+##   `advanceClock`). With `Script.authorityUntilMs` no `expires_at` passes the
+##   authority's end, so a renewal close to it does not extend.
+## - **Remote routes, on request** (`Script.remoteRoutes`; ROUTE-LEASE R10):
+##   what a consumer sees of a provider in another Runtime. Its handles are on
+##   one session with an end of its own (`Script.sessionValidityMs`), a renewal
+##   answers `session` as the test says (`Script.renewSession`), and only
+##   `continued` moves the session's end. No Transport is involved: calls and
+##   events pass as in direct mode.
+## - **Open Admission, on request** (`Script.admissionValidityMs`; ROUTE-LEASE
+##   R10): a small `connect_remote`, whose binding makes, renews, closes and
+##   materializes routes. They end with their admission, at its deadline or
+##   before (`endAdmissions`).
 ## - **Request keys** (RUNTIME l.3074-3082): a reused `request_key` replays its
-##   retained result, and makes no route.
+##   retained result, without `invocation`, and makes no route.
 ## - **A handle's own end** (`endHandles`): a route's handles end while the
 ##   route stays ready, as a lost invocation path does.
 ## - This is test support, with no shipped path: calls and events between the
@@ -61,7 +71,8 @@ import ./standin/[calls, contracts, core, decide, ends, events, rc, witness]
 export bypath, results
 export
   core.Order, core.Limits, core.runtimeLimits, core.EndPoint, core.RouteKind,
-  core.Script, core.Stage, core.toName, core.StageEpochMs
+  core.RenewSession, core.Script, core.Stage, core.toName, core.StageEpochMs,
+  rc.remoteEndpoint
 
 type
   ProviderId* = distinct int
@@ -156,8 +167,8 @@ proc clock*(s: ptr Stage): int64 =
 
 proc setClock*(s: ptr Stage, ms: int64) =
   ## [ROUTE-LEASE R10] The stage clock moves to `ms`, never back, and what it
-  ## reaches ends now: a route at its `expires_at`, a handle at the end it was
-  ## made with (`expireDueLocked`).
+  ## reaches ends now: a route at its `expires_at`, a remote route's session at
+  ## its own end, an admission at its deadline (`expireDueLocked`).
   locked:
     if ms < stage.clockMs:
       fault("the stage clock does not go back")
@@ -167,6 +178,18 @@ proc setClock*(s: ptr Stage, ms: int64) =
 proc advanceClock*(s: ptr Stage, ms: int64) =
   ## [ROUTE-LEASE R10] `setClock` to `ms` past the clock.
   s.setClock(s.clock + ms)
+
+proc holdMaterialize*(s: ptr Stage, on: bool) =
+  ## [ROUTE-LEASE R10] From now on `materialize_route` waits, as while it dials,
+  ## until this is called with false or its consumer's stop begins (NOT_READY).
+  locked:
+    stage.script.materializeHold = on
+    changed()
+
+proc materializing*(s: ptr Stage): int =
+  ## [ROUTE-LEASE R10] How many `materialize_route`s wait now.
+  locked:
+    result = stage.materializing
 
 template withStage*(body: untyped) =
   ## `body` under the stage's lock: for a change to the script mid-case.
@@ -496,15 +519,95 @@ proc handleEnds*(s: ptr Stage, route: string): seq[ErrorCode] =
       if stage.handles[h].route == r:
         result.add(ErrorCode(stage.handles[h].endCode))
 
-proc endHandles*(s: ptr Stage, route: string, reason: ErrorCode) =
-  ## [ROUTE-LEASE R4] Route `route`'s handles that have not ended end now with
-  ## `reason`, and the route stays as it is: the loss of their invocation path
-  ## (INTERFACE l.1443, l.1456), which alone need not end the route (RUNTIME
-  ## l.3335).
+proc handlesHeld*(s: ptr Stage, c: ConsumerId): int =
+  ## [ROUTE-LEASE R5] Consumer `c`'s route handles that are not released.
+  locked:
+    for h in 0 ..< stage.nHandles:
+      let x = addr stage.handles[h]
+      if x.consumer == int(c) and not x.released:
+        inc result
+
+proc renewals*(s: ptr Stage, route: string): int =
+  ## [ROUTE-LEASE R10] `renew_route` requests for route `route` so far, refused
+  ## ones counted.
   locked:
     let r = routeIndex(route)
     if r < 0:
       fault("no route " & route)
+    result = stage.routes[r].renewals
+
+proc closes*(s: ptr Stage, route: string): int =
+  ## [ROUTE-LEASE R10] `close_route` requests for route `route` so far.
+  locked:
+    let r = routeIndex(route)
+    if r < 0:
+      fault("no route " & route)
+    result = stage.routes[r].closes
+
+proc sessionsMade*(s: ptr Stage, route: string): int =
+  ## [ROUTE-LEASE R10] Provider sessions opened for remote route `route`.
+  locked:
+    let r = routeIndex(route)
+    if r < 0:
+      fault("no route " & route)
+    for i in 0 ..< stage.nSessions:
+      if stage.sessions[i].route == r:
+        inc result
+
+proc subscribesMade*(s: ptr Stage, c: ConsumerId, event: string): int =
+  ## [ROUTE-LEASE R6, R10] Subscriptions consumer `c` made to `event` on its
+  ## route handles, ended ones counted.
+  let n = toName(event)
+  locked:
+    for i in 0 ..< stage.nSubs:
+      let x = addr stage.subs[i]
+      if x.consumer == int(c) and x.handle >= 0 and x.event == n:
+        inc result
+
+proc subscribed*(s: ptr Stage, c: ConsumerId, event: string): int =
+  ## [ROUTE-LEASE R6, R10] Of those, the active ones.
+  let n = toName(event)
+  locked:
+    for i in 0 ..< stage.nSubs:
+      let x = addr stage.subs[i]
+      if x.consumer == int(c) and x.handle >= 0 and x.event == n and x.active:
+        inc result
+
+proc rcCalls*(s: ptr Stage, c: ConsumerId): int =
+  ## [ROUTE-LEASE R10] Runtime Control methods and `materialize_route`s consumer
+  ## `c` asked for, through its own binding or an acquired one.
+  locked:
+    result = stage.consumers[int(c)].rcCalls
+
+proc bindingsHeld*(s: ptr Stage, c: ConsumerId): int =
+  ## [ROUTE-LEASE R10] Consumer `c`'s `connect_remote` bindings that are not
+  ## released.
+  locked:
+    for i in 0 ..< stage.nRemotes:
+      if stage.remotes[i].consumer == int(c) and not stage.remotes[i].released:
+        inc result
+
+proc endAdmissions*(s: ptr Stage, c: ConsumerId) =
+  ## [ROUTE-LEASE R10] Consumer `c`'s live admissions end now, before their
+  ## deadline, as at the loss of their Control association: their routes are
+  ## revoked, and each handle ends NOT_AUTHORISED.
+  locked:
+    for a in 0 ..< stage.nAdmissions:
+      if stage.admissions[a].consumer == int(c):
+        endAdmissionLocked(a)
+
+proc endHandles*(s: ptr Stage, route: string, reason: ErrorCode) =
+  ## [ROUTE-LEASE R4] Route `route`'s handles that have not ended end now with
+  ## `reason`, and the route stays as it is: the loss of their invocation path
+  ## (INTERFACE l.1443, l.1456), which alone need not end the route (RUNTIME
+  ## l.3335). A remote route's session ends with it.
+  locked:
+    let r = routeIndex(route)
+    if r < 0:
+      fault("no route " & route)
+    let live = liveSession(r)
+    if live >= 0:
+      endSessionLocked(live, CErrorCode(ord(reason)))
     for h in 0 ..< stage.nHandles:
       if stage.handles[h].route == r:
         endHandleLocked(h, CErrorCode(ord(reason)))
@@ -627,6 +730,11 @@ proc stopConsumer*(s: ptr Stage, c: ConsumerId) =
     for r in 0 ..< stage.nRoutes:
       if stage.routes[r].consumer == i and stage.routes[r].endCode == CErrorCode(0):
         endRouteLocked(r, CErrorCode(ord(ecNotReady)))
+    for a in 0 ..< stage.nAdmissions:
+      # [SPEC RUNTIME l.2989] An admission ends with its consumer's initialization.
+      if stage.admissions[a].consumer == i:
+        stage.admissions[a].ended = true
+    changed() # a held `materialize_route` answers NOT_READY
     for s in 0 ..< stage.nSubs:
       let x = addr stage.subs[s]
       if x.consumer == i and x.handle < 0 and x.active:

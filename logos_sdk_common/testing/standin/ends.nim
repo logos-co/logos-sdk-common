@@ -8,9 +8,11 @@
 ##   results; a closed or failed one lets them complete, except that the
 ##   CANCELLED its own cancellation caused becomes TRANSPORT_ERROR (RUNTIME
 ##   l.1271, `invoke.endedByRoute`).
-## - [ROUTE-LEASE R10] With `Script.routeValidityMs`, the stage clock ends a
-##   route at its `expires_at` and a handle at the end it was made with
-##   (`expireDueLocked`).
+## - [ROUTE-LEASE R10] The stage clock ends a route at its `expires_at`, a
+##   remote route's session at its own end, and an admission at its deadline
+##   (`expireDueLocked`). A handle ends with its route, or with its session: it
+##   has no end of its own, so a renewal applied to it moves its end
+##   [SPEC RUNTIME l.3588].
 ## - The `observe_end` report goes to the registration installed when the end
 ##   happens, scheduled by the stage's `Order`:
 ##   - `runtime` and `inline`: a lifecycle worker, in decision order;
@@ -75,6 +77,25 @@ proc endHandleLocked*(h: int, code: CErrorCode) =
   scheduleEnd(h)
   changed()
 
+proc liveSession*(route: int): int =
+  ## Under the lock: remote route `route`'s live session, or -1.
+  for i in 0 ..< stage.nSessions:
+    if stage.sessions[i].route == route and stage.sessions[i].live:
+      return i
+  -1
+
+proc endSessionLocked*(session: int, code: CErrorCode) =
+  ## Under the lock: a session ends, and the invocation path of each handle on
+  ## it [SPEC RUNTIME l.744]; its route stays as it is.
+  let x = addr stage.sessions[session]
+  if not x.live:
+    return
+  x.live = false
+  for h in 0 ..< stage.nHandles:
+    if stage.handles[h].session == session:
+      endHandleLocked(h, code)
+  changed()
+
 proc endRouteLocked*(route: int, code: CErrorCode) =
   ## Under the lock: route `route` ends with `code`, and each of its handles.
   let r = addr stage.routes[route]
@@ -82,26 +103,47 @@ proc endRouteLocked*(route: int, code: CErrorCode) =
     return
   r.endCode = code
   r.kind = kindOf(code)
+  r.ticket = false
+  let s = liveSession(route)
+  if s >= 0:
+    stage.sessions[s].live = false
   for h in 0 ..< stage.nHandles:
     if stage.handles[h].route == route:
       endHandleLocked(h, code)
+  changed()
+
+proc endAdmissionLocked*(admission: int) =
+  ## Under the lock: [SPEC RUNTIME l.2992-3001] an admission ends, and with it
+  ## the routes made under it, revoked with their handles.
+  let a = addr stage.admissions[admission]
+  if a.ended:
+    return
+  a.ended = true
+  for r in 0 ..< stage.nRoutes:
+    if stage.routes[r].admission == admission:
+      endRouteLocked(r, CErrorCode(ord(ecNotAuthorised)))
+  changed()
 
 proc expireDueLocked*() =
   ## Under the lock: [ROUTE-LEASE R10] what the stage clock has reached ends,
   ## as the Runtime's expiry does. A route at its `expires_at` is `revoked`
   ## with NOT_AUTHORISED, and each of its handles with it (RUNTIME l.2966,
-  ## l.1261; core `engine.expireRoutes`). A handle at its own end, which a
-  ## renewal of its route did not move (l.3337-3338), ends NOT_AUTHORISED while
-  ## the route stays ready, as a session does (core `engine.sessionExpired`).
+  ## l.1261; core `engine.expireRoutes`). A session at its own end, which a
+  ## renewal of its route that did not continue it left where it was
+  ## (l.3590), ends its handles NOT_AUTHORISED while the route stays ready
+  ## (core `engine.sessionExpired`). An admission ends at its deadline.
   let now = stage.clockMs
+  for a in 0 ..< stage.nAdmissions:
+    if now >= stage.admissions[a].endsAt:
+      endAdmissionLocked(a)
   for r in 0 ..< stage.nRoutes:
     let x = addr stage.routes[r]
     if x.endCode == CErrorCode(0) and x.expiresAt > 0 and now >= x.expiresAt:
       endRouteLocked(r, CErrorCode(ord(ecNotAuthorised)))
-  for h in 0 ..< stage.nHandles:
-    let x = addr stage.handles[h]
-    if x.endCode == CErrorCode(0) and x.endsAt > 0 and now >= x.endsAt:
-      endHandleLocked(h, CErrorCode(ord(ecNotAuthorised)))
+  for i in 0 ..< stage.nSessions:
+    let x = addr stage.sessions[i]
+    if x.live and now >= x.endsAt:
+      endSessionLocked(i, CErrorCode(ord(ecNotAuthorised)))
 
 proc admittedRunning(h: int): bool =
   ## Under the lock: a completion or handler of `h` decided or begun.

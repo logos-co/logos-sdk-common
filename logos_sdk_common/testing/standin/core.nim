@@ -27,6 +27,9 @@ const
   MaxProviders* = 8
   MaxRoutes* = 64
   MaxHandles* = 64
+  MaxSessions* = 64 ## [ROUTE-LEASE R10] provider sessions of remote routes
+  MaxAdmissions* = 8 ## [ROUTE-LEASE R10] admissions `connect_remote` made
+  MaxRemotes* = 8 ## [ROUTE-LEASE R10] bindings `connect_remote` gave
   MaxSubs* = 256
   MaxKeys* = 256 ## [SPEC RUNTIME l.3074-3082] retained route-operation results
   MaxCalls* = 1024
@@ -85,6 +88,22 @@ type
     rkFailed
     rkRevoked
 
+  RenewSession* = enum
+    ## [ROUTE-LEASE R10; SPEC RUNTIME l.3625-3632] What a remote route's
+    ## renewal does to its session. The route itself is renewed in every case.
+    rsContinued
+      ## the live session goes on with a new end: `continued`. With no live
+      ## session no exchange is made: `not-continued`, with a descriptor
+    rsPending
+      ## no exchange was made, as while an earlier one waits for its answer:
+      ## `not-continued` with a descriptor; the session keeps its end
+    rsRefused
+      ## the provider refused it: `not-continued` without a descriptor; the
+      ## session keeps its end
+    rsUnconfirmed
+      ## no confirmed result: `unconfirmed`, no descriptor; the session keeps
+      ## its end
+
   ProviderRec* = object
     used*: bool
     module*: Name
@@ -121,13 +140,40 @@ type
     lastReport*: Name
     lastReportSome*: bool
     published*: int ## its own publications the stage took
+    rcCalls*: int
+      ## [ROUTE-LEASE R10] Runtime Control methods and `materialize_route`s it
+      ## asked for, through its own binding or an acquired one
 
   KeyRec* = object
     ## [SPEC RUNTIME l.3074-3082] A route operation's retained successful
     ## result, by its consumer's `request_key`.
     consumer*: int
     key*, meth*: Name
-    request*, response*: Buf ## the request's encoding, the result's
+    request*: Buf ## the request's encoding
+    replay*: Buf
+      ## the result as a replay answers it: without `invocation`, and a remote
+      ## renewal's session `unconfirmed` (RUNTIME l.3632)
+
+  SessionRec* = object
+    ## [ROUTE-LEASE R10; SPEC RUNTIME l.740-745] a remote route's provider
+    ## session: at most one is live per route, shared by the route's handles
+    used*, live*: bool
+    route*: int
+    endsAt*: int64 ## its authorization's end, Unix ms
+    revision*: uint64 ## its installed authorization's; a continuation adds one
+
+  AdmissionRec* = object
+    ## [ROUTE-LEASE R10; SPEC RUNTIME l.2982-3001] an Open Admission a
+    ## `connect_remote` made: its bindings and routes share it
+    used*, ended*: bool
+    consumer*: int
+    endsAt*: int64 ## its deadline, Unix ms: a renewal never moves it
+
+  RemoteRec* = object ## [ROUTE-LEASE R10] a binding `connect_remote` gave
+    used*, released*: bool
+    consumer*, admission*: int
+    ops*: int ## operations in flight on it
+    buffers*: int ## response buffers it gave and that were not released
 
   RouteRec* = object ## a route `establish_route` made
     used*: bool
@@ -136,6 +182,14 @@ type
     kind*: RouteKind
     endCode*: CErrorCode ## 0 while ready
     expiresAt*: int64 ## [ROUTE-LEASE R10] its `expires_at`, Unix ms; 0: none
+    remote*: bool
+      ## [ROUTE-LEASE R10] its provider is another Runtime's: its handles are
+      ## on a session, and its renewals answer `session`
+    admission*: int ## the admission it was made under, or -1
+    ticket*: bool ## an unused descriptor: `materialize_route` may open a session
+    denied*: Name ## an event its last authorization took away; empty: none
+    renewals*: int ## `renew_route` requests for it, refused ones counted
+    closes*: int ## `close_route` requests for it
 
   HandleRec* = object ## one materialized handle of a route
     used*, released*: bool
@@ -143,9 +197,9 @@ type
     schema*: Buf ## materialize's construction input
     root*: ContractRoot
     endCode*: CErrorCode ## 0 while live: the first terminal code
-    endsAt*: int64
-      ## [ROUTE-LEASE R10; RUNTIME l.3338] its route's `expires_at` when it was
-      ## made, which a later renewal does not move: its session's end; 0: none
+    session*: int
+      ## [ROUTE-LEASE R10] the session it is on, for a remote route; -1: it
+      ## ends with its route, and so a renewal moves its end (RUNTIME l.3588)
     endState*: EndState
     endHandler*: LogosRouteEndHandler
     endUser*: pointer
@@ -192,6 +246,7 @@ type
   CallRec* = object
     used*, released*, releasing*: bool
     consumer*, handle*: int ## handle -1: a Runtime Control call
+    via*: int ## the acquired binding it was prepared on, or -1
     meth*: Name
     params*: Buf
     complete*: LogosAsyncCompleteFn
@@ -213,7 +268,8 @@ type
 
   BufRec* = object ## a response buffer the stage gave a consumer
     used*, released*: bool
-    consumer*, handle*: int ## handle -1: the Runtime Control binding
+    consumer*, handle*: int
+      ## handle -1: the Runtime Control binding; -2 - n: acquired binding n
     p*: pointer
 
   JobKind* = enum
@@ -263,6 +319,31 @@ type
       ## `engine.setValidity`), so it never passes this, and a renewal close
       ## to it does not extend; at or past it both operations are refused
       ## NOT_AUTHORISED
+    remoteRoutes*: bool
+      ## [ROUTE-LEASE R10] routes made from now on are remote (`RouteRec.remote`);
+      ## a route made through a `connect_remote` binding always is
+    sessionValidityMs*: int64
+      ## [ROUTE-LEASE R10] nonzero: a session's authorization ends this far past
+      ## the stage clock, or with its route if that is earlier
+    renewSession*: RenewSession ## what a remote route's renewal does to its session
+    renewFail*: CErrorCode
+      ## [ROUTE-LEASE R10] nonzero: `renew_route` fails with it, and nothing
+      ## has ended: an authority that cannot be asked (RUNTIME l.2840)
+    renewLosesEvent*: Name
+      ## [ROUTE-LEASE R10; SPEC RUNTIME l.961] the authorization a renewal applies
+      ## no longer allows this event: its subscriptions end NOT_AUTHORISED, and a
+      ## new one is refused so, until a renewal allows it again
+    refuseCalls*: int
+      ## [ROUTE-LEASE R10] that many of the next calls on a route are refused
+      ## before admission with `refuseCode`, and their handle lives on
+    refuseCode*: CErrorCode
+    materializeHold*: bool
+      ## [ROUTE-LEASE R10] `materialize_route` waits, as while it dials
+      ## (`holdMaterialize`), until the test lets it go or its consumer's stop
+      ## begins
+    admissionValidityMs*: int64
+      ## [ROUTE-LEASE R10] nonzero: `connect_remote` is served, and an admission
+      ## ends this far past the stage clock
     windowData*: Buf ## that delivery's payload
 
   Stage* = object
@@ -273,10 +354,15 @@ type
     providers*: array[MaxProviders, ProviderRec]
     routes*: array[MaxRoutes, RouteRec]
     handles*: array[MaxHandles, HandleRec]
+    sessions*: array[MaxSessions, SessionRec]
+    admissions*: array[MaxAdmissions, AdmissionRec]
+    remotes*: array[MaxRemotes, RemoteRec]
     subs*: array[MaxSubs, SubRec]
     calls*: array[MaxCalls, CallRec]
     bufs*: array[MaxBufs, BufRec]
     nConsumers*, nProviders*, nRoutes*, nHandles*, nSubs*, nCalls*, nBufs*: int
+    nSessions*, nAdmissions*, nRemotes*: int
+    materializing*: int ## `materialize_route`s that wait (`materializeHold`)
     slots*: array[72, SlotUse]
     slotCall*: array[72, int]
     nextSlot*: int
@@ -550,6 +636,8 @@ proc report() =
       say("  handle " & $i & ": its end report is " & $h.endState)
     if h.ops > 0:
       say("  handle " & $i & ": an operation on thread " & $h.opThread)
+  if stage.materializing > 0:
+    say("  " & $stage.materializing & " materialize_route calls are held")
   say(
     "  queued jobs: lifecycle " & $stage.lifeQ.len & ", call " & $stage.callQ.len &
       ", Runtime Control events " & $stage.rcQ.len & "; workers busy " & $stage.workers

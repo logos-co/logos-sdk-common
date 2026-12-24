@@ -21,5 +21,7 @@ android,ios test_ptrset run
 android,ios test_rc_schema run
 android,ios test_rcestablish run
 android,ios test_rmap run
+android test_standin_renewal run
+ios test_standin_renewal skip runs each case in a child process of its own, which the simulator's dyld refuses
 android,ios test_static_table run
 android,ios test_values run
