@@ -130,8 +130,10 @@ arrive, from a lost handle.
   stand-in's (R10).
 - **A clock that was given is its consumer's code, as the callbacks are (R12) [G1414].** The lease reads it outside its
   lock, on any thread, and no more once it is closed or the module is gone: then it reads the system's. A close waits
-  for a reading on another thread. An SDK whose lease owns the clock with all that it uses, as Rust's does, needs none
-  of this.
+  for a reading on another thread. In an SDK whose route set owns the lease, as Nim's does, that is the set's close:
+  after a lease's own close a reading that had begun may still run. An SDK whose lease owns the clock with all that it
+  uses, as Rust's does, needs none of this. A given clock closes nothing: that close would wait for the reading that it
+  is made in.
 
 ## R4. Re-open after the route ended
 
@@ -375,7 +377,9 @@ other, R4 included: a provider that restarts is opened again on the same binding
   once the lease's end has reached the deadline, no renewal is made, except on demand (R2).
 - **The route is closed by name before the binding is released.** A route keeps its admission alive
   [SPEC RUNTIME l.2988], and the next `connect_remote` would then share the old one, with whatever it has left. So
-  closing a lease closes its route.
+  closing a lease closes its route. This holds for every lease that was made over the binding: also for one that
+  another thread is closing at that moment, alone or with its set, and for one whose set is closed while its
+  `close_route` or its open is not answered yet. The release closes what is still open and waits for the answers.
 - **Releasing the binding does it all, in order [G1409].** The SDK's `release` refuses new operations, closes the
   route of each lease over the binding by name and releases its handles, runs the callbacks of the lease's end as
   above, closes the route sets over the binding, waits for what still runs [SPEC INTERFACE l.3957], and then does the
