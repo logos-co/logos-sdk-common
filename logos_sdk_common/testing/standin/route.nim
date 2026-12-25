@@ -188,7 +188,10 @@ proc routeSubscribeOp(
   if code != CErrorCode(0):
     return status(ErrorCode(code), "the route has ended")
   if not handleValidator(h).knowsEvent($eventName):
-    return status(ecInvalidParams, "unknown event " & $eventName)
+    # [SPEC RUNTIME l.957-959] The event is resolved under the route's contract. The
+    # specs name no code; this is the Runtime's [IMPL] (core `engine.subscribe`).
+    return
+      status(ecNotAuthorised, $eventName & " is not an event of the selected contract")
   var s: int
   var window = false
   locked:

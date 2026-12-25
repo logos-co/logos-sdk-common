@@ -230,6 +230,9 @@ proc provider*(
   {.cast(gcsafe).}:
     schema = encodeCbor(response)
   let events = b.callSurface.events.len > 0
+  var exposed: seq[byte]
+  for i in 0 ..< b.exposedCount:
+    exposed.add(b.documents[i].root)
   locked:
     if stage.nProviders >= MaxProviders:
       fault("its provider table is full")
@@ -248,6 +251,7 @@ proc provider*(
     x.surface = copyBuf(bytes)
     x.schema = copyBuf(schema)
     x.root = root
+    x.exposed = copyBuf(exposed)
     x.events = events
     x.stateDir = toName(stateDir)
     x.config = copyBuf(configuration)

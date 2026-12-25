@@ -104,53 +104,170 @@ when InChild:
       outLen[] = csize_t(sirenBytes.len)
       addr sirenBytes[0]
 
-  standinCase "access list":
-    # `establish_route` over the binding a consumer's init gets; nothing is started.
-    sirenBytes = callSurfaceDescriptor(siren).tryGet
-    let
-      s = newStage(order)
-      lib = Library(name: sirenName, callSurface: sirenSurface)
-    discard s.provider(lib)
-    discard s.consumer(lib)
-    locked:
-      stage.providers[0].started = true
-    var n = 0
-    proc establish(a: LogosNSRuntimeControlRouteAccess): (CErrorCode, string) =
-      inc n
-      var req = request(root = @sirenRoot)
-      req.request_key = "k" & $n
-      req.access = a
-      let bytes = req.encode().get
-      let rc = addr stage.consumers[0].binding
-      var
-        answer: ptr UncheckedArray[uint8]
-        len: csize_t
-      let r = rc.vtable.call(
-        rc,
-        "establish_route",
-        cast[ptr UncheckedArray[uint8]](unsafeAddr bytes[0]),
-        csize_t(bytes.len),
-        addr answer,
-        addr len,
-      )
-      result = (r.code, (if r.message.isNil: "" else: $r.message))
-      if not answer.isNil:
-        rc.vtable.releaseResponse(rc, answer, len)
+  proc sirenDispatch(
+      module: ptr LogosModuleContext,
+      methodName: cstring,
+      params: ptr UncheckedArray[uint8],
+      paramsLen: csize_t,
+      outResp: ptr ptr UncheckedArray[uint8],
+      outLen: ptr csize_t,
+  ): LogosResult {.cdecl, gcsafe, raises: [].} =
+    ## Every method answers `{}`.
+    let buf = cast[ptr UncheckedArray[uint8]](allocShared0(1))
+    buf[0] = 0xA0
+    outResp[] = buf
+    outLen[] = 1
 
-    let
-      ok = CErrorCode(ord(ecOk))
-      bad = CErrorCode(ord(ecInvalidParams))
-    need(establish(access())[0] == ok, "no list")
+  proc sirenFree(
+      module: ptr LogosModuleContext, p: pointer
+  ) {.cdecl, gcsafe, raises: [].} =
+    if not p.isNil:
+      deallocShared(p)
+
+  proc onEvent(
+      name: cstring, data: ptr UncheckedArray[uint8], len: csize_t, userData: pointer
+  ) {.cdecl, gcsafe, raises: [].} =
+    discard
+
+  proc raw(bytes: openArray[byte]): ptr UncheckedArray[uint8] =
+    cast[ptr UncheckedArray[uint8]](unsafeAddr bytes[0])
+
+  const
+    Fine = CErrorCode(ord(ecOk))
+    Invalid = CErrorCode(ord(ecInvalidParams))
+
+  template sirenCase(id: string, body: untyped) =
+    ## A stage with the siren as its provider and as its consumer, whose binding a
+    ## case uses as the module would. No init runs: the siren has no state.
+    standinCase id:
+      sirenBytes = callSurfaceDescriptor(siren).tryGet
+      let
+        s = newStage(order)
+        lib = Library(
+          name: sirenName,
+          callSurface: sirenSurface,
+          dispatch: sirenDispatch,
+          free: sirenFree,
+        )
+      discard s.provider(lib)
+      discard s.consumer(lib)
+      locked:
+        stage.providers[0].started = true
+      let rc {.inject.} = addr stage.consumers[0].binding
+      var asked = 0
+
+      proc establish(
+          root: ContractRoot, a = access()
+      ): (CErrorCode, string, seq[LogosNSRuntimeControlRouteRecord]) {.inject.} =
+        ## The status, its message, and the routes made.
+        inc asked
+        var req = request(root = @root)
+        req.request_key = "k" & $asked
+        req.access = a
+        let bytes = req.encode().get
+        var
+          answer: ptr UncheckedArray[uint8]
+          len: csize_t
+        let r = rc.vtable.call(
+          rc, "establish_route", raw(bytes), csize_t(bytes.len), addr answer, addr len
+        )
+        result = (r.code, (if r.message.isNil: "" else: $r.message), @[])
+        if not answer.isNil:
+          result[2] = LogosNSRuntimeControlEstablishRouteResponse.decode(
+            answer.toOpenArray(0, int(len) - 1)
+          ).get.routes
+          rc.vtable.releaseResponse(rc, answer, len)
+
+      body
+
+  sirenCase "access list":
+    need(establish(sirenRoot)[0] == Fine, "no list")
     let own = access(methods = Opt.some(@[rootOf(siren.primary.get, "siren.test")]))
-    need(establish(own)[0] == ok, "the contract's own method")
+    need(establish(sirenRoot, own)[0] == Fine, "the contract's own method")
     let other = access(methods = Opt.some(@[rootOf(alert, "alert.clear")]))
+    let (code, message, _) = establish(sirenRoot, other)
     need(
-      establish(other) == (
-        bad, "a method root is not a method of the selected contract"
-      ),
+      code == Invalid and
+        message == "a method root is not a method of the selected contract",
       "the interface's method",
     )
     need(stage.nRoutes == 2, "a refused request makes no route")
+
+  sirenCase "interface route":
+    for (root, mine, other, event, otherEvent) in [
+      (alert.root, "clear", "test", "alert.raised_event", "siren.rang_event"),
+      (sirenRoot, "test", "clear", "siren.rang_event", "alert.raised_event"),
+    ]:
+      let (code, message, made) = establish(root)
+      need(code == Fine and made.len == 1, mine & ": no route: " & message)
+      need(made[0].expected_contract.get.schema_root == @root, mine & ": its record")
+      need(made[0].target_provider.provider == "siren-0", mine & ": its provider")
+      # The access list is read under the contract asked for.
+      let (c, oc) =
+        if root == sirenRoot:
+          (siren.primary.get, alert)
+        else:
+          (alert, siren.primary.get)
+      let ownName = c.model.namespace & "." & mine
+      let otherName = oc.model.namespace & "." & other
+      need(
+        establish(root, access(methods = Opt.some(@[rootOf(c, ownName)])))[0] == Fine,
+        mine & ": its own method listed",
+      )
+      need(
+        establish(root, access(methods = Opt.some(@[rootOf(oc, otherName)])))[0] ==
+          Invalid,
+        mine & ": the other contract's method listed",
+      )
+      # Only the contract's own input and root materialize it.
+      proc materialize(root: ContractRoot, h: ptr LogosRouteHandle): CErrorCode =
+        let schema = encodeCbor(schemaResponse(siren, root).tryGet)
+        var expected = root
+        rc.vtable.materializeRoute(
+          rc, cstring(made[0].route), addr expected, raw(schema), csize_t(schema.len), h
+        ).code
+
+      let wrong = (if root == sirenRoot: alert.root else: sirenRoot)
+      var none = createShared(LogosRouteHandle)
+      need(
+        materialize(wrong, none) == CErrorCode(ord(ecVersionMismatch)),
+        mine & ": the other contract's input",
+      )
+      let h = createShared(LogosRouteHandle)
+      need(materialize(root, h) == Fine, mine & ": materialized")
+      proc call(name: string): CErrorCode =
+        var
+          answer: ptr UncheckedArray[uint8]
+          len: csize_t
+        let r =
+          h.vtable.call(h, cstring(name), raw([0xA0'u8]), 1, addr answer, addr len)
+        if not answer.isNil:
+          h.vtable.releaseResponse(h, answer, len)
+        r.code
+
+      need(call(mine) == Fine, mine & ": called")
+      need(
+        call(other) == CErrorCode(ord(ecMethodNotFound)),
+        mine & ": the other contract's method",
+      )
+      var id: LogosSubscriptionId
+      need(
+        h.vtable.subscribe(h, cstring(event), onEvent, nil, addr id).code == Fine,
+        mine & ": its event",
+      )
+      need(h.vtable.unsubscribe(h, id).code == Fine, mine & ": unsubscribed")
+      need(
+        h.vtable.subscribe(h, cstring(otherEvent), onEvent, nil, addr id).code ==
+          CErrorCode(ord(ecNotAuthorised)),
+        mine & ": the other contract's event",
+      )
+      h.vtable.release(h)
+    var unknown = sirenRoot
+    unknown[0] = unknown[0] xor 1
+    need(
+      establish(unknown)[0] == CErrorCode(ord(ecNotReady)),
+      "a contract that the provider does not expose",
+    )
 
 suite "rcestablish: an establish_route request as the Runtime reads it [IMPL]":
   test "a valid request is read back as it was sent":
@@ -266,5 +383,10 @@ when InChild:
   suite "standin: establish_route [IMPL]":
     test "[DECISIONS G1425] the stand-in's binding refuses such a list and makes no route":
       let (_, c) = runOrders("access list", {Order.runtime})[0]
+      checkpoint c.describe
+      check c.passed
+
+    test "[DECISIONS G1425] an interface of a module with a contract of its own has routes: the record, the access list, the input, the calls and the events are the interface's":
+      let (_, c) = runOrders("interface route", {Order.runtime})[0]
       checkpoint c.describe
       check c.passed

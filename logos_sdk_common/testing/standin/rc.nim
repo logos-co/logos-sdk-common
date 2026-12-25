@@ -17,7 +17,9 @@
 ##   lcn-conform's route-refusing binding (Fable's conform-route-refusal
 ##   decision, B7 and S1). An access list that names what the provider's
 ##   contract does not declare, a method of one of its interfaces too, is
-##   INVALID_PARAMS (`contracts.accessRefusal`; RUNTIME l.3139-3141).
+##   INVALID_PARAMS (`contracts.accessRefusal`; RUNTIME l.3139-3141). A provider
+##   is found by its own contract and by each interface it implements, and the
+##   route is for the one that was asked for (DECISIONS G1425).
 ## - `materialize_route` checks, in the Runtime's order: the shape and the
 ##   construction input (INVALID_PARAMS), ownership (NOT_AUTHORISED), a revoked
 ##   route, readiness, the route's end code, then the roots (VERSION_MISMATCH)
@@ -159,7 +161,7 @@ proc recordOf(r: int): LogosNSRuntimeControlRouteRecord =
     ),
     module: $p.module,
     instance: Opt.some($p.id),
-    expected_contract: Opt.some(SchemaCommitment(schema_root: @(p.root))),
+    expected_contract: Opt.some(SchemaCommitment(schema_root: @(x.root))),
     expires_at:
       if x.expiresAt > 0:
         Opt.some(uint64(x.expiresAt))
@@ -322,6 +324,11 @@ proc establish(
   let single =
     req.cardinality.kind ==
     LogosNSRuntimeControlProviderRequirementCardinalityKind.Single
+  # [SPEC RUNTIME l.411-420; DECISIONS G1425] The provider's own contract or an
+  # interface it implements: the route is for that one.
+  var root: ContractRoot
+  for i in 0 ..< root.len:
+    root[i] = req.contract.schema_root[i]
   var resp = LogosNSRuntimeControlEstablishRouteResponse()
   var replayed: LogosNSRuntimeControlEstablishRouteResponse
   locked:
@@ -336,7 +343,7 @@ proc establish(
       let x = addr stage.providers[p]
       if not x.started or x.stopping or x.destroyed:
         continue
-      if @(x.root) != req.contract.schema_root:
+      if not x[].exposes(root):
         continue
       if req.provider.isSome and req.provider.get.provider != $x.id:
         continue
@@ -354,11 +361,12 @@ proc establish(
     if matches.len == 0 and sc.establishRoutes != 0:
       return err(noProviderReady())
     if matches.len > 0:
-      let refusal = accessRefusal(matches[0], req.access)
+      let refusal = accessRefusal(matches[0], root, req.access)
       if refusal.isSome:
         return err(refusal.get)
     for i in 0 ..< n:
       let r = newRoute(c, matches[i mod matches.len], sc.establishState, admission)
+      stage.routes[r].root = root
       stage.routes[r].expiresAt = expiry
       var rec = recordOf(r)
       rec.access = req.access
@@ -741,7 +749,7 @@ proc rcMaterializeOp(
       return status(ErrorCode(x.endCode), "the route is " & $x.kind)
     if x.kind != rkReady:
       return status(ecNotReady, "the route is " & $x.kind)
-    if stage.providers[x.provider].root != root or rebuilt != root:
+    if x.root != root or rebuilt != root:
       return status(
         ecVersionMismatch, "the expected contract root is not the route's contract"
       )

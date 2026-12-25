@@ -113,7 +113,10 @@ type
     api*: ptr LogosAsyncProviderApi ## the deferred surface, or nil
     surface*: Buf ## `_MODULE_call_surface`'s bytes
     schema*: Buf ## its primary contract's `logos.schema_response`
-    root*: ContractRoot
+    root*: ContractRoot ## its primary contract; an interface-only provider's first
+    exposed*: Buf
+      ## the roots of the contracts a route to it may select, one after the other:
+      ## its primary contract and its interfaces
     events*: bool ## its surface declares an event
     stateDir*: Name
     config*: Buf
@@ -182,6 +185,7 @@ type
     used*: bool
     id*: Name
     consumer*, provider*: int
+    root*: ContractRoot ## the contract it selected
     kind*: RouteKind
     endCode*: CErrorCode ## 0 while ready
     expiresAt*: int64 ## [ROUTE-LEASE R10] its `expires_at`, Unix ms; 0: none
@@ -442,6 +446,13 @@ proc copyBuf*(p: ptr UncheckedArray[uint8], len: int): Buf =
   result.p = cast[ptr UncheckedArray[uint8]](allocShared0(max(len, 1)))
   if len > 0 and not p.isNil:
     copyMem(result.p, p, len)
+
+proc exposes*(x: ProviderRec, root: ContractRoot): bool =
+  ## Under the lock: whether a route to `x` may select the contract `root`.
+  for i in countup(0, x.exposed.len - root.len, root.len):
+    if equalMem(addr x.exposed.p[i], unsafeAddr root[0], root.len):
+      return true
+  false
 
 proc copyBuf*(bytes: openArray[byte]): Buf =
   if bytes.len == 0:

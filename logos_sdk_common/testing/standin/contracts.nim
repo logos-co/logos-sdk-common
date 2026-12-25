@@ -75,9 +75,9 @@ proc accessRefusal*(
   Opt.none(InvocationFailure)
 
 proc accessRefusal*(
-    p: int, a: LogosNSRuntimeControlRouteAccess
+    p: int, root: ContractRoot, a: LogosNSRuntimeControlRouteAccess
 ): Opt[InvocationFailure] =
-  ## Under the lock: as above, for a route to provider `p`'s contract.
+  ## Under the lock: as above, for a route to provider `p` that selects `root`.
   if a.methods.isNone and a.publish_events.isNone and a.subscribe_events.isNone:
     return
   let
@@ -85,7 +85,7 @@ proc accessRefusal*(
     module = $x.module
     b = acceptCallSurfaceDescriptor(x.surface.bytes, module).valueOr:
       fault("provider " & module & "'s call surface no longer accepts: " & error)
-  b.accessRefusal(x.root, a)
+  b.accessRefusal(root, a)
 
 proc build(
     bytes: seq[byte], module: string, schema: bool, root: ContractRoot
