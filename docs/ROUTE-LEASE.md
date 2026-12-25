@@ -416,9 +416,11 @@ These are the replacement hook (R6), the lease's end (R11) and a carried subscri
 - **The lease's end comes last [G1410].** It is queued, or called, only after each subscription's end handler has
   returned, also one that the subscription's own end had begun. So where that handler has a thread of its own, what it
   passes on to the module's thread is there before the lease's end.
-- **In any of them, close the lease if you like [G1410].** It returns at once. The hook and the lease's end may also
-  close the route set. A subscription's end callback should not: close the set later, or in your destroy. What an SDK
-  does otherwise there it does for every end, the Runtime's and the lease's alike.
+- **In any of them, close the lease if you like [G1410].** Inside a handler of the handle it returns at once. In the
+  hook and in the lease's end it may wait, as said below of a lease's own close: they run on the thread of a use, so a
+  lock held around that use counts too. The hook and the lease's end may also close the route set. A subscription's
+  end callback should not: close the set later, or in your destroy. What an SDK does otherwise there it does for every
+  end, the Runtime's and the lease's alike.
 - **Exactly once.** When a subscription's own end and the lease's meet, the consumer hears one of them, and no handler
   of that subscription starts after it.
 - **The route set's close waits for them [G1415].** It returns only when no hook and no end of one of its leases runs on
