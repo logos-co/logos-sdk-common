@@ -124,6 +124,8 @@ proc routeCallOp(
   enter(h, hoCall)
   defer:
     leave(h)
+  locked:
+    inc stage.consumers[stage.handles[h].consumer].routeCalls
   let bare = $`method`
   let bytes = view(params, paramsLen)
   let refusedBy = admit(h, bare, bytes)

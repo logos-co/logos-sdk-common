@@ -386,6 +386,8 @@ proc submitOp(call: ptr LogosAsyncCall) {.cdecl, gcsafe, raises: [].} =
     if c.phase != cpPrepared:
       finding("a second submit of a prepared call", "l.2007")
     c.phase = cpSubmitted
+    if c.handle >= 0:
+      inc stage.consumers[c.consumer].routeCalls
     inc c.ops
     c.submitThread = here()
     if c.cancelledEarly:

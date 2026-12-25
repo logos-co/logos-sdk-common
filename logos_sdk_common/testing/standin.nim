@@ -579,6 +579,12 @@ proc rcCalls*(s: ptr Stage, c: ConsumerId): int =
   locked:
     result = stage.consumers[int(c)].rcCalls
 
+proc routeCalls*(s: ptr Stage, c: ConsumerId): int =
+  ## [ROUTE-LEASE R10] Calls consumer `c` made on its route handles, whether its
+  ## provider ran or not, and refused ones counted.
+  locked:
+    result = stage.consumers[int(c)].routeCalls
+
 proc bindingsHeld*(s: ptr Stage, c: ConsumerId): int =
   ## [ROUTE-LEASE R10] Consumer `c`'s `connect_remote` bindings that are not
   ## released.

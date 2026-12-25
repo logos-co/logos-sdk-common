@@ -43,6 +43,7 @@ when defined(posix):
   var
     cell: array[2, int] ## the storage of the two contexts
     meterCalls: seq[byte] ## the meter's call surface, set before any library entry
+    meterRuns: Atomic[int] ## how often its `read` ran
 
   proc meterName(): cstring {.cdecl, gcsafe, raises: [], lcnNoNimHeap: "a literal".} =
     cstring("meter_module")
@@ -80,6 +81,7 @@ when defined(posix):
       outLen: ptr csize_t,
   ): LogosResult {.cdecl, gcsafe, raises: [], lcnCallback.} =
     ## `read` answers 40.
+    meterRuns += 1
     let resp = encodeCbor(
       cborMap(
         (cbor("label"), cbor("ch4")),
@@ -285,6 +287,40 @@ when defined(posix):
   template needCode(got: CErrorCode, want: ErrorCode, what: string) =
     need(got == cerr(want), what & ": " & $int(got) & ", not " & $want)
 
+  proc onRead(
+      user: pointer,
+      r: LogosResult,
+      response: ptr UncheckedArray[uint8],
+      len: csize_t,
+      owner: LogosResponseOwner,
+  ) {.cdecl, gcsafe, raises: [], lcnCallback.} =
+    if not response.isNil:
+      owner.release(owner.state)
+    cast[ptr Atomic[int]](user)[].store(int(r.code))
+
+  proc prepareRead(h: ptr LogosRouteHandle, answer: ptr Atomic[int]): LogosAsyncCall =
+    ## `read` as a prepared call, whose code goes to `answer` (-1 until then).
+    answer[].store(-1)
+    let p = encodeCbor(cborMap((cbor("channel"), cbor(4'u64))))
+    var options = LogosAsyncOptions(
+      abiVersion: AsyncCallAbiVersion, structSize: csize_t(sizeof(LogosAsyncOptions))
+    )
+    var callbacks = LogosAsyncCallbacks(
+      abiVersion: AsyncCallAbiVersion,
+      structSize: csize_t(sizeof(LogosAsyncCallbacks)),
+      complete: onRead,
+      userData: answer,
+    )
+    needCode h.vtable.prepareCall(
+      h,
+      cstring("read"),
+      ptrTo(p),
+      csize_t(p.len),
+      addr options,
+      addr callbacks,
+      addr result,
+    ).code, ecOk, "prepare_call"
+
   proc outcome(r: LogosNSRuntimeControlRenewRouteResponse): string =
     if r.session.isNone:
       return "none"
@@ -462,6 +498,53 @@ when defined(posix):
     needCode renew(rec.route, "renew-2")[0], ecNotAuthorised, "a late renewal"
     need x.s.renewals(rec.route) == 2
     release(h1)
+    x.s.stop()
+
+  standinCase "calls_counted":
+    # Each call that a consumer makes on a route handle, in both forms, whether
+    # it is refused or its provider runs or not. Runtime Control's do not count.
+    let x = newCase(order)
+    let (_, rec) = x.establish()
+    let (_, h1) = x.materialize(rec.route, 1)
+    need x.s.routeCalls(x.c) == 0, "Runtime Control's calls were counted"
+    needCode read(h1), ecOk, "a blocking call"
+    need x.s.routeCalls(x.c) == 1 and meterRuns.load == 1
+    withStage:
+      x.s.script.refuseCalls = 1
+      x.s.script.refuseCode = cerr(ecNotReady)
+    needCode read(h1), ecNotReady, "the refused call"
+    need x.s.routeCalls(x.c) == 2 and meterRuns.load == 1
+    let answer = createShared(Atomic[int])
+    var call = prepareRead(h1, answer)
+    call.vtable.release(addr call)
+    need x.s.routeCalls(x.c) == 2, "a call that was not submitted was counted"
+    call = prepareRead(h1, answer)
+    call.vtable.submit(addr call)
+    waitUntil("the prepared call") do() -> bool:
+      answer[].load != -1
+    call.vtable.release(addr call)
+    need answer[].load == 0 and x.s.routeCalls(x.c) == 3 and meterRuns.load == 2
+    # An end that meets an admitted call: the blocking one's provider runs all the
+    # same, the prepared one's does not. So a meter's own count says less.
+    withStage:
+      x.s.script.endAt = epWhileAdmitted
+      x.s.script.endReason = cerr(ecNotAuthorised)
+    needCode read(h1), ecTransport, "a blocking call that the end met"
+    need x.s.routeCalls(x.c) == 4 and meterRuns.load == 3
+    release(h1)
+    let (_, rec2) = x.establish("again")
+    let (_, h2) = x.materialize(rec2.route, 2)
+    withStage:
+      x.s.script.endAt = epWhileAdmitted
+      x.s.script.endReason = cerr(ecNotAuthorised)
+    call = prepareRead(h2, answer)
+    call.vtable.submit(addr call)
+    waitUntil("the prepared call that the end met") do() -> bool:
+      answer[].load != -1
+    call.vtable.release(addr call)
+    need answer[].load == int(cerr(ecTransport)), "it answered " & $answer[].load
+    need x.s.routeCalls(x.c) == 5 and meterRuns.load == 3
+    release(h2)
     x.s.stop()
 
   standinCase "event_lost":
@@ -688,6 +771,9 @@ when defined(posix):
 
     test "a refused renewal and a refused call end nothing":
       everyOrder "refused"
+
+    test "the calls that a consumer makes on its handles are counted":
+      everyOrder "calls_counted"
 
     test "a renewal can take an event away, and its handle goes on":
       everyOrder "event_lost"

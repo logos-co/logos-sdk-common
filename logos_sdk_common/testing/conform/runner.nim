@@ -1891,6 +1891,7 @@ when defined(posix):
     withStage:
       x.st.script.endAt = epWhileAdmitted
       x.st.script.endReason = CErrorCode(ord(ecNotAuthorised))
+    let calls = x.st.routeCalls(x.c)
     let t = watchProbe(x.st, x.c, 41, channel = 4, value = uint64(x.t0 + V))
     x.ok(
       t.code == uint32(ord(ecTransport)), "an end while admitted answered " & $t.code
@@ -1899,14 +1900,10 @@ when defined(posix):
       leaseStat(watchProbe(x.st, x.c, 44).note, "attempts") == 1,
       "TRANSPORT_ERROR was retried",
     )
-    # What the meter counted, whatever the probe says: the stage did not run the
-    # read that the end met, so this one is the third.
-    let n = watchProbe(x.st, x.c, 41, channel = 20, value = uint64(x.t0 + V))
-    x.ok(n.code == 0, "the read after TRANSPORT_ERROR answered " & $n.code)
-    x.ok(
-      n.value == 3,
-      "the meter ran " & $n.value & " reads, not 3: TRANSPORT_ERROR was retried",
-    )
+    # What the stage counted, whatever the probe says. The meter's own count says
+    # less: it runs a blocking call that the end met, and no prepared one.
+    let made = x.st.routeCalls(x.c) - calls
+    x.ok(made == 1, $made & " calls, not 1: TRANSPORT_ERROR was retried")
 
   proc rowNoExtension(x: LeaseCase, due: int64) =
     # R2, R10: a renewal need not extend `expires_at`, which is the authority's

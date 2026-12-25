@@ -143,6 +143,9 @@ type
     rcCalls*: int
       ## [ROUTE-LEASE R10] Runtime Control methods and `materialize_route`s it
       ## asked for, through its own binding or an acquired one
+    routeCalls*: int
+      ## [ROUTE-LEASE R10] calls it made on its route handles, blocking and
+      ## prepared ones, refused ones counted
 
   KeyRec* = object
     ## [SPEC RUNTIME l.3074-3082] A route operation's retained successful
