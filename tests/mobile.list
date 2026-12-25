@@ -6,6 +6,9 @@ android,ios test_call_surface run
 android,ios test_cbor run
 android,ios test_cddl run
 android,ios test_choice_limits run
+android,ios test_choice_limits_budget run
+android,ios test_choice_limits_calls run
+android,ios test_choice_limits_prepared run
 android,ios test_choice_plan run
 android,ios test_choice_wipe run
 android,ios test_codegen run
