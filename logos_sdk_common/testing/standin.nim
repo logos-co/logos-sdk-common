@@ -186,8 +186,8 @@ proc holdMaterialize*(s: ptr Stage, on: bool) =
     stage.script.materializeHold = on
     changed()
 
-proc materializing*(s: ptr Stage): int =
-  ## [ROUTE-LEASE R10] How many `materialize_route`s wait now.
+proc materializesHeld*(s: ptr Stage): int =
+  ## [ROUTE-LEASE R10] How many `materialize_route`s wait now, read under the lock.
   locked:
     result = stage.materializing
 

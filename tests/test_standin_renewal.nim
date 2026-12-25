@@ -511,7 +511,7 @@ when defined(posix):
     dial.code.store(-1)
     createThread(dialThread, dialNow)
     waitUntil("the held materialize_route") do() -> bool:
-      x.s.materializing == 1
+      x.s.materializesHeld == 1
 
   standinCase "slow_materialize":
     # It waits outside the lock, and goes on when the test lets it.

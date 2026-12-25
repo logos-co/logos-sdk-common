@@ -2141,7 +2141,7 @@ when defined(posix):
     waitFor(
       x.row & ": materialize_route",
       proc(): bool =
-        x.st.materializing == 1,
+        x.st.materializesHeld == 1,
     )
 
   proc quick(x: LeaseCase, what: string, body: Step) =
@@ -2166,7 +2166,7 @@ when defined(posix):
       proc() =
         x.ok(watchProbe(x.st, x.c, 49).code == 0, "the close was refused"),
     )
-    x.ok(x.st.materializing == 1, "the close ended materialize_route")
+    x.ok(x.st.materializesHeld == 1, "the close ended materialize_route")
     x.st.holdMaterialize(false)
     # The handle that came too late is released, and the route is closed by name.
     waitFor(
