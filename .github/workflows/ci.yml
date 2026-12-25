@@ -38,7 +38,10 @@ jobs:
           - os: macos-latest
             group: msan
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ contains(fromJSON('["asan", "tsan", "msan"]'), matrix.group) && 150 || 90 }}
+    # [IMPL] The limit leaves room for a slow runner: with the same runner image and suites, the
+    # x86_64 msan job took 25 and 39 minutes on two runners and 135 to 149 on four others
+    # (December 2026, before test_choice_limits became four suites).
+    timeout-minutes: ${{ contains(fromJSON('["asan", "tsan", "msan"]'), matrix.group) && 240 || 90 }}
     continue-on-error: ${{ contains(fromJSON('["asan", "tsan", "msan"]'), matrix.group) && vars.SANITIZERS_BLOCKING != 'true' }}
     env:
       GROUP: ${{ matrix.group }}
