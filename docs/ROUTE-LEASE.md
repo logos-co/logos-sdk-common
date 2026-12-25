@@ -424,7 +424,12 @@ These are the replacement hook (R6), the lease's end (R11) and a carried subscri
 - **The route set's close waits for them [G1415].** It returns only when no hook and no end of one of its leases runs on
   another thread, also of a lease that was closed before: whoever closes the set may then free what they use, unless
   that close was made in one of them. Made there it waits for none that may be waiting for it, and neither does a second
-  close made there, as the first may be waiting for that one. A lease's own close waits for none.
+  close made there, as the first may be waiting for that one.
+- **A lease's own close waits for no hook and no lease's end.** But it releases the lease's handles, and releasing a
+  handle waits for what the Runtime runs in its callbacks [SPEC INTERFACE l.1436, l.1472; G225]. A kit may run a
+  subscription's handlers in there, its end handler too, as those of C++ and Nim do in a plain module. The close then
+  waits for one that runs on another thread. Where a subscription has a thread of its own for them, it need not.
+  **Do not close a lease while you hold a lock that such a handler takes.**
 - **The lease calls none of them once the module's own destroy has run [G1409],** over a remote binding or over the
   module's own. In a confined module that holds for what is queued behind the destroy on the module's thread too. One
   that has begun by then goes on, and only the set's close waits for it: so a module whose destroy frees what they use
