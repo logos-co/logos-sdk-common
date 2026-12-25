@@ -1872,12 +1872,15 @@ when defined(posix):
   proc rowRetry(x: LeaseCase) =
     # R7, run under `endWithin`: the refused call's end report comes with its
     # next operation, so the lease learns the end only from the refusal.
+    let first = x.st.routeCalls(x.c)
     let m = watchProbe(x.st, x.c, 41, channel = 13, value = uint64(x.t0))
     x.ok(m.code == uint32(ord(ecModule)), "channel 13 answered " & $m.code)
     x.ok(
       leaseStat(watchProbe(x.st, x.c, 44).note, "attempts") == 1,
       "MODULE_ERROR was retried",
     )
+    let ran = x.st.routeCalls(x.c) - first
+    x.ok(ran == 1, $ran & " calls, not 1: MODULE_ERROR was retried")
     x.st.setClock(x.t0 + V)
     # The lease's own clock is still t0: nothing is due, and the handle refuses.
     let r = watchProbe(x.st, x.c, 41, channel = 20, value = uint64(x.t0))
