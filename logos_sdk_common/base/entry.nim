@@ -39,20 +39,48 @@ var
   foreignEntered {.threadvar.}: bool ## `enterForeignThread` ran on this thread
   confinedThread {.threadvar.}: bool ## this thread is a confined kit's module thread
 
+when not defined(gcDestructors):
+  const frameTopC = """#ifndef LCN_FRAME_TOP
+#ifdef __has_builtin
+#if __has_builtin(__builtin_sponentry)
+#define LCN_FRAME_TOP() __builtin_sponentry()
+#endif
+#endif
+#ifndef LCN_FRAME_TOP
+#if defined(__x86_64__) && !(defined(__clang__) && defined(_WIN32))
+#define LCN_FRAME_TOP() __builtin_dwarf_cfa()
+#elif defined(__aarch64__) && !defined(__clang__)
+#define LCN_FRAME_TOP() __builtin_dwarf_cfa()
+#else
+#error "no known top of a stack frame for refc with this compiler and target (DECISIONS G1458)"
+#endif
+#endif
+#endif"""
+    ## One builtin does not serve everywhere. `__builtin_dwarf_cfa` is right with
+    ## GCC and, on x86-64, with Clang; but Clang gives the frame pointer for it on
+    ## arm64, above which it may keep a local on Linux and Android, and an
+    ## address inside the frame on Windows. Clang's `__builtin_sponentry` is right
+    ## on ARM and exists only there.
+
+  proc frameTop(): pointer {.importc: "LCN_FRAME_TOP", header: frameTopC.}
+    ## [DECISIONS G1458] The stack pointer as it was when the function this is
+    ## written in was entered: all of that function's frame is below it.
+
 template enterForeignThread*() =
   ## [IMPL] Registers the calling thread with this library's Nim runtime;
   ## cheap after the first call on a thread. Under refc it also raises the
-  ## collector's stack bottom to this frame: refc scans only between the stack
-  ## pointer and the bottom it recorded, and a shared library's runtime starts
-  ## in a load-time constructor deeper in the stack than the calls that come
-  ## later. The bottom only ever widens, so a nested entry leaves the outer
-  ## frames scanned. Expand it in the entry's own frame.
+  ## collector's stack bottom to the top of this frame: refc scans only between
+  ## the stack pointer and the bottom it recorded, and a shared library's
+  ## runtime starts in a load-time constructor deeper in the stack than the
+  ## calls that come later. A local's address will not do: the compiler may
+  ## keep the entry's other locals above it, and what only they hold is then
+  ## freed while it is in use (G1458). The bottom only ever widens, so a nested
+  ## entry leaves the outer frames scanned. Expand it in the entry's own frame.
   setupForeignThreadGc()
   enterThread()
   foreignEntered = true
   when not defined(gcDestructors):
-    var entryStackBottom {.volatile, noinit.}: pointer
-    nimGC_setStackBottom(addr entryStackBottom)
+    nimGC_setStackBottom(frameTop())
 
 proc threadEntered*(): bool =
   ## [DECISIONS G466] Whether `enterForeignThread` ran on the calling thread:
