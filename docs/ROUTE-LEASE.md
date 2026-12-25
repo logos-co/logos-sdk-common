@@ -392,6 +392,10 @@ other, R4 included: a provider that restarts is opened again on the same binding
   goes on in the background, and calls no handler and no callback of the consumer from then on. Either writes one
   diagnostic line.
 - **Dropping the binding** (a destructor) does the same work and calls no callback: its owner may be half destroyed.
+- **A module's stop that finds a release unfinished** does the rest itself, before `_MODULE_destroy` returns, and calls
+  no callback of the consumer: the leases end without theirs, as for a drop. The asynchronous form's answer is not owed
+  then. An SDK may still give it where that runs nothing of the module. So whatever the consumer's end callbacks free,
+  its destroy must free too.
 - `connect_remote` waits for a release of the same instance that is still finishing, where it can.
 - **Under Mutual Runtime Enrollment** there is no deadline, and such a lease does not end by itself: once the binding's
   connection is lost each use fails, with `TRANSPORT_ERROR` in core.
@@ -418,9 +422,9 @@ These are the replacement hook (R6), the lease's end (R11) and a carried subscri
 - **Exactly once.** When a subscription's own end and the lease's meet, the consumer hears one of them, and no handler
   of that subscription starts after it.
 - **The route set's close waits for them [G1415].** It returns only when no hook and no end of one of its leases runs on
-  another thread, also of a lease that was closed before: whoever closes the set may then free what they use. Made in
-  one of them it waits for none that may be waiting for it, and neither does a second close made there, as the first may
-  be waiting for that one. A lease's own close waits for none.
+  another thread, also of a lease that was closed before: whoever closes the set may then free what they use, unless
+  that close was made in one of them. Made there it waits for none that may be waiting for it, and neither does a second
+  close made there, as the first may be waiting for that one. A lease's own close waits for none.
 - A close in the middle of an end stops the rest: the other subscriptions end without theirs, and the lease's end is not
   called.
 - **A close takes the hook and the end callback out,** with what they captured, on the thread that closes. The last user
