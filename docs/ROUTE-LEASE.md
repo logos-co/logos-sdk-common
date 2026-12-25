@@ -419,8 +419,8 @@ These are the replacement hook (R6), the lease's end (R11) and a carried subscri
   of that subscription starts after it.
 - **The route set's close waits for them [G1415].** It returns only when no hook and no end of one of its leases runs on
   another thread, also of a lease that was closed before: whoever closes the set may then free what they use. Made in
-  one of them it returns at once, and so does a second close made there, as the first may be waiting for that one. A
-  lease's own close waits for none.
+  one of them it waits for none that may be waiting for it, and neither does a second close made there, as the first may
+  be waiting for that one. A lease's own close waits for none.
 - A close in the middle of an end stops the rest: the other subscriptions end without theirs, and the lease's end is not
   called.
 - **A close takes the hook and the end callback out,** with what they captured, on the thread that closes. The last user
