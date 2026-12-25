@@ -190,11 +190,12 @@ descriptor, a handle's own end, or a refused call.
 - **A subscription's own end** goes to the consumer, once, and ends the carrying. The Runtime ends one, and leaves its
   handle, when the consumer may no longer receive that event [SPEC RUNTIME l.961], and reports that as the
   subscription's end with `NOT_AUTHORISED` [SPEC INTERFACE l.1482-1483]; an SDK's delivery bound and a
-  resubscription refused with a contract error are such ends too. A **handle's** end is never one
-  [SPEC INTERFACE l.1477], and is carried past.
+  resubscription refused with a contract error are such ends too. Of two that meet during a move, the consumer hears
+  the first one's code. A **handle's** end is never one [SPEC INTERFACE l.1477], and is carried past.
 - **No event is lost inside the SDK [G1412].** An SDK that queues events before it calls the handler delivers what the
   old subscription had already received, after it ended that one at the Runtime. It does not hold up the replacement
-  for it.
+  for it. What waits has one limit over all the handles it came from, also while one handler call lasts through many
+  replacements: past it the subscription ends as at the delivery bound.
 - **The replacement hook.** The lease calls it once for every new handle, after a renewal or a re-open, with the old
   handle and the new one. In it the consumer moves the subscriptions it made on a handle: it subscribes on the new
   handle, then ends the old subscription. Hooks
@@ -416,6 +417,10 @@ These are the replacement hook (R6), the lease's end (R11) and a carried subscri
   does otherwise there it does for every end, the Runtime's and the lease's alike.
 - **Exactly once.** When a subscription's own end and the lease's meet, the consumer hears one of them, and no handler
   of that subscription starts after it.
+- **The route set's close waits for them [G1415].** It returns only when no hook and no end of one of its leases runs on
+  another thread, also of a lease that was closed before: whoever closes the set may then free what they use. Made in
+  one of them it returns at once, and so does a second close made there, as the first may be waiting for that one. A
+  lease's own close waits for none.
 - A close in the middle of an end stops the rest: the other subscriptions end without theirs, and the lease's end is not
   called.
 - **A close takes the hook and the end callback out,** with what they captured, on the thread that closes. The last user
