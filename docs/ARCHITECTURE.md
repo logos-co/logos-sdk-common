@@ -289,7 +289,7 @@ sequenceDiagram
 
 ### The Route Lease
 
-[ROUTE-LEASE.md](ROUTE-LEASE.md) states, once for all three SDKs, how a consumer keeps a route alive (rules R1–R12, cited to RUNTIME §9.3.9–§9.3.16 by line, at `513c8faa`). This repository has no lease implementation: it has the rules, what the stand-in does for them (expiry, renewal in place, remote sessions, Open Admission), and the `lcn-conform consumer` rows `--lease`, `--lease-confined` and `--lease-remote`. Today only the C++ SDK has a lease (`RouteLease`); the Nim kit and Rust have none yet. The reference behaviour is `logosd-nim`'s `logos_daemon/cli/routes.nim`.
+[ROUTE-LEASE.md](ROUTE-LEASE.md) states, once for all three SDKs, how a consumer keeps a route alive (rules R1–R12, cited to RUNTIME §9.3.9–§9.3.16 by line, at `513c8faa`). This repository has no lease implementation: it has the rules, what the stand-in does for them (expiry, renewal in place, remote sessions, Open Admission), and the `lcn-conform consumer` rows `--lease`, `--lease-confined` and `--lease-remote`. Each of the three SDKs has a lease under these rules (`RouteLease`). The reference behaviour is `logosd-nim`'s `logos_daemon/cli/routes.nim`.
 
 ---
 

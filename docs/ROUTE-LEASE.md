@@ -11,9 +11,9 @@ choice. The reference is logosd's CLI, `logos_daemon/cli/routes.nim` (G348).
 
 | SDK | Lease | Since |
 |---|---|---|
-| C++ | `RouteLease` (`consumer.hpp`) | Basecamp Step 12 |
-| Nim kit | in work, under these rules | |
-| Rust | in work, under these rules | |
+| C++ | `RouteLease` (`consumer.hpp`) | `v0.2.0-rc` |
+| Nim kit | `RouteLease` (`kit/lease.nim`) | 0.3.0, after `v0.3.0-rc` |
+| Rust | `RouteLease` (`lease.rs`) | 0.2.0, after `v0.2.0-rc` |
 
 ## Why
 
