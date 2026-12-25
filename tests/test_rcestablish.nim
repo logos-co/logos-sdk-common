@@ -9,6 +9,11 @@ import results
 import logos_sdk_common/abi/cstatus
 import logos_sdk_common/codegen/common_types
 import logos_sdk_common/testing/rcestablish
+when defined(posix):
+  import logos_sdk_common/[cbor, commitment]
+  import logos_sdk_common/base/hex
+  import logos_sdk_common/iface/[accept, surface]
+  import logos_sdk_common/testing/standin/contracts
 
 func sel(b: uint8): seq[byte] =
   ## A method selector: 32 bytes [SPEC RUNTIME §9.3.2, route_access], the
@@ -98,3 +103,34 @@ suite "rcestablish: an establish_route request as the Runtime reads it [IMPL]":
     check noProviderReady().message == Opt.some("no selected provider is ready")
     check notAuthorised().code == ecNotAuthorised
     check notAuthorised().message == Opt.some("not authorised")
+
+when defined(posix): # as the stand-in
+  suite "standin/contracts: what a route of the stand-in carries [IMPL]":
+    test "[DECISIONS G1425] the selected contract alone, and not the interfaces whose documents its construction input holds":
+      const alert =
+        "_interface = \"alert\"\n\nalert.clear_request = {}\nalert.clear_response = {}\n\n" &
+        "alert.raised_event = {}\n"
+      let
+        iface = acceptContractSet(alert).tryGet.primary.root
+        set = acceptContractSet(
+          "_module = \"siren\"\n_implements = [h'" & toHex(iface) & "']\n\n" &
+            "siren.test_request = {}\nsiren.test_response = {}\n\nsiren.rang_event = {}\n",
+          [alert],
+        ).tryGet
+        own = set.primary.root
+        empty = encodeCbor(cborMap())
+      for (root, methodName, event, other, otherEvent) in [
+        (own, "test", "siren.rang_event", "clear", "alert.raised_event"),
+        (iface, "clear", "alert.raised_event", "test", "siren.rang_event"),
+      ]:
+        checkpoint methodName
+        var v =
+          routeValidator(encodeCbor(schemaResponse(set, root).tryGet), root).tryGet
+        check knowsMethod(addr v, methodName)
+        check requestFailure(addr v, methodName, empty).isNone
+        check knowsEvent(addr v, event)
+        check eventFailure(addr v, event, empty).isNone
+        check not knowsMethod(addr v, other)
+        check requestFailure(addr v, other, empty).get.code == ecMethodNotFound
+        check not knowsEvent(addr v, otherEvent)
+        check eventFailure(addr v, otherEvent, empty).isSome

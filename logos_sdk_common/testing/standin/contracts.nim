@@ -10,6 +10,7 @@
 
 {.push raises: [], gcsafe.}
 
+import std/sequtils
 import results
 import ../../iface/[payload, provider, surface]
 import ./core
@@ -22,13 +23,25 @@ type Cached = ref object ## a ref: its address stays while the cache grows
 
 var cache {.threadvar.}: seq[Cached]
 
+proc routeValidator*(
+    schema: openArray[byte], root: ContractRoot
+): Result[ContractValidator, string] =
+  ## What a route to the contract `root` carries, from its construction input.
+  ## [SPEC RUNTIME l.878-886; DECISIONS G1425] That contract alone: the input also
+  ## holds the documents of the interfaces it implements, and what they declare is
+  ## no part of the route, as in the Runtime.
+  let set = ?acceptSchemaResponse(schema, root, AcceptOptions(system: true))
+  var v = validator(set)
+  v.surface.methods.keepItIf(it.contract == root)
+  v.surface.events.keepItIf(it.contract == root)
+  ok(v)
+
 proc build(
     bytes: seq[byte], module: string, schema: bool, root: ContractRoot
 ): Result[ContractValidator, string] =
   {.cast(gcsafe).}:
     if schema:
-      let set = ?acceptSchemaResponse(bytes, root, AcceptOptions(system: true))
-      ok(validator(set))
+      routeValidator(bytes, root)
     else:
       let b = ?acceptCallSurfaceDescriptor(bytes, module)
       ok(validator(b))
