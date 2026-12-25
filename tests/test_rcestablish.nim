@@ -18,6 +18,7 @@ when defined(posix):
 const InChild = defined(posix) and not defined(ios) and not defined(android)
   ## A stage runs in a child process of this program
 when InChild:
+  import std/[atomics, os]
   import logos_sdk_common/abi/types
   import logos_sdk_common/testing/standin
   from logos_sdk_common/testing/standin/core import locked, stage
@@ -112,7 +113,9 @@ when InChild:
       outResp: ptr ptr UncheckedArray[uint8],
       outLen: ptr csize_t,
   ): LogosResult {.cdecl, gcsafe, raises: [].} =
-    ## Every method answers `{}`.
+    ## Every method answers `{}`. The boundary answers `logos.schema`, no module.
+    if $methodName == "schema":
+      return LogosResult(code: CErrorCode(ord(ecModule)))
     let buf = cast[ptr UncheckedArray[uint8]](allocShared0(1))
     buf[0] = 0xA0
     outResp[] = buf
@@ -123,6 +126,33 @@ when InChild:
   ) {.cdecl, gcsafe, raises: [].} =
     if not p.isNil:
       deallocShared(p)
+
+  proc sirenSubmit(
+      module: ptr LogosModuleContext, invocation: ptr LogosProviderInvocation
+  ) {.cdecl, gcsafe, raises: [].} =
+    ## A deferred surface that answers nothing.
+    discard
+
+  type Answered = object ## a prepared call's end
+    done: Atomic[bool]
+    code: CErrorCode
+    bytes: array[4096, uint8]
+    len: int
+
+  proc onAnswer(
+      userData: pointer,
+      res: LogosResult,
+      response: ptr UncheckedArray[uint8],
+      len: csize_t,
+      owner: LogosResponseOwner,
+  ) {.cdecl, gcsafe, raises: [].} =
+    let a = cast[ptr Answered](userData)
+    a.code = res.code
+    if not response.isNil and int(len) <= a.bytes.len:
+      a.len = int(len)
+      copyMem(addr a.bytes[0], response, a.len)
+      owner.release(owner.state)
+    a.done.store(true)
 
   proc onEvent(
       name: cstring, data: ptr UncheckedArray[uint8], len: csize_t, userData: pointer
@@ -178,6 +208,15 @@ when InChild:
           ).get.routes
           rc.vtable.releaseResponse(rc, answer, len)
 
+      proc materialize(
+          route: string, root: ContractRoot, h: ptr LogosRouteHandle
+      ): CErrorCode {.inject, used.} =
+        let schema = encodeCbor(schemaResponse(siren, root).tryGet)
+        var expected = root
+        rc.vtable.materializeRoute(
+          rc, cstring(route), addr expected, raw(schema), csize_t(schema.len), h
+        ).code
+
       body
 
   sirenCase "access list":
@@ -220,21 +259,14 @@ when InChild:
         mine & ": the other contract's method listed",
       )
       # Only the contract's own input and root materialize it.
-      proc materialize(root: ContractRoot, h: ptr LogosRouteHandle): CErrorCode =
-        let schema = encodeCbor(schemaResponse(siren, root).tryGet)
-        var expected = root
-        rc.vtable.materializeRoute(
-          rc, cstring(made[0].route), addr expected, raw(schema), csize_t(schema.len), h
-        ).code
-
       let wrong = (if root == sirenRoot: alert.root else: sirenRoot)
       var none = createShared(LogosRouteHandle)
       need(
-        materialize(wrong, none) == CErrorCode(ord(ecVersionMismatch)),
+        materialize(made[0].route, wrong, none) == CErrorCode(ord(ecVersionMismatch)),
         mine & ": the other contract's input",
       )
       let h = createShared(LogosRouteHandle)
-      need(materialize(root, h) == Fine, mine & ": materialized")
+      need(materialize(made[0].route, root, h) == Fine, mine & ": materialized")
       proc call(name: string): CErrorCode =
         var
           answer: ptr UncheckedArray[uint8]
@@ -268,6 +300,71 @@ when InChild:
       establish(unknown)[0] == CErrorCode(ord(ecNotReady)),
       "a contract that the provider does not expose",
     )
+
+  sirenCase "schema":
+    var
+      deferred = LogosAsyncProviderApi(submit: sirenSubmit)
+      answered = createShared(Answered)
+    for surface in ["dispatch", "deferred"]:
+      if surface == "deferred":
+        locked:
+          stage.providers[0].api = addr deferred
+      for root in [sirenRoot, alert.root]:
+        let
+          what =
+            surface & (if root == sirenRoot: ", the module" else: ", the interface")
+          expected = encodeCbor(schemaResponse(siren, root).tryGet)
+          h = createShared(LogosRouteHandle)
+        need(
+          materialize(establish(root)[2][0].route, root, h) == Fine,
+          what & ": materialized",
+        )
+        var
+          answer: ptr UncheckedArray[uint8]
+          len: csize_t
+        need(
+          h.vtable.call(h, "schema", raw([0xA0'u8]), 1, addr answer, addr len).code ==
+            Fine,
+          what & ": called",
+        )
+        need(@(answer.toOpenArray(0, int(len) - 1)) == expected, what & ": its answer")
+        h.vtable.releaseResponse(h, answer, len)
+        need(
+          h.vtable.call(h, "schema", raw([0x80'u8]), 1, addr answer, addr len).code ==
+            Invalid,
+          what & ": a request that is no logos.schema_request",
+        )
+        reset(answered[])
+        var
+          options = LogosAsyncOptions(
+            abiVersion: AsyncCallAbiVersion,
+            structSize: csize_t(sizeof(LogosAsyncOptions)),
+            hasTimeout: true,
+            timeoutMs: 5000,
+          )
+          callbacks = LogosAsyncCallbacks(
+            abiVersion: AsyncCallAbiVersion,
+            structSize: csize_t(sizeof(LogosAsyncCallbacks)),
+            complete: onAnswer,
+            userData: answered,
+          )
+          prepared: LogosAsyncCall
+        need(
+          h.vtable.prepareCall(
+            h, "schema", raw([0xA0'u8]), 1, addr options, addr callbacks, addr prepared
+          ).code == Fine,
+          what & ": prepared",
+        )
+        prepared.vtable.submit(addr prepared)
+        while not answered.done.load:
+          sleep(1)
+        prepared.vtable.release(addr prepared)
+        need(answered.code == Fine, what & ": a prepared call")
+        need(
+          @(answered.bytes.toOpenArray(0, answered.len - 1)) == expected,
+          what & ": a prepared call's answer",
+        )
+        h.vtable.release(h)
 
 suite "rcestablish: an establish_route request as the Runtime reads it [IMPL]":
   test "a valid request is read back as it was sent":
@@ -388,5 +485,10 @@ when InChild:
 
     test "[DECISIONS G1425] an interface of a module with a contract of its own has routes: the record, the access list, the input, the calls and the events are the interface's":
       let (_, c) = runOrders("interface route", {Order.runtime})[0]
+      checkpoint c.describe
+      check c.passed
+
+    test "[SPEC INTERFACE l.3246-3256] logos.schema answers with the documents of the route's contract, the interface's alone on a route to an interface, and never reaches the module":
+      let (_, c) = runOrders("schema", {Order.runtime})[0]
       checkpoint c.describe
       check c.passed

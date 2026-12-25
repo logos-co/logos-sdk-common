@@ -19,7 +19,9 @@
 ##   contract does not declare, a method of one of its interfaces too, is
 ##   INVALID_PARAMS (`contracts.accessRefusal`; RUNTIME l.3139-3141). A provider
 ##   is found by its own contract and by each interface it implements, and the
-##   route is for the one that was asked for (DECISIONS G1425).
+##   route is for the one that was asked for (DECISIONS G1425). An earlier
+##   contract that the module's surface keeps (`extends`) is not offered: a request
+##   for one is NOT_READY here, while the Runtime makes the route.
 ## - `materialize_route` checks, in the Runtime's order: the shape and the
 ##   construction input (INVALID_PARAMS), ownership (NOT_AUTHORISED), a revoked
 ##   route, readiness, the route's end code, then the roots (VERSION_MISMATCH)

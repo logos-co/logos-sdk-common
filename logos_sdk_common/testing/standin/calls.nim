@@ -11,6 +11,9 @@
 ##   selected contract (METHOD_NOT_FOUND); a revoked route is NOT_AUTHORISED;
 ##   the request is validated (INVALID_PARAMS, with its detail); then the
 ##   route and the provider must be ready (NOT_READY).
+## - [SPEC INTERFACE l.3246-3257] `logos.schema` is a method of every route. The
+##   stage answers it as the Runtime does, with the documents of the contract the
+##   route selected (`contracts.schemaAnswer`).
 ## - [row 3] Deadlines count from `submit` on the monotonic clock; a timeout
 ##   ends the call TIMEOUT, marks the invocation cancelled and asks a deferred
 ##   provider to cancel. Zero expires at `submit`, with no dispatch.
@@ -102,6 +105,9 @@ proc runDispatch*(
   ## [row 1, row 10] `_MODULE_dispatch` on this thread with the invocation
   ## current; the result and outputs checked together, the provider's buffer
   ## released at once with its `_MODULE_free`, and the response validated.
+  ## `logos.schema` is answered here and never reaches the module.
+  if bare == SchemaMethod:
+    return ok(schemaAnswer(h))
   var lib: Library
   var ctx: ptr LogosModuleContext
   locked:
@@ -196,7 +202,7 @@ proc runRouteCall(k: int) =
     let slot = claimSlot(suProvider, k)
     c.slot = slot
     fi = prepareFake(slot, bare, params, callerId(c.consumer))
-    deferred = not stage.providers[p].api.isNil
+    deferred = not stage.providers[p].api.isNil and bare != SchemaMethod
     stage.entryThread = here()
     stage.entryDeferred = deferred
     discard takeScripted(epWhileAdmitted, stage.handles[h].route)

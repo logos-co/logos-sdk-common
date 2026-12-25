@@ -155,8 +155,30 @@ proc handleValidator*(h: int): ptr ContractValidator =
   cache.add(Cached(key: key, v: v))
   result = addr cache[^1].v
 
+const SchemaMethod* = "schema"
+  ## `logos.schema` [SPEC INTERFACE l.3244-3247]: the boundary answers it, and no
+  ## contract declares a method of this name.
+
+proc schemaAnswer*(h: int): seq[byte] =
+  ## [SPEC INTERFACE l.3250-3257] The `logos.schema_response` of handle `h`'s
+  ## route, from its provider's call surface: the contract it selected and what is
+  ## needed to rebuild that one. For an interface that is the interface alone.
+  var bytes: seq[byte]
+  var module: string
+  var root: ContractRoot
+  locked:
+    let p = addr stage.providers[stage.handles[h].provider]
+    bytes = p.surface.bytes
+    module = $p.module
+    root = stage.handles[h].root
+  let b = acceptCallSurfaceDescriptor(bytes, module).valueOr:
+    fault("provider " & module & "'s call surface no longer accepts: " & error)
+  let v = schemaResponse(b, root).valueOr:
+    fault("provider " & module & " has no schema response for its route: " & error)
+  encodeCbor(v)
+
 proc knowsMethod*(v: ptr ContractValidator, bare: string): bool =
-  v.surface.findMethod(bare).isSome
+  bare == SchemaMethod or v.surface.findMethod(bare).isSome
 
 proc knowsEvent*(v: ptr ContractValidator, name: string): bool =
   v.surface.findEvent(name).isSome
@@ -166,6 +188,11 @@ proc requestFailure*(
 ): Opt[InvocationFailure] =
   ## [SPEC RUNTIME §4.1 l.833-841] METHOD_NOT_FOUND or INVALID_PARAMS with
   ## its detail, before provider code runs.
+  if bare == SchemaMethod:
+    # `logos.schema_request = {}`
+    if params != [0xA0'u8]:
+      return Opt.some(failure(ecInvalidParams, "not a logos.schema_request value"))
+    return Opt.none(InvocationFailure)
   let r = v[].checkParams(bare, params)
   if r.isErr:
     return Opt.some(toFailure(r.error))
