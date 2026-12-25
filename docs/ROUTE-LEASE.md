@@ -428,8 +428,8 @@ These are the replacement hook (R6), the lease's end (R11) and a carried subscri
 - **The lease calls none of them once the module's own destroy has run [G1409],** over a remote binding or over the
   module's own. In a confined module that holds for what is queued behind the destroy on the module's thread too. One
   that has begun by then goes on, and only the set's close waits for it: so a module whose destroy frees what they use
-  closes the set there first. A given clock is read as R3 says. The handlers of a subscription, its own end included,
-  are its route's, and may begin until the set is closed.
+  closes the set there first. A given clock is read no more either (R3). A subscription's handlers are its route's and
+  not the lease's: they, and its end when its own route reports it, may begin until the set is closed.
 - A close in the middle of an end stops the rest: the other subscriptions end without theirs, and the lease's end is not
   called.
 - **A close takes the hook and the end callback out,** with what they captured, on the thread that closes. The last user
