@@ -1,6 +1,6 @@
 ## Regenerate the committed language-neutral outputs of `logos-sdk-common`:
 ## C headers, binding descriptions (`.lcnbd`), canonical linker export lists
-## (`.exports`, `.map`), `lcn_storage_fetch_root.nim`, and the refused names'
+## (`.exports`, `.map`), bridge files (`.bridge`), `lcn_storage_fetch_root.nim`, and the refused names'
 ## fixtures (`testing/generated/bad_names/`, DECISIONS G1072).
 
 import std/os
@@ -33,6 +33,13 @@ for f in commonExportFixtures:
     stderr.writeLine f.fixtureName & ": " & r.error
     quit 1
   writeGenerated(f.fixturePath(descriptionFixtures), r.get)
+
+for f in bridgeFixtures:
+  let r = f.generated
+  if r.isErr:
+    stderr.writeLine f.module & ": " & r.error
+    quit 1
+  writeGenerated(f.fixturePath, r.get)
 
 let storageFetchRoot = generatedStorageFetchRoot()
 if storageFetchRoot.isErr:

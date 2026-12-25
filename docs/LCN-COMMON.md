@@ -1,6 +1,6 @@
 # `lcn-common`: Language-Neutral Schema, ABI, and Codegen CLI
 
-`lcn-common` (`lcn_common.nim`) is the command-line tool shipped by `logos-sdk-common`. It is the single, language-neutral implementation of the Logos Core schema acceptance rules, BLAKE3 commitment derivation, forward and reverse C ABI mappings, binding-description emission (`.lcnbd`), canonical linker export lists, `direct_static` symbol registration tables, and Nim C-callback thread-safety linting.
+`lcn-common` (`lcn_common.nim`) is the command-line tool shipped by `logos-sdk-common`. It is the single, language-neutral implementation of the Logos Core schema acceptance rules, BLAKE3 commitment derivation, forward and reverse C ABI mappings, binding-description emission (`.lcnbd`), canonical linker export lists, `direct_static` symbol registration tables, host-app bridge files, and Nim C-callback thread-safety linting.
 
 Spec references in this document refer to `logos-lips` at the pinned baseline in `logos_sdk_common/pins.nim` (`6cac8335`, `LOGOS_C_MAPPING_REVISION 4u`, `LOGOS_RUNTIME_HOST_ABI_VERSION 1u`):
 - `INTERFACE` — `spec-module-interface.md`
@@ -30,6 +30,9 @@ In the Logos SDK architecture (`DECISIONS G341, G600, G601; I180`), language SDK
            |                                       +---> logos-sdk-nim  (lcn-gen)
            |                                       +---> logos-sdk-rust (logos-sdk-gen)
            |                                       +---> logos-sdk-cpp  (logos-cpp-gen)
+           |                                       +---> lcn-common bridge ---> <module>.bridge
+           |                                               (for an SDK's bridge generator and
+           |                                                logos-core-nim's permission rules)
            |
            +---> lcn-common exports ------> <stem>.exports (ld64) + <stem>.map (GNU/lld)
                                                    |
@@ -340,7 +343,38 @@ An embedding host links the module library plus `<NAME>_static.c` and passes `&l
 
 ---
 
-### 3.8 `lint-callbacks` — Foreign-Thread C-Callback Linter (`DECISIONS G464–G467`)
+### 3.8 `bridge` — What a Host-App Bridge Needs (`DECISIONS G1420, G1421`)
+
+```sh
+lcn-common bridge [--out:DIR] --module:NAME --bind:BINDING [--bind:BINDING]... \
+                  [--runtime-control:METHOD[,METHOD]...]
+```
+
+An app that contains the Runtime calls other modules through a small module of its own that only consumes, the **bridge**. The bridge's code asks for routes, and the app's permission rules allow them. The two must agree exactly: a Runtime refuses a route that asks for one method more than the rules allow. This command writes the one file from which both are generated, `<NAME>.bridge`. An SDK's generator reads it for the code, and `logos-core-nim` for the rules.
+
+`BINDING` is `ALIAS=FILE.lcnbd[,reach=REACH][,methods=NAME,...][,events=NAME,...]`, one for each contract the app uses:
+
+```sh
+lcn-common bridge --module:app_bridge --out:gen \
+  --bind:counter=gen/counter_module.lcnbd \
+  --bind:tally=gen/tally_module.lcnbd,methods=record_batch \
+  --runtime-control:list_modules
+```
+
+- **`ALIAS`** is what the app calls the binding: lowercase words joined by single underscores, at most 64 bytes. Two aliases that differ only in underscores are refused, because Nim reads them as one name.
+- **`FILE.lcnbd`** is the description of the contract (`describe`). A binding takes that one contract. An interface that the module implements needs a binding of its own, by the interface's description, because a route to the module's contract does not carry it (`RUNTIME` l.878-886; `DECISIONS G1425`). It is also how a module without a contract of its own is bound. Two bindings cannot name one contract: in version 1 of the format a bridge has one provider for each, so an app that uses one interface at two modules can bind it for one of them only.
+- **`reach`** says how far the provider may be: `local` (the default), `facade` (another Runtime, behind this Runtime's facade) or `open-admission` (another Runtime that admits the app without enrolling it).
+- **`methods` and `events`** narrow what the binding takes, each its own list. Without one, it takes all of the contract. An empty list (`events=`) takes none. A method is named as on the wire (`read`), an event by its whole identifier (`meter.changed_event`).
+- **Marked payloads:** no route to another Runtime carries a method whose request or response is marked `_sensitive`. A `facade` or `open-admission` binding leaves these methods out, and the command prints the name of each. Asking for one by name is an error.
+- **`--runtime-control`** names the Runtime Control methods that the app itself calls. `establish_route`, `renew_route` and `close_route` are refused here: every bridge has them for its own routes.
+
+**The file** is one deterministic-CBOR value of `logos_sdk_common/codegen/bridge.cddl` (`format: "logos-host-bridge"`, `version: 1`). It holds the module's name and, for each binding, the alias, the contract's commitment, the reach, and the declaration roots of its methods and events. It holds no path, instance id, Runtime id or address, which belong to the app's configuration. `codegen/bridge.nim` writes it (`encodeBridge`) and reads it (`readBridge`), and applies the same rules both times. A reader refuses a version it does not know.
+
+**For a reader in another language:** `logos_sdk_common/codegen/lcn_NS_bridge.lcnbd` is the format's own description, and `logos_sdk_common/testing/generated/app_bridge.bridge` is a committed example with every reach. Each reader reads it in its own tests.
+
+---
+
+### 3.9 `lint-callbacks` — Foreign-Thread C-Callback Linter (`DECISIONS G464–G467`)
 
 ```sh
 lcn-common lint-callbacks [--self-test] [PATH...]

@@ -1,6 +1,7 @@
 # Which suites run on a phone; tools/mobile.py documents the form and checks it.
 android,ios test_abi run
 android,ios test_blake3 run
+android,ios test_bridge run
 android,ios test_call_surface run
 android,ios test_cbor run
 android,ios test_cddl run

@@ -7,7 +7,7 @@ import results
 import logos_sdk_common/pins
 import logos_sdk_common/cbor
 import logos_sdk_common/iface/[accept, surface]
-import logos_sdk_common/codegen/exports
+import logos_sdk_common/codegen/[bridge, describe, exports]
 import logos_sdk_common/testing/fixturegen_common
 
 export fixturegen_common
@@ -18,6 +18,7 @@ const
   storageFetchDocument* = contractDir & "/lcn_storage_fetch.cddl"
   storageFetchRootPath* = contractGeneratedDir & "/lcn_storage_fetch_root.nim"
   formatDocument* = "logos_sdk_common/codegen/description.cddl"
+  bridgeFormatDocument* = "logos_sdk_common/codegen/bridge.cddl"
 
 # Under the package's root at run time (`repopaths.rootIn`), so no constants.
 let
@@ -79,6 +80,11 @@ let descriptionFixtures* = [
     file: "lcn_NS_description.lcnbd",
     home: commonDescriptionHome,
     primary: formatDocument,
+  ),
+  DescriptionFixture(
+    file: "lcn_NS_bridge.lcnbd",
+    home: commonDescriptionHome,
+    primary: bridgeFormatDocument,
   ),
   DescriptionFixture(
     file: "logos_runtime_control.lcnbd",
@@ -189,6 +195,50 @@ const commonExportFixtures* = [
   CommonExportFixture(description: "conform_probe_module.lcnbd", kind: elDarwin),
   CommonExportFixture(description: "conform_probe_module.lcnbd", kind: elGnu),
 ]
+
+type BridgeFixture* = object
+  ## [DECISIONS G1420] A committed `.bridge` file. It is packaged: each program that
+  ## reads the format reads this same file in its own suite.
+  module*: string
+  binds*: seq[string] ## as `--bind` takes them, each path a name in `generatedDir`
+  runtimeControl*: seq[string]
+
+const bridgeFixtures* = [
+  BridgeFixture(
+    module: "app_bridge",
+    binds: @[
+      # every reach; a contract that implements an interface, whose method is not in
+      # it; an interface by itself; a method that is left out for its marked
+      # payloads; a contract without methods, and a list that takes none
+      "meter=meter_module.lcnbd", "sensor=sensor_module.lcnbd",
+      "ledger=ledger_module.lcnbd,reach=facade",
+      "far_beacon=beacon_module.lcnbd,reach=open-admission",
+      "probe=conform_probe.lcnbd,methods=counts,events=",
+    ],
+    runtimeControl: @["set_provider_export", "list_modules"],
+  )
+]
+
+proc bindArgument*(f: BridgeFixture, i: int): string =
+  ## `f`'s `i`-th `--bind` with its description's whole path.
+  let eq = f.binds[i].find('=')
+  f.binds[i][0 .. eq] & generatedDir / f.binds[i][eq + 1 .. ^1]
+
+proc generated*(f: BridgeFixture): Result[string, string] =
+  ## The file `lcn-common bridge` writes for `f` now.
+  try:
+    var bindings: seq[BridgeBinding]
+    for i in 0 ..< f.binds.len:
+      let r = ?parseBind(f.bindArgument(i))
+      let data = readFile(r.path)
+      let (d, _) = ?readDescription(data.toOpenArrayByte(0, data.high))
+      bindings.add((?bindingOf(r, d)).binding)
+    ok(asText(?encodeBridge(?makeBridge(f.module, bindings, f.runtimeControl))))
+  except IOError as e:
+    err(e.msg)
+
+proc fixturePath*(f: BridgeFixture): string =
+  generatedDir / f.module & BridgeExt
 
 proc generatedStorageFetchRoot*(): Result[string, string] =
   ## [DECISIONS G395] `lcn.storage_fetch`'s schema root, computed from its document by the

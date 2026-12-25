@@ -1,0 +1,54 @@
+; lcn.bridge: what a host-app bridge needs, format version 1 (DECISIONS G1420).
+; `lcn-common bridge` writes one from the binding descriptions of the contracts
+; the app uses: one Logos deterministic-CBOR lcn.bridge.bridge, the file
+; <module>.bridge.
+;
+; A bridge is the small module through which an app that contains the Runtime
+; calls other modules. It only consumes. Two programs read this file: an SDK's
+; generator, which writes the module's code, and logos-core-nim, which writes
+; the permission rules. A Runtime refuses a route that asks for one method more
+; than its rules allow, so both must come from one list. Each reader refuses a
+; version it does not know.
+;
+; The file says what the app needs and never where it is: it holds no path,
+; instance id, Runtime id or address. Those belong to the app's configuration.
+;
+; Every array is a set: strictly ascending by its elements' deterministic-CBOR
+; bytes. The rules this schema cannot express (order, names, what a set must
+; hold) are applied when a file is written and again when it is read
+; (codegen/bridge.nim).
+lcn.bridge.bridge = {
+  format: "logos-host-bridge",
+  version: 1,
+  ; the bridge's runtime module name
+  module: tstr .size (1..64),
+  ; at least one, by alias
+  bindings: [* lcn.bridge.binding],
+  ; bare names of the Runtime Control methods the app itself calls. The three
+  ; that every bridge needs for its routes (establish_route, renew_route,
+  ; close_route) are never listed: the bridge alone makes those calls.
+  runtime_control: [* tstr .size (1..128)],
+}
+
+; One contract the app uses. Two bindings never name one contract: in this
+; version a bridge has one provider for each, also for an interface that two
+; modules implement.
+lcn.bridge.binding = {
+  ; what the app calls it: an identifier's form in every SDK's language. It may
+  ; be a keyword of one, which that generator escapes as it does a method's name
+  alias: tstr .size (1..64),
+  contract: logos.schema_commitment,
+  ; how far the provider may be: in this Runtime; behind this Runtime's facade
+  ; for another Runtime; or on another Runtime, reached by Open Admission. A
+  ; route to another Runtime carries no method with a marked payload, so the
+  ; last two list none.
+  reach: "local" / "facade" / "open-admission",
+  ; declaration roots, as a route's `methods` and its event lists name them
+  ; (RUNTIME l.3136), of this contract alone: a route carries the one contract it
+  ; selected (RUNTIME l.878-886; DECISIONS G1425). An interface that a module
+  ; implements is a contract of its own, with a binding of its own, so one
+  ; provider may have several bindings. At least one of the two lists is not
+  ; empty.
+  methods: [* bstr .size 32],
+  events: [* bstr .size 32],
+}

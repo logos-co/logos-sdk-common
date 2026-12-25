@@ -9,6 +9,8 @@
 ## - `exports`: canonical linker export lists (`.exports`, `.map`) for a module binding
 ## - `static-table`: a module's linker list as a `direct_static` symbol table
 ##   (`<module>_static.h`, `<module>_static.c`; RUNTIME §13.3, LOADER §3)
+## - `bridge`: what an app's bridge module needs from other modules
+##   (`<module>.bridge`; DECISIONS G1420)
 ## - `lint-callbacks`: foreign-thread C-callback lint (DECISIONS G464-G467)
 
 import std/[os, parseopt, strutils]
@@ -16,7 +18,8 @@ import results
 import logos_sdk_common/base/hex
 import logos_sdk_common/iface/[accept, cmap, rmap]
 import
-  logos_sdk_common/codegen/[cblint, describe, exports, hostgen, sdkroot, statictable]
+  logos_sdk_common/codegen/
+    [bridge, cblint, describe, exports, hostgen, sdkroot, statictable]
 
 const usage = """
 Usage:
@@ -40,6 +43,12 @@ Usage:
       LIST is the module's linker export list: an ld64 list (.exports, or .exp as
       the C++ SDK names it) or a GNU version script (.map), told by its extension.
       Writes NAME_static.h and NAME_static.c. ID defaults to NAME.
+  lcn-common bridge [--out:DIR] --module:NAME --bind:BINDING [--bind:BINDING]...
+                    [--runtime-control:METHOD[,METHOD]...]
+      BINDING is ALIAS=FILE.lcnbd[,reach=REACH][,methods=NAME,...][,events=NAME,...].
+      REACH is local (the default), facade or open-admission. Without methods= or
+      events= the binding takes all of them, and methods= alone takes none.
+      Writes NAME.bridge.
   lcn-common lint-callbacks [--self-test] [PATH...]
 """
 
@@ -299,6 +308,45 @@ proc staticTableCommand*(
     return fail(list & ": " & error)
   writeAll(outDir, @[(t.headerName, t.header), (t.sourceName, t.source)])
 
+proc bridgeCommand*(
+    module: string, binds, runtimeControl: seq[string], outDir: string
+): int =
+  ## [IMPL] (DECISIONS G1420, G1421) `lcn-common bridge`: `<module>.bridge` from the
+  ## descriptions of the contracts an app uses.
+  if module.len == 0:
+    return fail("bridge needs --module\n" & usage)
+  if binds.len == 0:
+    return fail("bridge needs a --bind\n" & usage)
+  var bindings: seq[BridgeBinding]
+  var notes: seq[string]
+  for text in binds:
+    let r = parseBind(text).valueOr:
+      return fail(error)
+    let data =
+      try:
+        readFile(r.path)
+      except CatchableError as e:
+        return fail("cannot read " & r.path & ": " & e.msg)
+    let (d, _) = readDescription(data.toOpenArrayByte(0, data.high)).valueOr:
+      return fail(r.path & ": " & error)
+    let (b, leftOut) = bindingOf(r, d).valueOr:
+      return fail(error)
+    bindings.add(b)
+    for m in leftOut:
+      notes.add(
+        "left out of " & r.alias & ": " & m & ", which has a marked payload (reach " &
+          $r.reach & ")"
+      )
+  let b = makeBridge(module, bindings, runtimeControl).valueOr:
+    return fail(error)
+  let bytes = encodeBridge(b).valueOr:
+    return fail(error)
+  let code = writeAll(outDir, @[(module & BridgeExt, bytes.asText)])
+  if code == 0:
+    for n in notes:
+      echo n
+  code
+
 proc lintCallbacksCommand*(lintSelfTest: bool, paths: seq[string]): int =
   if lintSelfTest:
     let failed = selfTest()
@@ -344,6 +392,7 @@ proc main(): int =
     common = false
     check = ""
     binding = ""
+    binds, runtimeControl: seq[string]
   for kind, key, val in getopt():
     case kind
     of cmdArgument:
@@ -391,6 +440,10 @@ proc main(): int =
         check = val
       of "binding":
         binding = val
+      of "bind":
+        binds.add(val)
+      of "runtime-control":
+        runtimeControl.add(val.split(','))
       of "help", "h":
         echo usage
         return 0
@@ -429,6 +482,11 @@ proc main(): int =
     return fail("--self-test applies to lint-callbacks only\n" & usage)
   if binding.len > 0 and command != "static-table":
     return fail("--binding applies to static-table only\n" & usage)
+  if (binds.len > 0 or runtimeControl.len > 0) and command != "bridge":
+    return fail("--bind and --runtime-control apply to bridge only\n" & usage)
+  if command == "bridge" and
+      (primary.len > 0 or interfaces.len > 0 or supporting.len > 0 or opts.system):
+    return fail("bridge takes its contracts with --bind\n" & usage)
   if command == "static-table" and (interfaces.len > 0 or supporting.len > 0):
     return fail(
       "static-table takes a linker list, not --interface or --supporting\n" & usage
@@ -462,6 +520,8 @@ proc main(): int =
     )
   of "static-table":
     staticTableCommand(primary, module, binding, opts.system, outDir)
+  of "bridge":
+    bridgeCommand(module, binds, runtimeControl, outDir)
   of "exports":
     exportsCommand(
       primary, module, interfaces, supporting, extends, live, asyncApi, opts.system,
