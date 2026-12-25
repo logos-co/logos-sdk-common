@@ -12,8 +12,15 @@ import logos_sdk_common/testing/rcestablish
 when defined(posix):
   import logos_sdk_common/[cbor, commitment]
   import logos_sdk_common/base/hex
-  import logos_sdk_common/iface/[accept, surface]
+  import logos_sdk_common/iface/[accept, provider, surface]
   import logos_sdk_common/testing/standin/contracts
+
+const InChild = defined(posix) and not defined(ios) and not defined(android)
+  ## A stage runs in a child process of this program
+when InChild:
+  import logos_sdk_common/abi/types
+  import logos_sdk_common/testing/standin
+  from logos_sdk_common/testing/standin/core import locked, stage
 
 func sel(b: uint8): seq[byte] =
   ## A method selector: 32 bytes [SPEC RUNTIME §9.3.2, route_access], the
@@ -59,6 +66,91 @@ proc refusal(req: LogosNSRuntimeControlEstablishRouteRequest): InvocationFailure
     r.error
   else:
     InvocationFailure()
+
+when defined(posix):
+  const AlertDoc =
+    "_interface = \"alert\"\n\nalert.clear_request = {}\nalert.clear_response = {}\n\n" &
+    "alert.raised_event = {}\n"
+  let
+    alert = acceptContractSet(AlertDoc).tryGet.primary
+    siren = acceptBinding(
+      "siren",
+      Opt.some(
+        "_module = \"siren\"\n_implements = [h'" & toHex(alert.root) & "']\n\n" &
+          "siren.test_request = {}\nsiren.test_response = {}\n\nsiren.rang_event = {}\n"
+      ),
+      [AlertDoc],
+    ).tryGet
+    sirenRoot = siren.primary.get.root
+
+  proc rootOf(c: Contract, name: string): seq[byte] =
+    @(declarationRoot(c.model, c.model.find(name).get))
+
+  proc access(
+      methods, publish, subscribe = Opt.none(seq[seq[byte]])
+  ): LogosNSRuntimeControlRouteAccess =
+    LogosNSRuntimeControlRouteAccess(
+      methods: methods, publish_events: publish, subscribe_events: subscribe
+    )
+
+when InChild:
+  proc sirenName(): cstring {.cdecl, gcsafe, raises: [].} =
+    "siren"
+
+  var sirenBytes: seq[byte] ## the child's main thread only
+
+  proc sirenSurface(outLen: ptr csize_t): ptr uint8 {.cdecl, gcsafe, raises: [].} =
+    {.cast(gcsafe).}:
+      outLen[] = csize_t(sirenBytes.len)
+      addr sirenBytes[0]
+
+  standinCase "access list":
+    # `establish_route` over the binding a consumer's init gets; nothing is started.
+    sirenBytes = callSurfaceDescriptor(siren).tryGet
+    let
+      s = newStage(order)
+      lib = Library(name: sirenName, callSurface: sirenSurface)
+    discard s.provider(lib)
+    discard s.consumer(lib)
+    locked:
+      stage.providers[0].started = true
+    var n = 0
+    proc establish(a: LogosNSRuntimeControlRouteAccess): (CErrorCode, string) =
+      inc n
+      var req = request(root = @sirenRoot)
+      req.request_key = "k" & $n
+      req.access = a
+      let bytes = req.encode().get
+      let rc = addr stage.consumers[0].binding
+      var
+        answer: ptr UncheckedArray[uint8]
+        len: csize_t
+      let r = rc.vtable.call(
+        rc,
+        "establish_route",
+        cast[ptr UncheckedArray[uint8]](unsafeAddr bytes[0]),
+        csize_t(bytes.len),
+        addr answer,
+        addr len,
+      )
+      result = (r.code, (if r.message.isNil: "" else: $r.message))
+      if not answer.isNil:
+        rc.vtable.releaseResponse(rc, answer, len)
+
+    let
+      ok = CErrorCode(ord(ecOk))
+      bad = CErrorCode(ord(ecInvalidParams))
+    need(establish(access())[0] == ok, "no list")
+    let own = access(methods = Opt.some(@[rootOf(siren.primary.get, "siren.test")]))
+    need(establish(own)[0] == ok, "the contract's own method")
+    let other = access(methods = Opt.some(@[rootOf(alert, "alert.clear")]))
+    need(
+      establish(other) == (
+        bad, "a method root is not a method of the selected contract"
+      ),
+      "the interface's method",
+    )
+    need(stage.nRoutes == 2, "a refused request makes no route")
 
 suite "rcestablish: an establish_route request as the Runtime reads it [IMPL]":
   test "a valid request is read back as it was sent":
@@ -107,17 +199,9 @@ suite "rcestablish: an establish_route request as the Runtime reads it [IMPL]":
 when defined(posix): # as the stand-in
   suite "standin/contracts: what a route of the stand-in carries [IMPL]":
     test "[DECISIONS G1425] the selected contract alone, and not the interfaces whose documents its construction input holds":
-      const alert =
-        "_interface = \"alert\"\n\nalert.clear_request = {}\nalert.clear_response = {}\n\n" &
-        "alert.raised_event = {}\n"
       let
-        iface = acceptContractSet(alert).tryGet.primary.root
-        set = acceptContractSet(
-          "_module = \"siren\"\n_implements = [h'" & toHex(iface) & "']\n\n" &
-            "siren.test_request = {}\nsiren.test_response = {}\n\nsiren.rang_event = {}\n",
-          [alert],
-        ).tryGet
-        own = set.primary.root
+        own = sirenRoot
+        iface = alert.root
         empty = encodeCbor(cborMap())
       for (root, methodName, event, other, otherEvent) in [
         (own, "test", "siren.rang_event", "clear", "alert.raised_event"),
@@ -125,7 +209,7 @@ when defined(posix): # as the stand-in
       ]:
         checkpoint methodName
         var v =
-          routeValidator(encodeCbor(schemaResponse(set, root).tryGet), root).tryGet
+          routeValidator(encodeCbor(schemaResponse(siren, root).tryGet), root).tryGet
         check knowsMethod(addr v, methodName)
         check requestFailure(addr v, methodName, empty).isNone
         check knowsEvent(addr v, event)
@@ -134,3 +218,53 @@ when defined(posix): # as the stand-in
         check requestFailure(addr v, other, empty).get.code == ecMethodNotFound
         check not knowsEvent(addr v, otherEvent)
         check eventFailure(addr v, otherEvent, empty).isSome
+
+    test "[DECISIONS G1425] an access list that names what the route's contract does not declare is INVALID_PARAMS, an interface's method or event among them":
+      let
+        own = siren.primary.get
+        schema = rootOf(Contract(model: siren.context.commonModel), "logos.schema")
+        NoMethod = "a method root is not a method of the selected contract"
+        NoEvent = "an event root is not an event of the selected contract"
+      for (root, mine, other) in [
+        (
+          sirenRoot,
+          (own, "siren.test", "siren.rang_event"),
+          (alert, "alert.clear", "alert.raised_event"),
+        ),
+        (
+          alert.root,
+          (alert, "alert.clear", "alert.raised_event"),
+          (own, "siren.test", "siren.rang_event"),
+        ),
+      ]:
+        let
+          (c, m, e) = mine
+          (oc, om, oe) = other
+          meth = rootOf(c, m)
+          event = Opt.some(@[rootOf(c, e)])
+        for good in [
+          access(),
+          access(methods = Opt.some(newSeq[seq[byte]]())),
+          access(methods = Opt.some(@[meth, schema])),
+          access(Opt.some(@[meth]), event, event),
+        ]:
+          check siren.accessRefusal(root, good).isNone
+        for (a, message) in [
+          (access(methods = Opt.some(@[meth, rootOf(oc, om)])), NoMethod),
+          (access(methods = Opt.some(@[sel(1)])), NoMethod),
+          (access(methods = event), NoMethod),
+          (access(publish = Opt.some(@[rootOf(oc, oe)])), NoEvent),
+          (access(subscribe = Opt.some(@[rootOf(oc, oe)])), NoEvent),
+          (access(subscribe = Opt.some(@[meth])), NoEvent),
+        ]:
+          let r = siren.accessRefusal(root, a)
+          require r.isSome
+          check r.get.code == ecInvalidParams
+          check r.get.message == Opt.some(message)
+
+when InChild:
+  suite "standin: establish_route [IMPL]":
+    test "[DECISIONS G1425] the stand-in's binding refuses such a list and makes no route":
+      let (_, c) = runOrders("access list", {Order.runtime})[0]
+      checkpoint c.describe
+      check c.passed

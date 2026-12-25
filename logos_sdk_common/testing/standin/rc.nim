@@ -15,7 +15,9 @@
 ##   NOT_READY [SPEC RUNTIME l.3063], whatever the cardinality, unless the
 ##   script sets the number of routes: `rcestablish`, shared with
 ##   lcn-conform's route-refusing binding (Fable's conform-route-refusal
-##   decision, B7 and S1).
+##   decision, B7 and S1). An access list that names what the provider's
+##   contract does not declare, a method of one of its interfaces too, is
+##   INVALID_PARAMS (`contracts.accessRefusal`; RUNTIME l.3139-3141).
 ## - `materialize_route` checks, in the Runtime's order: the shape and the
 ##   construction input (INVALID_PARAMS), ownership (NOT_AUTHORISED), a revoked
 ##   route, readiness, the route's end code, then the roots (VERSION_MISMATCH)
@@ -70,7 +72,7 @@ import ../../contracts/rc_types
 import ../../iface/surface
 from ../kitruntime import runtimeId
 import ../[rcestablish, sdk_mirrored_names]
-import ./[calls, core, ends, events, route, witness]
+import ./[calls, contracts, core, ends, events, route, witness]
 
 const
   Served =
@@ -351,6 +353,10 @@ proc establish(
     # routes answers with none.
     if matches.len == 0 and sc.establishRoutes != 0:
       return err(noProviderReady())
+    if matches.len > 0:
+      let refusal = accessRefusal(matches[0], req.access)
+      if refusal.isSome:
+        return err(refusal.get)
     for i in 0 ..< n:
       let r = newRoute(c, matches[i mod matches.len], sc.establishState, admission)
       stage.routes[r].expiresAt = expiry

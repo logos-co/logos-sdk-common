@@ -2,7 +2,8 @@
 ## 10) [IMPL]. The stage checks against what the Runtime checks against, with
 ## the same functions: a provider's call surface accepted through
 ## `iface/provider`, and a route's construction input accepted as
-## `materialize_route` accepts it (`iface/surface.acceptSchemaResponse`).
+## `materialize_route` accepts it (`iface/surface.acceptSchemaResponse`). A
+## route's access list is checked against the contract it is for, too.
 ##
 ## Validators are GC'd, so each thread builds its own from the shared bytes
 ## the first time it needs one, and keeps it in a thread variable: the stage
@@ -12,7 +13,9 @@
 
 import std/sequtils
 import results
-import ../../iface/[payload, provider, surface]
+import ../../commitment
+import ../../contracts/rc_types
+import ../../iface/[accept, payload, provider, surface]
 import ./core
 
 export payload, results
@@ -35,6 +38,54 @@ proc routeValidator*(
   v.surface.methods.keepItIf(it.contract == root)
   v.surface.events.keepItIf(it.contract == root)
   ok(v)
+
+proc accessRefusal*(
+    b: ModuleBinding, root: ContractRoot, a: LogosNSRuntimeControlRouteAccess
+): Opt[InvocationFailure] =
+  ## [SPEC RUNTIME l.3139-3141; DECISIONS G1425] INVALID_PARAMS for an access list
+  ## that names what the contract `root` of the provider `b` does not declare, an
+  ## interface's method or event among them, with the Runtime's messages (core
+  ## `routes.checkAccessRoots`). A method list may also hold the root of a
+  ## well-known method.
+  let ctx = b.context
+  var methods, events: seq[seq[byte]]
+  for d in ctx.commonModel.methods:
+    methods.add(@(declarationRoot(ctx.commonModel, d)))
+  for c in b.documents:
+    if c.root == root:
+      for d in c.model.declarations:
+        case d.kind
+        of dkMethod:
+          methods.add(@(declarationRoot(c.model, d)))
+        of dkEvent:
+          events.add(@(declarationRoot(c.model, d)))
+        else:
+          discard
+  if a.methods.get(@[]).anyIt(it notin methods):
+    return Opt.some(
+      failure(ecInvalidParams, "a method root is not a method of the selected contract")
+    )
+  for list in [a.publish_events, a.subscribe_events]:
+    if list.get(@[]).anyIt(it notin events):
+      return Opt.some(
+        failure(
+          ecInvalidParams, "an event root is not an event of the selected contract"
+        )
+      )
+  Opt.none(InvocationFailure)
+
+proc accessRefusal*(
+    p: int, a: LogosNSRuntimeControlRouteAccess
+): Opt[InvocationFailure] =
+  ## Under the lock: as above, for a route to provider `p`'s contract.
+  if a.methods.isNone and a.publish_events.isNone and a.subscribe_events.isNone:
+    return
+  let
+    x = addr stage.providers[p]
+    module = $x.module
+    b = acceptCallSurfaceDescriptor(x.surface.bytes, module).valueOr:
+      fault("provider " & module & "'s call surface no longer accepts: " & error)
+  b.accessRefusal(x.root, a)
 
 proc build(
     bytes: seq[byte], module: string, schema: bool, root: ContractRoot
