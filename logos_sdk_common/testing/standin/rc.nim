@@ -52,7 +52,11 @@
 ##   key reused with the same request answers that result again, and makes,
 ##   renews or revives nothing; with another request it is INVALID_PARAMS. A
 ##   replayed record leaves `invocation` out, and a remote renewal's replayed
-##   session is `unconfirmed` (l.3317, l.3632 at `513c8faa`).
+##   session is `unconfirmed` (l.3317, l.3632 at `513c8faa`). [IMPL] A retained
+##   result is found by consumer and key alone. A Runtime scopes a key by its
+##   own instance and by the admission too (l.3308-3309 at `513c8faa`), so a key
+##   used on the module's own binding and again on an acquired one is a reuse
+##   here only.
 ##
 ## Line numbers in the ROUTE-LEASE R10 notes here and in the other parts of the
 ## stand-in are those of `513c8faa`.

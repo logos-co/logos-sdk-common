@@ -1899,6 +1899,14 @@ when defined(posix):
       leaseStat(watchProbe(x.st, x.c, 44).note, "attempts") == 1,
       "TRANSPORT_ERROR was retried",
     )
+    # What the meter counted, whatever the probe says: the stage did not run the
+    # read that the end met, so this one is the third.
+    let n = watchProbe(x.st, x.c, 41, channel = 20, value = uint64(x.t0 + V))
+    x.ok(n.code == 0, "the read after TRANSPORT_ERROR answered " & $n.code)
+    x.ok(
+      n.value == 3,
+      "the meter ran " & $n.value & " reads, not 3: TRANSPORT_ERROR was retried",
+    )
 
   proc rowNoExtension(x: LeaseCase, due: int64) =
     # R2, R10: a renewal need not extend `expires_at`, which is the authority's

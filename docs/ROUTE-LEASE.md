@@ -32,6 +32,8 @@ continued [SPEC RUNTIME l.3598-3643]. So a lease makes a new handle only when th
 
 - The request that opened the route: contract root, schema response, access, provider selector. Cardinality is
   `single`: a lease is one route [IMPL].
+- **One contract.** An interface that a module implements is a contract of its own: a consumer that uses it holds a
+  lease for it, beside the one for the module's own contract [SPEC RUNTIME l.418, l.877-879].
 - The route identifier, the **end** the lease counts to (R2) and the **validity**: that end minus the time when the
   lease learned it (at the open, the re-open or the renewal).
 - The current handle, and the handles it replaced that are not released yet (R5).
@@ -247,8 +249,9 @@ descriptor, a handle's own end, or a refused call.
   back to the module's thread as a posted task. If no thread can be started the use answers `NOT_READY`; it never
   falls back to the module's thread.
 - **Nothing on the module's thread waits for that thread.** Closing the lease or its set returns at once, and so does
-  dropping the last copy of a lease. The thread later finds the lease closed, releases the handle it made and calls
-  nothing back. An asynchronous close ends when the thread is done and `close_route` was answered.
+  dropping the last copy of a lease; only a reading of a given clock that is under way on another thread is waited for
+  (R3). The thread later finds the lease closed, releases the handle it made and calls nothing back. An asynchronous
+  close ends when the thread is done and `close_route` was answered.
 - **Only the module's stop waits for it,** once the module's own thread has ended and before `_MODULE_destroy`
   returns, because the binding and the code are gone afterwards. That holds also when nobody closed the lease or its
   set: the thread is known to the module's instance, not only to its set. The wait is short, since the stop
