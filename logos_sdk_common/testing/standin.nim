@@ -10,14 +10,18 @@
 ##   fails on the Runtime (SDK plan §13 R9): core's
 ##   `tests/test_standin_runtime.nim` holds the copied bounds and the parity
 ##   cases.
-## - **Where it is known to answer otherwise.** It refuses more in two cases: a
-##   route to an earlier contract of a module (`extends`) is NOT_READY, and so is
-##   `logos.schema` while the provider is not started or is stopping, which the
-##   Runtime answers. It refuses with another code in two: a subscription on an
-##   ended route, to an event outside the route's contract or access, reads the
-##   route's end, where the Runtime says NOT_AUTHORISED first; and a publication
-##   within a call, of an event outside the route's contract and with an empty
-##   payload, reads NOT_AUTHORISED, where the Runtime says INVALID_PARAMS first.
+## - **Where it is known to answer otherwise.** It accepts more in one case: under
+##   an Open Admission the Runtime makes a route to the admitted provider alone,
+##   and answers NOT_AUTHORISED for the cardinality of all providers and for
+##   another provider by name. Here an admission has no provider, and those
+##   routes are made. It refuses more in two: a route to an earlier contract of a
+##   module (`extends`) is NOT_READY, and so is `logos.schema` while the provider
+##   is not started or is stopping, which the Runtime may answer. It refuses with
+##   another code in two: a subscription on an ended route, to an event outside
+##   the route's contract or access, reads the route's end, where the Runtime says
+##   NOT_AUTHORISED first; and a publication within a call, of an event outside
+##   the route's contract and with an empty payload, reads NOT_AUTHORISED, where
+##   the Runtime says INVALID_PARAMS first.
 ## - **It is stricter where the spec forbids a use** (plan §4, W1 to W12): the
 ##   witness fails the case at once, on the thread that saw the misuse, before
 ##   any wait it would deadlock (S15 item 1).
