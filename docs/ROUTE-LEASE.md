@@ -126,6 +126,10 @@ arrive, from a lost handle.
 - Compare **at each use**. Never schedule renewal from a timer alone.
 - Both clocks are a parameter of the lease, so a test moves them and never sleeps. The wall clock is the same as the
   stand-in's (R10).
+- **A clock that was given is its consumer's code, as the callbacks are (R12) [G1414].** The lease reads it outside its
+  lock, on any thread, and no more once it is closed or the module is gone: then it reads the system's. A close waits
+  for a reading on another thread. An SDK whose lease owns the clock with all that it uses, as Rust's does, needs none
+  of this.
 
 ## R4. Re-open after the route ended
 
