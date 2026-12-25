@@ -96,7 +96,7 @@ proc listenerAddress(): LogosNSRuntimeRemoteListenerAddress =
     kind:
       LogosNSRuntimeRemoteListenerAddressKind.logos_NS_runtime_Tls_tcp_runtime_address,
     arm_logos_NS_runtime_Tls_tcp_runtime_address: LogosNSRuntimeTlsTcpRuntimeAddress(
-      host: "standin.invalid", port: 7000, profile: "logos.remote.open.quic"
+      host: "standin.invalid", port: 7000, profile: "logos.remote.tls-tcp"
     ),
   )
 
