@@ -23,7 +23,9 @@
 ##   is found by its own contract and by each interface it implements, and the
 ##   route is for the one that was asked for (DECISIONS G1425). An earlier
 ##   contract that the module's surface keeps (`extends`) is not offered: a request
-##   for one is NOT_READY here, while the Runtime makes the route.
+##   for one is NOT_READY here, while the Runtime makes the route. A remote route
+##   that lets a method with a marked payload through is INVALID_PARAMS
+##   (`contracts.markedRefusal`; RUNTIME l.3149-3153).
 ## - `materialize_route` checks, in the Runtime's order: the shape and the
 ##   construction input (INVALID_PARAMS), ownership (NOT_AUTHORISED), a revoked
 ##   route, readiness, the route's end code, then the roots (VERSION_MISMATCH)
@@ -369,6 +371,12 @@ proc establish(
     # routes answers with none.
     if matches.len == 0 and sc.establishRoutes != 0:
       return err(noProviderReady())
+    if admission >= 0 or sc.remoteRoutes:
+      # In the Runtime's order: before the names of the lists.
+      for p in matches:
+        let refusal = markedRefusal(p, root, req.access)
+        if refusal.isSome:
+          return err(refusal.get)
     if matches.len > 0:
       let refusal = accessRefusal(matches[0], root, req.access)
       if refusal.isSome:

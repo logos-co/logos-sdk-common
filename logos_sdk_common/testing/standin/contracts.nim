@@ -89,18 +89,44 @@ proc accessRefusal*(
       )
   Opt.none(InvocationFailure)
 
+proc surfaceLocked(p: int): ModuleBinding =
+  ## Under the lock: the call surface of provider `p`.
+  let
+    x = addr stage.providers[p]
+    module = $x.module
+  acceptCallSurfaceDescriptor(x.surface.bytes, module).valueOr:
+    fault("provider " & module & "'s call surface no longer accepts: " & error)
+
 proc accessRefusal*(
     p: int, root: ContractRoot, a: LogosNSRuntimeControlRouteAccess
 ): Opt[InvocationFailure] =
   ## Under the lock: as above, for a route to provider `p` that selects `root`.
   if a.methods.isNone and a.publish_events.isNone and a.subscribe_events.isNone:
     return
-  let
-    x = addr stage.providers[p]
-    module = $x.module
-    b = acceptCallSurfaceDescriptor(x.surface.bytes, module).valueOr:
-      fault("provider " & module & "'s call surface no longer accepts: " & error)
-  b.accessRefusal(root, a)
+  surfaceLocked(p).accessRefusal(root, a)
+
+proc markedRefusal*(
+    p: int, root: ContractRoot, a: LogosNSRuntimeControlRouteAccess
+): Opt[InvocationFailure] =
+  ## Under the lock: [SPEC RUNTIME l.1877, l.3149-3153; TRANSPORT l.1315-1319]
+  ## INVALID_PARAMS for a route between two Runtimes to provider `p` whose access
+  ## lets through a method of the contract `root` with a payload that `_sensitive`
+  ## marks, with the Runtime's message (core `remotemarked.refusesMarked`): no
+  ## remote profile may carry one (DECISIONS G1354). Without a list every method
+  ## is let through.
+  for c in surfaceLocked(p).documents:
+    if c.root != root:
+      continue
+    for d in c.model.methods:
+      if (d.sensitiveRequest or d.sensitiveResponse) and
+          (a.methods.isNone or @(declarationRoot(c.model, d)) in a.methods.get):
+        return Opt.some(
+          failure(
+            ecInvalidParams,
+            "the route permits a marked method that the remote profile cannot carry",
+          )
+        )
+  Opt.none(InvocationFailure)
 
 proc build(
     bytes: seq[byte], module: string, schema: bool, root: ContractRoot

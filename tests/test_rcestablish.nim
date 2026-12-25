@@ -18,7 +18,7 @@ when defined(posix):
 const InChild = defined(posix) and not defined(ios) and not defined(android)
   ## A stage runs in a child process of this program
 when InChild:
-  import std/[atomics, os]
+  import std/[algorithm, atomics, os]
   import logos_sdk_common/abi/types
   import logos_sdk_common/testing/standin
   from logos_sdk_common/testing/kitruntime import activeContext
@@ -80,6 +80,7 @@ when defined(posix):
       "siren",
       Opt.some(
         "_module = \"siren\"\n_implements = [h'" & toHex(alert.root) & "']\n\n" &
+          "_sensitive = [\"siren.hum_request\"]\n\n" &
           "siren.test_request = {}\nsiren.test_response = {}\n\n" &
           "siren.hum_request = {}\nsiren.hum_response = {}\n\n" &
           "siren.rang_event = {}\n\nsiren.fell_event = {}\n"
@@ -201,7 +202,7 @@ when InChild:
       discard s.consumer(lib)
       locked:
         stage.providers[0].started = true
-      let rc {.inject.} = addr stage.consumers[0].binding
+      var rc {.inject.} = addr stage.consumers[0].binding
       var asked = 0
 
       proc establish(
@@ -513,6 +514,75 @@ when InChild:
     rc.vtable.releaseResponse(rc, answer, len)
     need(renewed.route.access == a, "a renewal's record")
 
+  proc ascending(roots: seq[seq[byte]]): seq[seq[byte]] =
+    ## As an access list holds them.
+    roots.sorted(
+      proc(a, b: seq[byte]): int =
+        cmp(toHex(a), toHex(b))
+    )
+
+  sirenCase "marked remote":
+    # `hum` has a marked payload; the interface has none.
+    let
+      hum = rootOf(own, "siren.hum")
+      test = rootOf(own, "siren.test")
+    locked:
+      stage.script.routeValidityMs = 60_000
+    need(establish(sirenRoot)[0] == Fine, "a route in this Runtime may hold it")
+    var made = 1
+
+    proc refusedAndNot(at: string) =
+      for (a, what) in [
+        (access(), "no list, which permits every method"),
+        (access(methods = Opt.some(ascending(@[test, hum]))), "listed"),
+        # The Runtime reads the marks before the names of the list.
+        (
+          access(methods = Opt.some(ascending(@[rootOf(alert, "alert.clear"), hum]))),
+          "listed beside another contract's method",
+        ),
+      ]:
+        let (code, message, _) = establish(sirenRoot, a)
+        need(
+          code == Invalid and
+            message ==
+            "the route permits a marked method that the remote profile cannot carry",
+          at & ", the marked method " & what & ": " & message,
+        )
+        need(stage.nRoutes == made, at & ": a refused request makes no route")
+      for (root, a, what) in [
+        (
+          sirenRoot,
+          access(methods = Opt.some(ascending(@[test, schemaRoot]))),
+          "others",
+        ),
+        (sirenRoot, access(methods = Opt.some(newSeq[seq[byte]]())), "no method"),
+        (alert.root, access(), "the interface"),
+      ]:
+        let (code, message, _) = establish(root, a)
+        need(code == Fine, at & ", " & what & ": " & message)
+        inc made
+
+    locked:
+      stage.script.remoteRoutes = true
+    refusedAndNot("a remote route")
+    locked:
+      stage.script.remoteRoutes = false
+      stage.script.admissionValidityMs = 60_000
+    let
+      endpoint = remoteEndpoint()
+      acquired = createShared(LogosRuntimeControlBinding)
+    var
+      rcRoot = rc.vtable.schemaRoot
+      until: uint64
+    need(
+      rc.vtable.connectRemote(
+        rc, raw(endpoint), csize_t(endpoint.len), addr rcRoot, acquired, addr until
+      ).code == Fine,
+      "connected",
+    )
+    rc = acquired
+    refusedAndNot("under an Open Admission")
+
 suite "rcestablish: an establish_route request as the Runtime reads it [IMPL]":
   test "a valid request is read back as it was sent":
     let req = request(methods = @[sel(1), sel(2)])
@@ -660,3 +730,8 @@ when InChild:
         let (_, c) = runOrders(id, {Order.runtime})[0]
         checkpoint c.describe
         check c.passed
+
+    test "[SPEC RUNTIME l.1877, l.3149-3153] [SPEC TRANSPORT l.1315-1319] [DECISIONS G1354] a route between Runtimes that lets a method with a marked payload through is INVALID_PARAMS, and none is made":
+      let (_, c) = runOrders("marked remote", {Order.runtime})[0]
+      checkpoint c.describe
+      check c.passed
