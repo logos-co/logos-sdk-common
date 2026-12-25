@@ -18,11 +18,16 @@
 ##   worker, at most 256 waiting; one more ends it MODULE_ERROR.
 ## - [row 10] A publication is checked against the publisher's surface
 ##   (INVALID_PARAMS to the publisher), then against each subscriber's
-##   contract: a refusal drops it for that route alone.
+##   contract: a refusal drops it for that route alone. A route whose
+##   `publish_events` leaves the event out does not get it.
+## - [SPEC INTERFACE l.2169-2171] A publication within an invocation has one
+##   route: an event outside its contract or its `publish_events` is
+##   NOT_AUTHORISED to the publisher.
 
 {.push raises: [], gcsafe.}
 
 import ../../abi/types
+from ../../iface/names import checkEventId
 import ../fakeprovider
 import ./[contracts, core]
 
@@ -307,7 +312,8 @@ proc fanOut(
     p: int, onlyHandle: int, name: cstring, data: ptr UncheckedArray[uint8], len: int
 ) =
   ## Every active subscription to `name` on a live handle to provider `p` (or
-  ## on `onlyHandle` alone), each checked against its route's contract.
+  ## on `onlyHandle` alone), each checked against its route's contract and its
+  ## `publish_events` [SPEC RUNTIME l.3133].
   var targets: seq[int]
   let event = toName(name)
   locked:
@@ -332,6 +338,11 @@ proc fanOut(
     locked:
       h = stage.subs[s].handle
     let v = handleValidator(h)
+    if v.knowsEvent(ename) and not allowsPublish(h, ename):
+      say(
+        "standin: " & ename & " not for handle " & $h & ": outside its route's access"
+      )
+      continue
     if not v.knowsEvent(ename) or v.eventFailure(ename, bytes).isSome:
       locked:
         inc stage.dropped
@@ -412,14 +423,19 @@ proc stageScopedPublishOp*(
   locked:
     p = stage.handles[h].provider
   let name = $eventName
+  if checkEventId(name).isErr:
+    return status(ecInvalidParams, "an event name is not an INTERFACE §1.5 identifier")
   let bytes =
     if len == 0:
       @[]
     else:
       @(data.toOpenArray(0, int(len) - 1))
-  let v = providerValidator(p)
+  # As core `events.scopedPublish`: the route's contract, its access, the payload.
+  let v = handleValidator(h)
   if not v.knowsEvent(name):
-    return status(ecInvalidParams, "unknown event " & name)
+    return status(ecNotAuthorised, name & " is not an event of the selected contract")
+  if not allowsPublish(h, name):
+    return status(ecNotAuthorised, "the event is outside the route's access")
   let f = v.eventFailure(name, bytes)
   if f.isSome:
     return status(f.get)

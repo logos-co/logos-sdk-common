@@ -17,6 +17,7 @@
 
 import std/os
 import results
+from ../../iface/names import checkEventId
 import ../fakeprovider
 import ./[calls, contracts, core, ends, events, witness]
 
@@ -182,6 +183,8 @@ proc routeSubscribeOp(
   enter(h, hoSubscribe)
   defer:
     leave(h)
+  if checkEventId($eventName).isErr:
+    return status(ecInvalidParams, "an event name is not an INTERFACE §1.5 identifier")
   var code: CErrorCode
   locked:
     code = stage.handles[h].endCode
@@ -192,6 +195,11 @@ proc routeSubscribeOp(
     # specs name no code; this is the Runtime's [IMPL] (core `engine.subscribe`).
     return
       status(ecNotAuthorised, $eventName & " is not an event of the selected contract")
+  if not allowsSubscribe(h, $eventName):
+    # [SPEC RUNTIME l.957-961] Enforced against the route's `subscribe_events`.
+    return status(ecNotAuthorised, "the event is outside the route's access")
+  # The scripted window is a delivery: it waits for an event the provider may deliver.
+  let delivers = allowsPublish(h, $eventName)
   var s: int
   var window = false
   locked:
@@ -200,7 +208,7 @@ proc routeSubscribeOp(
       return status(ecNotAuthorised, "not authorised to receive " & $eventName)
     s = newSub(stage.handles[h].consumer, h, eventName, handler, userData)
     outId[] = stage.subs[s].id
-    if stage.script.subscribeWindow:
+    if stage.script.subscribeWindow and delivers:
       stage.script.subscribeWindow = false
       window = true
       let d = cast[ptr Delivery](allocShared0(sizeof(Delivery)))

@@ -21,7 +21,9 @@ when InChild:
   import std/[atomics, os]
   import logos_sdk_common/abi/types
   import logos_sdk_common/testing/standin
-  from logos_sdk_common/testing/standin/core import locked, stage
+  from logos_sdk_common/testing/kitruntime import activeContext
+  from logos_sdk_common/testing/standin/core import copyBuf, locked, stage
+  from logos_sdk_common/testing/standin/events import stagePublishOp
 
 func sel(b: uint8): seq[byte] =
   ## A method selector: 32 bytes [SPEC RUNTIME §9.3.2, route_access], the
@@ -78,7 +80,9 @@ when defined(posix):
       "siren",
       Opt.some(
         "_module = \"siren\"\n_implements = [h'" & toHex(alert.root) & "']\n\n" &
-          "siren.test_request = {}\nsiren.test_response = {}\n\nsiren.rang_event = {}\n"
+          "siren.test_request = {}\nsiren.test_response = {}\n\n" &
+          "siren.hum_request = {}\nsiren.hum_response = {}\n\n" &
+          "siren.rang_event = {}\n\nsiren.fell_event = {}\n"
       ),
       [AlertDoc],
     ).tryGet
@@ -98,7 +102,15 @@ when InChild:
   proc sirenName(): cstring {.cdecl, gcsafe, raises: [].} =
     "siren"
 
-  var sirenBytes: seq[byte] ## the child's main thread only
+  var
+    sirenBytes: seq[byte] ## the child's main thread only
+    heard: array[2, Atomic[int]] ## the siren's two events, as `onEvent` got them
+    published: array[2, Atomic[int]] ## what `test` read when it published them
+
+  const SirenEvents = ["siren.rang_event", "siren.fell_event"]
+
+  proc raw(bytes: openArray[byte]): ptr UncheckedArray[uint8] =
+    cast[ptr UncheckedArray[uint8]](unsafeAddr bytes[0])
 
   proc sirenSurface(outLen: ptr csize_t): ptr uint8 {.cdecl, gcsafe, raises: [].} =
     {.cast(gcsafe).}:
@@ -113,9 +125,15 @@ when InChild:
       outResp: ptr ptr UncheckedArray[uint8],
       outLen: ptr csize_t,
   ): LogosResult {.cdecl, gcsafe, raises: [].} =
-    ## Every method answers `{}`. The boundary answers `logos.schema`, no module.
+    ## Every method answers `{}`, and publishes the siren's events in its call's
+    ## scope. The boundary answers `logos.schema`, no module.
     if $methodName == "schema":
       return LogosResult(code: CErrorCode(ord(ecModule)))
+    let call = activeContext
+    for i, name in SirenEvents:
+      published[i].store(
+        int(call.vtable.publish(call, cstring(name), raw([0xA0'u8]), 1).code)
+      )
     let buf = cast[ptr UncheckedArray[uint8]](allocShared0(1))
     buf[0] = 0xA0
     outResp[] = buf
@@ -157,14 +175,14 @@ when InChild:
   proc onEvent(
       name: cstring, data: ptr UncheckedArray[uint8], len: csize_t, userData: pointer
   ) {.cdecl, gcsafe, raises: [].} =
-    discard
-
-  proc raw(bytes: openArray[byte]): ptr UncheckedArray[uint8] =
-    cast[ptr UncheckedArray[uint8]](unsafeAddr bytes[0])
+    for i, known in SirenEvents:
+      if $name == known:
+        heard[i] += 1
 
   const
     Fine = CErrorCode(ord(ecOk))
     Invalid = CErrorCode(ord(ecInvalidParams))
+    Refused = CErrorCode(ord(ecNotAuthorised))
 
   template sirenCase(id: string, body: untyped) =
     ## A stage with the siren as its provider and as its consumer, whose binding a
@@ -217,6 +235,37 @@ when InChild:
           rc, cstring(route), addr expected, raw(schema), csize_t(schema.len), h
         ).code
 
+      proc open(
+          root: ContractRoot, a = access()
+      ): ptr LogosRouteHandle {.inject, used.} =
+        ## A handle on a new route.
+        let (code, message, made) = establish(root, a)
+        need(code == Fine and made.len == 1, "no route: " & message)
+        need(made[0].access == a, "the record's access list")
+        result = createShared(LogosRouteHandle)
+        need(materialize(made[0].route, root, result) == Fine, "materialized")
+
+      proc ask(
+          h: ptr LogosRouteHandle, name: string
+      ): (CErrorCode, string) {.inject, used.} =
+        ## A call of `name` with `{}`: its status and message.
+        var
+          answer: ptr UncheckedArray[uint8]
+          len: csize_t
+        let r =
+          h.vtable.call(h, cstring(name), raw([0xA0'u8]), 1, addr answer, addr len)
+        if not answer.isNil:
+          h.vtable.releaseResponse(h, answer, len)
+        (r.code, (if r.message.isNil: "" else: $r.message))
+
+      proc listen(
+          h: ptr LogosRouteHandle, name: string
+      ): (CErrorCode, string) {.inject, used.} =
+        ## A subscription to `name`: its status and message.
+        var made: LogosSubscriptionId
+        let r = h.vtable.subscribe(h, cstring(name), onEvent, nil, addr made)
+        (r.code, (if r.message.isNil: "" else: $r.message))
+
       body
 
   sirenCase "access list":
@@ -267,19 +316,9 @@ when InChild:
       )
       let h = createShared(LogosRouteHandle)
       need(materialize(made[0].route, root, h) == Fine, mine & ": materialized")
-      proc call(name: string): CErrorCode =
-        var
-          answer: ptr UncheckedArray[uint8]
-          len: csize_t
-        let r =
-          h.vtable.call(h, cstring(name), raw([0xA0'u8]), 1, addr answer, addr len)
-        if not answer.isNil:
-          h.vtable.releaseResponse(h, answer, len)
-        r.code
-
-      need(call(mine) == Fine, mine & ": called")
+      need(ask(h, mine)[0] == Fine, mine & ": called")
       need(
-        call(other) == CErrorCode(ord(ecMethodNotFound)),
+        ask(h, other)[0] == CErrorCode(ord(ecMethodNotFound)),
         mine & ": the other contract's method",
       )
       var id: LogosSubscriptionId
@@ -289,8 +328,8 @@ when InChild:
       )
       need(h.vtable.unsubscribe(h, id).code == Fine, mine & ": unsubscribed")
       need(
-        h.vtable.subscribe(h, cstring(otherEvent), onEvent, nil, addr id).code ==
-          CErrorCode(ord(ecNotAuthorised)),
+        listen(h, otherEvent) ==
+          (Refused, otherEvent & " is not an event of the selected contract"),
         mine & ": the other contract's event",
       )
       h.vtable.release(h)
@@ -365,6 +404,114 @@ when InChild:
           what & ": a prepared call's answer",
         )
         h.vtable.release(h)
+
+  # The lists of a route's access, applied (RUNTIME l.3133-3148) ---------------------------
+
+  let
+    own = siren.primary.get
+    common = siren.context.commonModel
+    schemaRoot = @(declarationRoot(common, common.find("logos.schema").get))
+  const
+    OutsideCall = (Refused, "the method is outside the route's access")
+    OutsideEvent = (Refused, "the event is outside the route's access")
+
+  sirenCase "listed method":
+    let h = open(sirenRoot, access(methods = Opt.some(@[rootOf(own, "siren.test")])))
+    need(ask(h, "test")[0] == Fine, "the listed method")
+    need(ask(h, "hum") == OutsideCall, "a method that is not listed")
+    let none = open(sirenRoot, access(methods = Opt.some(newSeq[seq[byte]]())))
+    need(ask(none, "test") == OutsideCall, "an empty list holds none")
+    let every = open(sirenRoot)
+    need(ask(every, "hum")[0] == Fine, "no list holds every one")
+
+  sirenCase "listed schema":
+    let h = open(sirenRoot, access(methods = Opt.some(@[rootOf(own, "siren.test")])))
+    need(ask(h, "schema") == OutsideCall, "logos.schema is not listed")
+    let only = open(sirenRoot, access(methods = Opt.some(@[schemaRoot])))
+    need(ask(only, "schema")[0] == Fine, "logos.schema is listed")
+    need(ask(only, "test") == OutsideCall, "and no method of the contract")
+
+  sirenCase "listed subscription":
+    let h =
+      open(sirenRoot, access(subscribe = Opt.some(@[rootOf(own, SirenEvents[0])])))
+    need(listen(h, SirenEvents[0])[0] == Fine, "the listed event")
+    need(listen(h, SirenEvents[1]) == OutsideEvent, "an event that is not listed")
+    need(listen(h, "rang")[0] == Invalid, "no event identifier")
+
+  sirenCase "listed delivery":
+    proc raiseBoth() =
+      ## The siren's own publication of both, outside a call.
+      for name in SirenEvents:
+        need(
+          stagePublishOp(addr stage.providers[0], cstring(name), raw([0xA0'u8]), 1) ==
+            Fine,
+          name & ": published",
+        )
+
+    let every = open(sirenRoot)
+    for name in SirenEvents:
+      need(listen(every, name)[0] == Fine, name)
+    raiseBoth()
+    need(heard[0].load == 1 and heard[1].load == 1, "no list: both arrive")
+    need(ask(every, "test")[0] == Fine, "called")
+    need(published[0].load == 0 and published[1].load == 0, "no list: both published")
+    need(heard[0].load == 2 and heard[1].load == 2, "no list: both arrive in a call")
+    every.vtable.release(every)
+    let h = open(sirenRoot, access(publish = Opt.some(@[rootOf(own, SirenEvents[0])])))
+    for name in SirenEvents:
+      need(listen(h, name)[0] == Fine, name & ": subscribed to")
+    raiseBoth()
+    need(heard[0].load == 3, "the listed event arrives")
+    need(heard[1].load == 2, "the other does not, and its publisher hears no error")
+    need(ask(h, "test")[0] == Fine, "called")
+    need(heard[0].load == 4 and heard[1].load == 2, "nor in a call")
+    need(
+      published[0].load == 0 and published[1].load == ord(ecNotAuthorised),
+      "where the publisher reads NOT_AUTHORISED",
+    )
+    # The test's scripted delivery inside `subscribe` keeps to the list too.
+    locked:
+      stage.script.windowData = copyBuf([0xA0'u8])
+      stage.script.subscribeWindow = true
+    need(listen(h, SirenEvents[1])[0] == Fine, "subscribed to once more")
+    var armed: bool
+    locked:
+      armed = stage.script.subscribeWindow
+    need(armed and heard[1].load == 2, "nothing arrives inside subscribe")
+    # On a route to the interface no event of the module's contract is published.
+    let other = open(alert.root)
+    need(ask(other, "clear")[0] == Fine, "called")
+    need(
+      published[0].load == ord(ecNotAuthorised) and
+        published[1].load == ord(ecNotAuthorised),
+      "the events of another contract",
+    )
+
+  sirenCase "listed record":
+    let a = access(
+      methods = Opt.some(@[schemaRoot]),
+      publish = Opt.some(newSeq[seq[byte]]()),
+      subscribe = Opt.some(@[rootOf(own, SirenEvents[0])]),
+    )
+    let (_, _, made) = establish(sirenRoot, a)
+    need(made[0].access == a, "a new route's record")
+    let bytes = LogosNSRuntimeControlRenewRouteRequest(
+      request_key: "renew", route: made[0].route
+    ).encode().get
+    var
+      answer: ptr UncheckedArray[uint8]
+      len: csize_t
+    need(
+      rc.vtable.call(
+        rc, "renew_route", raw(bytes), csize_t(bytes.len), addr answer, addr len
+      ).code == Fine,
+      "renewed",
+    )
+    let renewed = LogosNSRuntimeControlRenewRouteResponse.decode(
+      answer.toOpenArray(0, int(len) - 1)
+    ).get
+    rc.vtable.releaseResponse(rc, answer, len)
+    need(renewed.route.access == a, "a renewal's record")
 
 suite "rcestablish: an establish_route request as the Runtime reads it [IMPL]":
   test "a valid request is read back as it was sent":
@@ -492,3 +639,24 @@ when InChild:
       let (_, c) = runOrders("schema", {Order.runtime})[0]
       checkpoint c.describe
       check c.passed
+
+    for (id, what) in [
+      (
+        "listed method",
+        "a method that the route's list does not hold is NOT_AUTHORISED; an empty list holds none",
+      ),
+      ("listed schema", "logos.schema is NOT_AUTHORISED when the list lacks its root"),
+      (
+        "listed subscription",
+        "a subscription to an event that the list does not hold is NOT_AUTHORISED",
+      ),
+      (
+        "listed delivery",
+        "an event that publish_events leaves out reaches no subscriber; within a call its publisher reads NOT_AUTHORISED",
+      ),
+      ("listed record", "the record of a new route and of a renewed one has the lists"),
+    ]:
+      test "[SPEC RUNTIME l.3133-3148] " & what:
+        let (_, c) = runOrders(id, {Order.runtime})[0]
+        checkpoint c.describe
+        check c.passed

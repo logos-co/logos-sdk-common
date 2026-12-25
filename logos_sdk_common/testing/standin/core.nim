@@ -186,6 +186,7 @@ type
     id*: Name
     consumer*, provider*: int
     root*: ContractRoot ## the contract it selected
+    access*: Buf ## its access lists: the encoded `route_access`
     kind*: RouteKind
     endCode*: CErrorCode ## 0 while ready
     expiresAt*: int64 ## [ROUTE-LEASE R10] its `expires_at`, Unix ms; 0: none

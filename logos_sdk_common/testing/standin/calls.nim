@@ -8,7 +8,8 @@
 ##   `_MODULE_dispatch` otherwise. Under `inline` a dispatch provider runs on
 ##   the submitting thread instead (l.2011).
 ## - [admission, `invoke.nim` header] The method resolves under the route's
-##   selected contract (METHOD_NOT_FOUND); a revoked route is NOT_AUTHORISED;
+##   selected contract (METHOD_NOT_FOUND); one that the route's access list does
+##   not hold is NOT_AUTHORISED, and so is a revoked route;
 ##   the request is validated (INVALID_PARAMS, with its detail); then the
 ##   route and the provider must be ready (NOT_READY).
 ## - [SPEC INTERFACE l.3246-3257] `logos.schema` is a method of every route. The
@@ -79,14 +80,18 @@ proc admitLocked*(h: int): Opt[InvocationFailure] =
   Opt.none(InvocationFailure)
 
 proc admit*(h: int, bare: string, params: openArray[byte]): Opt[InvocationFailure] =
-  ## [admission] In the Runtime's order: the method, revocation, the request,
-  ## then readiness.
+  ## [admission] In the Runtime's order: the method, the route's access list,
+  ## revocation, the request, then readiness (core `engine.admit`).
   var revokedNow: bool
   locked:
     revokedNow = stage.handles[h].endCode == CErrorCode(ord(ecNotAuthorised))
   let v = handleValidator(h)
   if not v.knowsMethod(bare):
     return Opt.some(failure(ecMethodNotFound, "unknown method " & bare))
+  if not allowsMethod(h, bare):
+    # [SPEC RUNTIME l.3148; INTERFACE l.3248]
+    return
+      Opt.some(failure(ecNotAuthorised, "the method is outside the route's access"))
   if revokedNow:
     return Opt.some(revoked())
   let f = v.requestFailure(bare, params)

@@ -3,7 +3,9 @@
 ## the same functions: a provider's call surface accepted through
 ## `iface/provider`, and a route's construction input accepted as
 ## `materialize_route` accepts it (`iface/surface.acceptSchemaResponse`). A
-## route's access list is checked against the contract it is for, too.
+## route's access list is checked against the contract it is for, too, and says
+## which methods and events the route carries (`allowsMethod`, `allowsPublish`,
+## `allowsSubscribe`).
 ##
 ## Validators are GC'd, so each thread builds its own from the shared bytes
 ## the first time it needs one, and keeps it in a thread variable: the stage
@@ -11,7 +13,7 @@
 
 {.push raises: [], gcsafe.}
 
-import std/sequtils
+import std/[sequtils, strutils]
 import results
 import ../../commitment
 import ../../contracts/rc_types
@@ -20,9 +22,18 @@ import ./core
 
 export payload, results
 
-type Cached = ref object ## a ref: its address stays while the cache grows
-  key: int
-  v: ContractValidator
+type
+  Named = tuple[name: string, root: seq[byte]] ## a declaration and its root
+
+  Lists = object
+    ## [SPEC RUNTIME l.3133-3148] What a route's access lists hold, by the names a
+    ## call and an event use. No list: everything its contract declares.
+    methods, publish, subscribe: Opt[seq[string]]
+
+  Cached = ref object ## a ref: its address stays while the cache grows
+    key: int
+    v: ContractValidator
+    lists: Lists ## a handle's
 
 var cache {.threadvar.}: seq[Cached]
 
@@ -39,6 +50,21 @@ proc routeValidator*(
   v.surface.events.keepItIf(it.contract == root)
   ok(v)
 
+proc declared(
+    b: ModuleBinding, root: ContractRoot
+): tuple[methods, events: seq[Named]] =
+  ## What an access list for the contract `root` of the provider `b` may hold: the
+  ## well-known methods, and what that contract declares.
+  let common = b.context.commonModel
+  for d in common.methods:
+    result.methods.add((d.name.split('.')[^1], @(declarationRoot(common, d))))
+  for c in b.documents:
+    if c.root == root:
+      for d in c.model.methods:
+        result.methods.add((d.name.split('.')[^1], @(declarationRoot(c.model, d))))
+      for d in c.model.events:
+        result.events.add((d.name, @(declarationRoot(c.model, d))))
+
 proc accessRefusal*(
     b: ModuleBinding, root: ContractRoot, a: LogosNSRuntimeControlRouteAccess
 ): Opt[InvocationFailure] =
@@ -47,20 +73,9 @@ proc accessRefusal*(
   ## interface's method or event among them, with the Runtime's messages (core
   ## `routes.checkAccessRoots`). A method list may also hold the root of a
   ## well-known method.
-  let ctx = b.context
-  var methods, events: seq[seq[byte]]
-  for d in ctx.commonModel.methods:
-    methods.add(@(declarationRoot(ctx.commonModel, d)))
-  for c in b.documents:
-    if c.root == root:
-      for d in c.model.declarations:
-        case d.kind
-        of dkMethod:
-          methods.add(@(declarationRoot(c.model, d)))
-        of dkEvent:
-          events.add(@(declarationRoot(c.model, d)))
-        else:
-          discard
+  let known = b.declared(root)
+  let methods = known.methods.mapIt(it.root)
+  let events = known.events.mapIt(it.root)
   if a.methods.get(@[]).anyIt(it notin methods):
     return Opt.some(
       failure(ecInvalidParams, "a method root is not a method of the selected contract")
@@ -96,6 +111,41 @@ proc build(
     else:
       let b = ?acceptCallSurfaceDescriptor(bytes, module)
       ok(validator(b))
+
+proc surfaceOf(h: int): ModuleBinding =
+  ## The call surface of handle `h`'s provider.
+  var bytes: seq[byte]
+  var module: string
+  locked:
+    let p = addr stage.providers[stage.handles[h].provider]
+    bytes = p.surface.bytes
+    module = $p.module
+  acceptCallSurfaceDescriptor(bytes, module).valueOr:
+    fault("provider " & module & "'s call surface no longer accepts: " & error)
+
+func held(list: Opt[seq[seq[byte]]], known: seq[Named]): Opt[seq[string]] =
+  ## The names of `list`'s roots.
+  if list.isNone:
+    return Opt.none(seq[string])
+  Opt.some(known.filterIt(it.root in list.get).mapIt(it.name))
+
+proc listsOf(h: int): Lists =
+  ## What the access lists of handle `h`'s route hold.
+  var bytes: seq[byte]
+  var root: ContractRoot
+  locked:
+    bytes = stage.routes[stage.handles[h].route].access.bytes
+    root = stage.handles[h].root
+  let a = LogosNSRuntimeControlRouteAccess.decode(bytes).valueOr:
+    fault("handle " & $h & "'s access lists do not decode: " & error)
+  if a.methods.isNone and a.publish_events.isNone and a.subscribe_events.isNone:
+    return Lists()
+  let known = surfaceOf(h).declared(root)
+  Lists(
+    methods: a.methods.held(known.methods),
+    publish: a.publish_events.held(known.events),
+    subscribe: a.subscribe_events.held(known.events),
+  )
 
 proc cached(key: int): ptr ContractValidator =
   for i in 0 ..< cache.len:
@@ -152,8 +202,30 @@ proc handleValidator*(h: int): ptr ContractValidator =
     root = stage.handles[h].root
   let v = build(bytes, "", true, root).valueOr:
     fault("handle " & $h & "'s construction input no longer accepts: " & error)
-  cache.add(Cached(key: key, v: v))
+  cache.add(Cached(key: key, v: v, lists: listsOf(h)))
   result = addr cache[^1].v
+
+proc heldLists(h: int): Lists =
+  discard handleValidator(h) # the lists are read with it, once: a route keeps them
+  for c in cache:
+    if c.key == 2000 + h:
+      return c.lists
+
+func holds(list: Opt[seq[string]], name: string): bool =
+  list.isNone or name in list.get
+
+proc allowsMethod*(h: int, bare: string): bool =
+  ## [SPEC RUNTIME l.3133-3148; INTERFACE l.3248] Whether handle `h`'s route may
+  ## call `bare`, a method it knows: `logos.schema` too needs its root in a list.
+  heldLists(h).methods.holds(bare)
+
+proc allowsPublish*(h: int, name: string): bool =
+  ## [SPEC RUNTIME l.3133] Whether the provider may deliver the event on it.
+  heldLists(h).publish.holds(name)
+
+proc allowsSubscribe*(h: int, name: string): bool =
+  ## [SPEC RUNTIME l.3134] Whether its consumer may subscribe to the event.
+  heldLists(h).subscribe.holds(name)
 
 const SchemaMethod* = "schema"
   ## `logos.schema` [SPEC INTERFACE l.3244-3247]: the boundary answers it, and no
@@ -163,18 +235,12 @@ proc schemaAnswer*(h: int): seq[byte] =
   ## [SPEC INTERFACE l.3250-3257] The `logos.schema_response` of handle `h`'s
   ## route, from its provider's call surface: the contract it selected and what is
   ## needed to rebuild that one. For an interface that is the interface alone.
-  var bytes: seq[byte]
-  var module: string
   var root: ContractRoot
   locked:
-    let p = addr stage.providers[stage.handles[h].provider]
-    bytes = p.surface.bytes
-    module = $p.module
     root = stage.handles[h].root
-  let b = acceptCallSurfaceDescriptor(bytes, module).valueOr:
-    fault("provider " & module & "'s call surface no longer accepts: " & error)
+  let b = surfaceOf(h)
   let v = schemaResponse(b, root).valueOr:
-    fault("provider " & module & " has no schema response for its route: " & error)
+    fault("provider " & b.module & " has no schema response for its route: " & error)
   encodeCbor(v)
 
 proc knowsMethod*(v: ptr ContractValidator, bare: string): bool =

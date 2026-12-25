@@ -17,7 +17,9 @@
 ##   lcn-conform's route-refusing binding (Fable's conform-route-refusal
 ##   decision, B7 and S1). An access list that names what the provider's
 ##   contract does not declare, a method of one of its interfaces too, is
-##   INVALID_PARAMS (`contracts.accessRefusal`; RUNTIME l.3139-3141). A provider
+##   INVALID_PARAMS (`contracts.accessRefusal`; RUNTIME l.3139-3141). The route
+##   keeps the lists: a call, a subscription and a delivery outside them are
+##   refused as the Runtime refuses them (`calls`, `route`, `events`). A provider
 ##   is found by its own contract and by each interface it implements, and the
 ##   route is for the one that was asked for (DECISIONS G1425). An earlier
 ##   contract that the module's surface keeps (`extends`) is not offered: a request
@@ -145,8 +147,8 @@ proc descriptorOf(r: int): LogosNSRuntimeControlInvocationDescriptor =
 proc recordOf(r: int): LogosNSRuntimeControlRouteRecord =
   ## Under the lock: [SPEC RUNTIME §9.3] as `routes.record` makes it for a
   ## direct route: no `invocation`; `expires_at` only with the script's
-  ## validity (ROUTE-LEASE R10). A remote route's answer adds its descriptor
-  ## (`descriptorOf`).
+  ## validity (ROUTE-LEASE R10); `access` as it was asked for. A remote route's
+  ## answer adds its descriptor (`descriptorOf`).
   let x = addr stage.routes[r]
   let p = addr stage.providers[x.provider]
   let c = addr stage.consumers[x.consumer]
@@ -164,6 +166,9 @@ proc recordOf(r: int): LogosNSRuntimeControlRouteRecord =
     module: $p.module,
     instance: Opt.some($p.id),
     expected_contract: Opt.some(SchemaCommitment(schema_root: @(x.root))),
+    access: LogosNSRuntimeControlRouteAccess.decode(x.access.bytes).valueOr(
+        fault($x.id & "'s access lists do not decode: " & error)
+      ),
     expires_at:
       if x.expiresAt > 0:
         Opt.some(uint64(x.expiresAt))
@@ -323,6 +328,8 @@ proc establish(
 ): Result[Answer, InvocationFailure] =
   ## [SPEC RUNTIME §9.3] The Runtime's choice, unless the script sets another
   ## (plan §5). `req` passed `establishRequest`.
+  let access = encode(req.access).valueOr:
+    return err(badRequest("establish_route"))
   let single =
     req.cardinality.kind ==
     LogosNSRuntimeControlProviderRequirementCardinalityKind.Single
@@ -369,9 +376,9 @@ proc establish(
     for i in 0 ..< n:
       let r = newRoute(c, matches[i mod matches.len], sc.establishState, admission)
       stage.routes[r].root = root
+      stage.routes[r].access = copyBuf(access)
       stage.routes[r].expiresAt = expiry
       var rec = recordOf(r)
-      rec.access = req.access
       if stage.routes[r].remote:
         stage.routes[r].ticket = true
         rec.invocation = Opt.some(descriptorOf(r))
