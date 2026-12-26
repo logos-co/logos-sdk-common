@@ -184,14 +184,30 @@ descriptor, a handle's own end, or a refused call.
 - **Subscriptions made through the lease.** An SDK's typed client made from a lease subscribes through the lease,
   and the lease carries each such subscription itself, so a consumer does not write the hook for it. At each
   replacement, before the hook, it subscribes on the new handle, then ends the subscription on the old one. The
-  consumer holds one subscription object throughout; ending it ends the carrying. A resubscription refused with
-  `NOT_AUTHORISED`, `NOT_READY` or `TRANSPORT_ERROR` is tried again at the next replacement, and the old subscription
-  delivers until its handle ends. A closed lease ends them without their end callbacks.
+  consumer holds one subscription object throughout; ending it ends the carrying. What a refused resubscription does is
+  below. A closed lease ends them without their end callbacks.
+- **A resubscription refused with `NOT_AUTHORISED`, `NOT_READY` or `TRANSPORT_ERROR` is tried again [G1417].** The old
+  subscription delivers until its handle ends. A renewal makes no replacement, so the lease tries again not only at the
+  next one, but also at a use (`renew_if_due` is one) once a pause is over [IMPL]:
+  - **One try is for all that wait, and the pause is the lease's**, on the monotonic clock: 1 s, doubled once for each
+    try that left one refused, at most 30 s, and 1 s again when none waits. A refused open makes no handle, so no try,
+    and counts nothing.
+  - **Where it runs.** A try may wait. So in the form that does not block (R8) it is never made inside the use: it is a
+    task of its own on the module's thread, or runs on a thread of the SDK's. A refusal that the SDK itself makes,
+    because of the thread the try is on (R7), counts neither for the pause nor for the end.
+  - **When it ends.** Each subscription counts its own refusals in a row. Once the old one can deliver no more, because
+    its handle's end was reported or it was released (the clocks of R4 do not say so), the first refusal that is the
+    fifth or a later one in a row, and comes 15 s or more after the first of that row, ends the subscription with that
+    refusal's code.
+
+  So none stays silent for good while its consumer uses the lease. How soon it is told depends on how often: with a use
+  each second, after about 15 s.
 - **A subscription's own end** goes to the consumer, once, and ends the carrying. The Runtime ends one, and leaves its
   handle, when the consumer may no longer receive that event [SPEC RUNTIME l.961], and reports that as the
-  subscription's end with `NOT_AUTHORISED` [SPEC INTERFACE l.1482-1483]; an SDK's delivery bound and a
-  resubscription refused with a contract error are such ends too. Of two that meet during a move, the consumer hears
-  the first one's code. A **handle's** end is never one [SPEC INTERFACE l.1477], and is carried past.
+  subscription's end with `NOT_AUTHORISED` [SPEC INTERFACE l.1482-1483]; an SDK's delivery bound, and a
+  resubscription refused with a contract error or for good as above, are such ends too, so a consumer may also see
+  `NOT_READY` and `TRANSPORT_ERROR`. Of two that meet during a move, the consumer hears the first one's code. A
+  **handle's** end is never one [SPEC INTERFACE l.1477], and is carried past.
 - **No event is lost inside the SDK [G1412].** An SDK that queues events before it calls the handler delivers what the
   old subscription had already received, after it ended that one at the Runtime. It does not hold up the replacement
   for it. What waits has one limit over all the handles it came from, also while one handler call lasts through many
