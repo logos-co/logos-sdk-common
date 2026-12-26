@@ -17,7 +17,7 @@
 ##   lcn-conform's route-refusing binding (Fable's conform-route-refusal
 ##   decision, B7 and S1). An access list that names what the provider's
 ##   contract does not declare, a method of one of its interfaces too, is
-##   INVALID_PARAMS (`contracts.accessRefusal`; RUNTIME l.3139-3141). The route
+##   INVALID_PARAMS (`contracts.routeLists`; RUNTIME l.3139-3141). The route
 ##   keeps the lists: a call, a subscription and a delivery outside them are
 ##   refused as the Runtime refuses them (`calls`, `route`, `events`). A provider
 ##   is found by its own contract and by each interface it implements, and the
@@ -377,14 +377,16 @@ proc establish(
         let refusal = markedRefusal(p, root, req.access)
         if refusal.isSome:
           return err(refusal.get)
-    if matches.len > 0:
-      let refusal = accessRefusal(matches[0], root, req.access)
-      if refusal.isSome:
-        return err(refusal.get)
+    let lists =
+      if matches.len > 0:
+        ?routeLists(matches[0], root, req.access)
+      else:
+        RouteLists()
     for i in 0 ..< n:
       let r = newRoute(c, matches[i mod matches.len], sc.establishState, admission)
       stage.routes[r].root = root
       stage.routes[r].access = copyBuf(access)
+      stage.routes[r].lists = lists # they stay with the stage, so routes may share them
       stage.routes[r].expiresAt = expiry
       var rec = recordOf(r)
       if stage.routes[r].remote:

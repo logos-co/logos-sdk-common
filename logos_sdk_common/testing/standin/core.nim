@@ -38,7 +38,9 @@ const
   RuntimeEventQueue* = 1024 ## [G176] `EngineLimits.eventQueue`'s default
   RuntimeEventQueueBytes* = 16 * 1024 * 1024 ## [G176] `eventQueueBytes`'s default
   RuntimeRcQueue* = 256 ## [G178] `EngineLimits.rcQueue`'s default
-  WithinFallbackMs* = 100 ## [plan §6] `endWithin`: a report no operation took
+  WithinFallbackMs* = 100
+    ## [plan §6] `endWithin`: a report no operation took, unless
+    ## `Script.withinFallbackMs` says otherwise
   StageEpochMs* = 1_767_225_600_000'i64
     ## [ROUTE-LEASE R10] the stage clock's start: 2026-01-01T00:00:00Z, Unix ms
   WindowBoundMs* = 2000 ## [plan §6] a forced window's wait for its callback to begin
@@ -181,12 +183,20 @@ type
     ops*: int ## operations in flight on it
     buffers*: int ## response buffers it gave and that were not released
 
+  RouteList* = object ## [SPEC RUNTIME l.3133-3148] one access list of a route
+    listed*: bool ## false: there is none, so everything its contract declares
+    names*: Buf ## what it holds, by the name a call or an event uses: one on a line
+
+  RouteLists* = object
+    methods*, publish*, subscribe*: RouteList
+
   RouteRec* = object ## a route `establish_route` made
     used*: bool
     id*: Name
     consumer*, provider*: int
     root*: ContractRoot ## the contract it selected
     access*: Buf ## its access lists: the encoded `route_access`
+    lists*: RouteLists ## what they hold
     kind*: RouteKind
     endCode*: CErrorCode ## 0 while ready
     expiresAt*: int64 ## [ROUTE-LEASE R10] its `expires_at`, Unix ms; 0: none
@@ -317,6 +327,9 @@ type
     materializeRoute*: Name ## for this route only; empty: every route
     endAt*: EndPoint ## the next route operation this applies to takes it
     endReason*: CErrorCode
+    withinFallbackMs*: int
+      ## nonzero: under `endWithin`, how long an end report waits for the next
+      ## operation on its handle, in place of `WithinFallbackMs`
     subscribeWindow*: bool ## [l.1398] a delivery begins before `subscribe` returns
     routeValidityMs*: int64
       ## [ROUTE-LEASE R10] nonzero: `establish_route` and `renew_route` give the

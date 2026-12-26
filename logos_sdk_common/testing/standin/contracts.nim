@@ -9,7 +9,10 @@
 ##
 ## Validators are GC'd, so each thread builds its own from the shared bytes
 ## the first time it needs one, and keeps it in a thread variable: the stage
-## holds no GC'd value across threads (refc).
+## holds no GC'd value across threads (refc). What a route's access lists hold
+## is worked out once, when the route is made, and kept with it as names
+## (`core.RouteLists`): a decode would load the whole Runtime Control schema on
+## each thread that makes a call, most of a second under a sanitizer.
 
 {.push raises: [], gcsafe.}
 
@@ -25,15 +28,9 @@ export payload, results
 type
   Named = tuple[name: string, root: seq[byte]] ## a declaration and its root
 
-  Lists = object
-    ## [SPEC RUNTIME l.3133-3148] What a route's access lists hold, by the names a
-    ## call and an event use. No list: everything its contract declares.
-    methods, publish, subscribe: Opt[seq[string]]
-
   Cached = ref object ## a ref: its address stays while the cache grows
     key: int
     v: ContractValidator
-    lists: Lists ## a handle's
 
 var cache {.threadvar.}: seq[Cached]
 
@@ -97,13 +94,31 @@ proc surfaceLocked(p: int): ModuleBinding =
   acceptCallSurfaceDescriptor(x.surface.bytes, module).valueOr:
     fault("provider " & module & "'s call surface no longer accepts: " & error)
 
-proc accessRefusal*(
+proc held(list: Opt[seq[seq[byte]]], known: seq[Named]): RouteList =
+  ## The names of `list`'s roots, one on a line.
+  if list.isSome:
+    let names = known.filterIt(it.root in list.get).mapIt(it.name & "\n")
+    result = RouteList(listed: true, names: copyText(names.join))
+
+proc routeLists*(
     p: int, root: ContractRoot, a: LogosNSRuntimeControlRouteAccess
-): Opt[InvocationFailure] =
-  ## Under the lock: as above, for a route to provider `p` that selects `root`.
+): Result[RouteLists, InvocationFailure] =
+  ## Under the lock: what the access lists `a` of a route to provider `p` hold,
+  ## which selects `root`, or their refusal, as above.
   if a.methods.isNone and a.publish_events.isNone and a.subscribe_events.isNone:
-    return
-  surfaceLocked(p).accessRefusal(root, a)
+    return ok(RouteLists())
+  let b = surfaceLocked(p)
+  let refusal = b.accessRefusal(root, a)
+  if refusal.isSome:
+    return err(refusal.get)
+  let known = b.declared(root)
+  ok(
+    RouteLists(
+      methods: a.methods.held(known.methods),
+      publish: a.publish_events.held(known.events),
+      subscribe: a.subscribe_events.held(known.events),
+    )
+  )
 
 proc markedRefusal*(
     p: int, root: ContractRoot, a: LogosNSRuntimeControlRouteAccess
@@ -148,30 +163,6 @@ proc surfaceOf(h: int): ModuleBinding =
     module = $p.module
   acceptCallSurfaceDescriptor(bytes, module).valueOr:
     fault("provider " & module & "'s call surface no longer accepts: " & error)
-
-func held(list: Opt[seq[seq[byte]]], known: seq[Named]): Opt[seq[string]] =
-  ## The names of `list`'s roots.
-  if list.isNone:
-    return Opt.none(seq[string])
-  Opt.some(known.filterIt(it.root in list.get).mapIt(it.name))
-
-proc listsOf(h: int): Lists =
-  ## What the access lists of handle `h`'s route hold.
-  var bytes: seq[byte]
-  var root: ContractRoot
-  locked:
-    bytes = stage.routes[stage.handles[h].route].access.bytes
-    root = stage.handles[h].root
-  let a = LogosNSRuntimeControlRouteAccess.decode(bytes).valueOr:
-    fault("handle " & $h & "'s access lists do not decode: " & error)
-  if a.methods.isNone and a.publish_events.isNone and a.subscribe_events.isNone:
-    return Lists()
-  let known = surfaceOf(h).declared(root)
-  Lists(
-    methods: a.methods.held(known.methods),
-    publish: a.publish_events.held(known.events),
-    subscribe: a.subscribe_events.held(known.events),
-  )
 
 proc cached(key: int): ptr ContractValidator =
   for i in 0 ..< cache.len:
@@ -228,30 +219,27 @@ proc handleValidator*(h: int): ptr ContractValidator =
     root = stage.handles[h].root
   let v = build(bytes, "", true, root).valueOr:
     fault("handle " & $h & "'s construction input no longer accepts: " & error)
-  cache.add(Cached(key: key, v: v, lists: listsOf(h)))
+  cache.add(Cached(key: key, v: v))
   result = addr cache[^1].v
 
-proc heldLists(h: int): Lists =
-  discard handleValidator(h) # the lists are read with it, once: a route keeps them
-  for c in cache:
-    if c.key == 2000 + h:
-      return c.lists
-
-func holds(list: Opt[seq[string]], name: string): bool =
-  list.isNone or name in list.get
+proc holds(list: RouteList, name: string): bool =
+  not list.listed or name in list.names.text.splitLines
 
 proc allowsMethod*(h: int, bare: string): bool =
   ## [SPEC RUNTIME l.3133-3148; INTERFACE l.3248] Whether handle `h`'s route may
   ## call `bare`, a method it knows: `logos.schema` too needs its root in a list.
-  heldLists(h).methods.holds(bare)
+  locked:
+    result = stage.routes[stage.handles[h].route].lists.methods.holds(bare)
 
 proc allowsPublish*(h: int, name: string): bool =
   ## [SPEC RUNTIME l.3133] Whether the provider may deliver the event on it.
-  heldLists(h).publish.holds(name)
+  locked:
+    result = stage.routes[stage.handles[h].route].lists.publish.holds(name)
 
 proc allowsSubscribe*(h: int, name: string): bool =
   ## [SPEC RUNTIME l.3134] Whether its consumer may subscribe to the event.
-  heldLists(h).subscribe.holds(name)
+  locked:
+    result = stage.routes[stage.handles[h].route].lists.subscribe.holds(name)
 
 const SchemaMethod* = "schema"
   ## `logos.schema` [SPEC INTERFACE l.3244-3247]: the boundary answers it, and no

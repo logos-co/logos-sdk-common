@@ -63,6 +63,13 @@ when defined(posix):
       ## about 50 ms in a debug build, 0.5 s in a sanitizer build on a fast
       ## host and past 2 s on CI runners. A sanitizer build waits
       ## `SanitizerSlow` times as long [IMPL].
+    LeaseCaseMs = min(30_000 * SanitizerSlow, 100_000)
+      ## when a lease row that hangs is ended. Under a sanitizer a row takes 5 s on
+      ## a fast host and passed 30 s on CI runners. Less than the 120 s after which
+      ## a suite ends the row's process, which then says nothing [IMPL].
+    LeaseQuickMs = 2_000 * SanitizerSlow
+      ## what a confined lease does without waiting for a held call takes less. One
+      ## that waits for it waits as long as the row does [IMPL].
     RefusalDestroyMs* = 2_000 ## `route_refusal` check 4: `_MODULE_destroy`'s bound
     LateAskMs* = 2_000
       ## `route_refusal` check 5: how long it watches for a request after
@@ -1872,6 +1879,9 @@ when defined(posix):
   proc rowRetry(x: LeaseCase) =
     # R7, run under `endWithin`: the refused call's end report comes with its
     # next operation, so the lease learns the end only from the refusal.
+    withStage:
+      # However long the probe's thread takes to come to that operation.
+      x.st.script.withinFallbackMs = LeaseCaseMs
     let first = x.st.routeCalls(x.c)
     let m = watchProbe(x.st, x.c, 41, channel = 13, value = uint64(x.t0))
     x.ok(m.code == uint32(ord(ecModule)), "channel 13 answered " & $m.code)
@@ -2153,11 +2163,11 @@ when defined(posix):
     )
 
   proc quick(x: LeaseCase, what: string, body: Step) =
-    ## `body` returns within 2 s: it did not wait for the held call.
+    ## `body` returns within `LeaseQuickMs`: it did not wait for the held call.
     let began = getMonoTime()
     body()
     let took = (getMonoTime() - began).inMilliseconds
-    x.ok(took < 2_000, what & " took " & $took & " ms")
+    x.ok(took < LeaseQuickMs, what & " took " & $took & " ms")
 
   proc rowConfinedOpen(x: LeaseCase) =
     # R8: `materialize_route` has no asynchronous form and may dial. The module's
@@ -2433,7 +2443,7 @@ when defined(posix):
         removeDir(dir)
       except CatchableError:
         discard
-    let st = newStage(order = ord, caseMs = 30_000)
+    let st = newStage(order = ord, caseMs = LeaseCaseMs)
     st.script.routeValidityMs = LeaseValidityMs
     st.script.remoteRoutes = row in RemoteSessionRows
     let p = st.provider(load(provLibPath, provMod))

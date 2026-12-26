@@ -215,10 +215,12 @@ proc takeWithin*(h: int) =
 proc withinTicker() =
   locked:
     let now = getMonoTime()
+    let own = stage.script.withinFallbackMs
+    let bound = (if own > 0: own else: WithinFallbackMs)
     for h in 0 ..< stage.nHandles:
       let r = addr stage.handles[h]
       if r.within and r.endState == esScheduled and
-          (now - r.withinSince).inMilliseconds >= WithinFallbackMs:
+          (now - r.withinSince).inMilliseconds >= bound:
         r.within = false
         postLife(Job(kind: jkRouteEnd, a: h))
 
