@@ -2163,7 +2163,8 @@ when defined(posix):
     )
 
   proc quick(x: LeaseCase, what: string, body: Step) =
-    ## `body` returns within `LeaseQuickMs`: it did not wait for the held call.
+    ## `body` returns within `LeaseQuickMs`: it did not wait for the held call for
+    ## a time of its own either. Waiting to its end shows as a row that hangs.
     let began = getMonoTime()
     body()
     let took = (getMonoTime() - began).inMilliseconds
@@ -2179,6 +2180,7 @@ when defined(posix):
       proc() =
         x.ok(x.plain().code == NotReady, "while the handle is being made"),
     )
+    x.ok(x.st.materializesHeld == 1, "the call ended materialize_route")
     x.quick(
       "the close",
       proc() =

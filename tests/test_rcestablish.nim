@@ -18,8 +18,10 @@ when defined(posix):
 const InChild = defined(posix) and not defined(ios) and not defined(android)
   ## A stage runs in a child process of this program
 when InChild:
-  import std/[algorithm, atomics, os]
+  import std/[algorithm, atomics, os, typedthreads]
   import logos_sdk_common/abi/types
+  import logos_sdk_common/base/perthread {.all.} # `pending`: a thread's tables
+  import logos_sdk_common/contracts/rc_types
   import logos_sdk_common/testing/standin
   from logos_sdk_common/testing/kitruntime import activeContext
   from logos_sdk_common/testing/standin/core import copyBuf, locked, stage
@@ -180,6 +182,29 @@ when InChild:
       if $name == known:
         heard[i] += 1
 
+  type Elsewhere = object ## a route's calls on a thread of their own
+    h: ptr LogosRouteHandle
+    test, hum: CErrorCode
+    loaded: bool ## the thread came to hold the Runtime Control schema
+
+  proc callElsewhere(e: ptr Elsewhere) {.thread.} =
+    for (name, code) in [(cstring("test"), addr e.test), (cstring("hum"), addr e.hum)]:
+      var
+        answer: ptr UncheckedArray[uint8]
+        len: csize_t
+      code[] = e.h.vtable.call(e.h, name, raw([0xA0'u8]), 1, addr answer, addr len).code
+      if not answer.isNil:
+        e.h.vtable.releaseResponse(e.h, answer, len)
+    let tables = pending
+    discard rcSchema()
+    e.loaded = pending == tables
+
+  proc elsewhere(h: ptr LogosRouteHandle): Elsewhere =
+    var t: Thread[ptr Elsewhere]
+    result.h = h
+    createThread(t, callElsewhere, addr result)
+    joinThread(t)
+
   const
     Fine = CErrorCode(ord(ecOk))
     Invalid = CErrorCode(ord(ecInvalidParams))
@@ -235,6 +260,26 @@ when InChild:
         rc.vtable.materializeRoute(
           rc, cstring(route), addr expected, raw(schema), csize_t(schema.len), h
         ).code
+
+      proc renew(route: string): LogosNSRuntimeControlRouteRecord {.inject, used.} =
+        ## The record of `route`, renewed.
+        inc asked
+        let bytes = LogosNSRuntimeControlRenewRouteRequest(
+          request_key: "k" & $asked, route: route
+        ).encode().get
+        var
+          answer: ptr UncheckedArray[uint8]
+          len: csize_t
+        need(
+          rc.vtable.call(
+            rc, "renew_route", raw(bytes), csize_t(bytes.len), addr answer, addr len
+          ).code == Fine,
+          "renewed",
+        )
+        result = LogosNSRuntimeControlRenewRouteResponse.decode(
+          answer.toOpenArray(0, int(len) - 1)
+        ).get.route
+        rc.vtable.releaseResponse(rc, answer, len)
 
       proc open(
           root: ContractRoot, a = access()
@@ -496,23 +541,37 @@ when InChild:
     )
     let (_, _, made) = establish(sirenRoot, a)
     need(made[0].access == a, "a new route's record")
-    let bytes = LogosNSRuntimeControlRenewRouteRequest(
-      request_key: "renew", route: made[0].route
-    ).encode().get
-    var
-      answer: ptr UncheckedArray[uint8]
-      len: csize_t
-    need(
-      rc.vtable.call(
-        rc, "renew_route", raw(bytes), csize_t(bytes.len), addr answer, addr len
-      ).code == Fine,
-      "renewed",
+    need(renew(made[0].route).access == a, "a renewal's record")
+
+  sirenCase "listed renewal":
+    # A renewal keeps the lists; what it may take away is an event's authority
+    # (RUNTIME l.3327-3331, l.960), which the list goes on to hold.
+    let a = access(
+      methods = Opt.some(@[rootOf(own, "siren.test")]),
+      subscribe = Opt.some(@[rootOf(own, SirenEvents[0])]),
     )
-    let renewed = LogosNSRuntimeControlRenewRouteResponse.decode(
-      answer.toOpenArray(0, int(len) - 1)
-    ).get
-    rc.vtable.releaseResponse(rc, answer, len)
-    need(renewed.route.access == a, "a renewal's record")
+    locked:
+      stage.script.routeValidityMs = 60_000
+    let (_, _, made) = establish(sirenRoot, a)
+    let route = made[0].route
+    let h = createShared(LogosRouteHandle)
+    need(materialize(route, sirenRoot, h) == Fine, "materialized")
+    for (what, lost) in [("", ""), ("renewed", SirenEvents[0]), ("renewed again", "")]:
+      if what != "":
+        locked:
+          stage.script.renewLosesEvent = toName(lost)
+        need(renew(route).access == a, what & ": the record's lists")
+      let e = elsewhere(h)
+      need(e.test == Fine and e.hum == Refused, what & ": the listed method alone")
+      need(not e.loaded, what & ": a call loads no Runtime Control schema")
+      need(
+        listen(h, SirenEvents[0])[0] == (if lost == "": Fine else: Refused),
+        what & ": the listed event",
+      )
+      need(listen(h, SirenEvents[1]) == OutsideEvent, what & ": the other event")
+    let every = elsewhere(open(sirenRoot))
+    need(every.test == Fine and every.hum == Fine, "no list")
+    need(not every.loaded, "no list: a call loads no Runtime Control schema")
 
   proc ascending(roots: seq[seq[byte]]): seq[seq[byte]] =
     ## As an access list holds them.
@@ -725,6 +784,10 @@ when InChild:
         "an event that publish_events leaves out reaches no subscriber; within a call its publisher reads NOT_AUTHORISED",
       ),
       ("listed record", "the record of a new route and of a renewed one has the lists"),
+      (
+        "listed renewal",
+        "a renewal keeps the lists, also when it takes a listed event away; a call reads them on a new thread without the Runtime Control schema",
+      ),
     ]:
       test "[SPEC RUNTIME l.3133-3148] " & what:
         let (_, c) = runOrders(id, {Order.runtime})[0]
