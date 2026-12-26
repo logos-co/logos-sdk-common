@@ -55,7 +55,7 @@ when defined(posix):
       ## called (those with a valid vector) of those declared
     SanitizerSlow = when defined(asan) or defined(tsan) or defined(msan): 4 else: 1
       ## how many times longer a sanitizer build waits for what will happen
-      ## [IMPL]; a bound a check is about is never scaled
+      ## [IMPL]; a bound a check is about is never scaled, but for `LeaseQuickMs`
     FirstAskMs* = 2_000 * SanitizerSlow
       ## how long `route_refusal` waits for the module's first route request.
       ## A Nim kit module's first request from a new thread loads two Runtime
@@ -68,8 +68,10 @@ when defined(posix):
       ## a fast host and passed 30 s on CI runners. Less than the 120 s after which
       ## a suite ends the row's process, which then says nothing [IMPL].
     LeaseQuickMs = 2_000 * SanitizerSlow
-      ## what a confined lease does without waiting for a held call takes less. One
-      ## that waits for it waits as long as the row does [IMPL].
+      ## the bound of `quick`: a confined lease has no wait of its own of this
+      ## length. It is scaled, though a check is about it, because a stop that is
+      ## right took 2.4 s in a sanitizer build on a CI runner. There only a wait of
+      ## 8 s shows; the other builds keep the 2 s [IMPL].
     RefusalDestroyMs* = 2_000 ## `route_refusal` check 4: `_MODULE_destroy`'s bound
     LateAskMs* = 2_000
       ## `route_refusal` check 5: how long it watches for a request after
@@ -2163,8 +2165,9 @@ when defined(posix):
     )
 
   proc quick(x: LeaseCase, what: string, body: Step) =
-    ## `body` returns within `LeaseQuickMs`: it did not wait for the held call for
-    ## a time of its own either. Waiting to its end shows as a row that hangs.
+    ## `body` returns within `LeaseQuickMs`: it has no wait of its own that long. A
+    ## call or a close that waits for the held call to end hangs, since the row holds
+    ## it; the stop ends that call itself and rightly waits for its thread.
     let began = getMonoTime()
     body()
     let took = (getMonoTime() - began).inMilliseconds
