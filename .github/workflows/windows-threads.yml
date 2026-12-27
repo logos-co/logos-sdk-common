@@ -1,0 +1,55 @@
+name: Windows threads
+
+# The end of a thread with the thread runtime of the Windows programs that are given out (GCC 16, mcfgthread), which the
+# `windows` job of ci.yml does not have. A workflow of its own, only for these files: the first build of that compiler takes
+# more than 80 minutes on GitHub's runners, and no cache has it.
+on:
+  push:
+    branches: [master]
+    paths: &files
+      - logos_sdk_common/base/thread_exit.c
+      - tests/windows/**
+      - .github/workflows/windows-threads.yml
+  pull_request:
+    paths: *files
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-threads-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: Build the test for Windows
+        run: |
+          nix-build tests/windows/thread-end.nix -o result
+          mkdir thread-end && cp -L result/* thread-end/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thread-end
+          path: thread-end
+          if-no-files-found: error
+
+  run:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: thread-end
+          path: thread-end
+      - name: The end of a thread, three ways
+        shell: pwsh
+        run: |
+          & .\thread-end\thread_end.exe
+          "exit 0x{0:X8}" -f $LASTEXITCODE
+          exit $LASTEXITCODE

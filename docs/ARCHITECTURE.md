@@ -170,6 +170,8 @@ Systems: `x86_64-linux`, `aarch64-linux`, `aarch64-darwin`.
 
 `.github/workflows/ci.yml` has three jobs: `nix` (Linux x86_64, Linux arm64 and macOS, crossed with the groups `orc-spec`, `refc`, `orc-release` and, on Linux, `asan`, `tsan`, `msan`; each job builds one `ciShards` entry, and `orc-spec` also runs `nix flake check --no-build`; sanitizer legs do not block unless `SANITIZERS_BLOCKING` is set), `nimble` (`test` and `test_refc` on Linux and macOS inside `nix develop`), and `windows` (Nim 2.2.14 with MinGW, `nimble --useSystemNim test`).
 
+`.github/workflows/windows-threads.yml` runs `tests/windows/thread_end.cpp` on Windows: the end of a thread with GCC 16 and mcfgthread, the thread runtime of the Windows programs that are given out. The MinGW of the `windows` job has another one. It starts only when one of its files changes, since it builds that compiler first.
+
 ---
 
 ## 5. Code Generation, Spec Data & Tools
