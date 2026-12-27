@@ -47,7 +47,7 @@ jobs:
         with:
           name: thread-end
           path: thread-end
-      - name: The end of a thread, three ways
+      - name: The end of a thread, in nine rows
         shell: pwsh
         run: |
           & .\thread-end\thread_end.exe

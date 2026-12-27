@@ -27,8 +27,27 @@ static void lcn_call_exit_fn(void *fn) { ((lcn_thread_exit_fn)fn)(); }
 
 static INIT_ONCE lcn_exit_once = INIT_ONCE_STATIC_INIT;
 static DWORD lcn_exit_slot = FLS_OUT_OF_INDEXES;
+static volatile LONG lcn_pinned;
 
-/* The slot holds the function until it has run. */
+/* [DECISIONS G1473] The slot, and mcfgthread's list, hold the address of a
+ * function of this library until the thread ends. So the library stays loaded
+ * from the first registration on: a host that freed it while such a thread
+ * lives would end the process at that thread's end. Not in the slot's one-time
+ * initialization: the call may take the loader's lock, which a thread that ends
+ * holds while it waits for that initialization. */
+static BOOL lcn_stay_loaded(void) {
+  HMODULE self;
+  if (InterlockedCompareExchange(&lcn_pinned, 0, 0) != 0) return TRUE;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN |
+                              GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                          (LPCWSTR)(void *)&lcn_exit_slot, &self))
+    return FALSE;
+  InterlockedExchange(&lcn_pinned, 1);
+  return TRUE;
+}
+
+/* The slot holds the function until it has run. A slot belongs to a fiber, not
+ * to a thread: a thread that runs fibers is not supported. */
 static VOID WINAPI lcn_on_fls_exit(PVOID fn) {
   if (fn == NULL) return;
   FlsSetValue(lcn_exit_slot, NULL);
@@ -48,7 +67,12 @@ extern void *__dso_handle;
  * the libraries are told, by a destructor of a C++ `thread_local`, is not called
  * any more. mcfgthread's own list of exit functions runs before the storage goes
  * in each case. The callback stays, and comes first on every other thread: it
- * runs without the loader's lock, the list with it. */
+ * runs without the loader's lock, the list with it.
+ *
+ * The unload of another library does not call this function: `__MCF_cxa_finalize`
+ * takes only what the unloaded library put into the list (2.1.1 and 2.5.1), and
+ * the C runtime of the Windows programs leaves even that there. `exit` runs all
+ * of the calling thread's list. */
 static void lcn_on_mcf_exit(void *unused) {
   (void)unused;
   lcn_on_fls_exit(FlsGetValue(lcn_exit_slot));
@@ -64,6 +88,7 @@ static BOOL CALLBACK lcn_alloc_exit_slot(PINIT_ONCE once, PVOID arg, PVOID *ctx)
 }
 
 int lcn_on_thread_exit(lcn_thread_exit_fn fn) {
+  if (!lcn_stay_loaded()) return -1;
   if (!InitOnceExecuteOnce(&lcn_exit_once, lcn_alloc_exit_slot, NULL, NULL)) return -1;
   if (!FlsSetValue(lcn_exit_slot, (PVOID)fn)) return -1;
 #if defined(__USING_MCFGTHREAD__)
