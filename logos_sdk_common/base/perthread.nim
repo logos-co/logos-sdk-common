@@ -89,6 +89,11 @@ proc releaseAtThreadExit() {.
   # already has, and this does nothing.
   when declared(tearDownForeignThreadGc):
     tearDownForeignThreadGc()
+  # The thread may enter once more before it is gone, from the destructor of a
+  # C++ `thread_local`. It then takes a region and tables again, as a thread Nim
+  # did not start, and registers again.
+  hooked = false
+  nimEnded = false
 
 proc enterThread*() {.gcsafe.} =
   ## Arranges this thread's release when it ends; cheap after the first call.
@@ -103,7 +108,9 @@ proc enterThread*() {.gcsafe.} =
 
 proc onThreadRelease*(release: Release) {.gcsafe.} =
   ## Runs `release` when this thread's tables are released: for thread-local
-  ## state other than `perThread` tables.
+  ## state other than `perThread` tables. On Windows it can run while the thread
+  ## holds the loader's lock, so `release` only frees memory: it does not wait
+  ## for a thread, load a library, or start or join a thread.
   releases.add release
   pending = releases.len
   enterThread()

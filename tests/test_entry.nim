@@ -4,7 +4,7 @@
 import std/[atomics, strutils]
 import unittest2
 import logos_sdk_common/abi/cstatus
-import logos_sdk_common/base/entry
+import logos_sdk_common/base/[entry, perthread]
 
 {.compile: "support/cthread.c".}
 
@@ -88,6 +88,42 @@ proc asModuleThread() {.
   enterConfinedThread()
   viaModuleThread()
 
+when defined(gcDestructors) and not defined(windows):
+  # Elsewhere a function registered before the thread's first entry runs after
+  # that entry's release, as the destructor of a C++ `thread_local` does.
+  # Windows' slot holds one function: `tests/windows/thread_end.cpp` has it.
+  proc onThreadExit(
+    fn: CThreadProc
+  ): cint {.importc: "lcn_on_thread_exit", cdecl, gcsafe, raises: [].}
+
+  var made, freed: Atomic[int]
+
+  proc countFreed() {.nimcall, gcsafe, raises: [].} =
+    freed += 1
+
+  proc makeTable(): seq[byte] {.gcsafe, raises: [].} =
+    made += 1
+    onThreadRelease(countFreed)
+    newSeq[byte](Size)
+
+  perThread(table, seq[byte], makeTable())
+
+  proc useTable() {.lcnCallback.} =
+    if table().len == Size:
+      ran += 1
+
+  proc useAndUseAtTheEnd() {.
+      cdecl,
+      gcsafe,
+      raises: [],
+      lcnNoNimHeap: "registers a C function; the entry it calls registers the thread"
+  .} =
+    if onThreadExit(useTable) == 0:
+      useTable()
+
+  proc nimThread() {.thread.} =
+    useAndUseAtTheEnd()
+
 suite "base.entry: a thread C started":
   test "[DECISIONS G464, G465, G1458] what an entry holds in its own frame outlives a collection, on the thread's first entry":
     for (name, entry) in {
@@ -101,3 +137,22 @@ suite "base.entry: a thread C started":
       check runCThread(entry) == 0
       check ran.load == 1
       check lost.load == 0
+
+  when defined(gcDestructors) and not defined(windows):
+    test "a thread that enters again after its release gives everything back once more":
+      const Threads = 20
+      for (name, startedByNim) in {"a C thread": false, "a Nim thread": true}:
+        checkpoint name
+        ran.store(0)
+        made.store(0)
+        freed.store(0)
+        for i in 0 ..< Threads:
+          if startedByNim:
+            var t: Thread[void]
+            createThread(t, nimThread)
+            joinThread(t)
+          else:
+            check runCThread(useAndUseAtTheEnd) == 0
+        check ran.load == 2 * Threads
+        check made.load == 2 * Threads
+        check freed.load == 2 * Threads
