@@ -5,7 +5,8 @@
  * function runs before the thread's thread-local storage is freed, on the same
  * mechanism C++ `thread_local` destructors use: `__cxa_thread_atexit_impl`
  * (glibc, bionic), `_tlv_atexit` (Apple), a fiber-local slot's callback
- * (Windows), or else a POSIX thread-specific key's destructor.
+ * (Windows; with mcfgthread its list of thread-exit functions too), or else a
+ * POSIX thread-specific key's destructor.
  *
  * Returns 0 when the function is registered.
  *
@@ -27,9 +28,32 @@ static void lcn_call_exit_fn(void *fn) { ((lcn_thread_exit_fn)fn)(); }
 static INIT_ONCE lcn_exit_once = INIT_ONCE_STATIC_INIT;
 static DWORD lcn_exit_slot = FLS_OUT_OF_INDEXES;
 
+/* The slot holds the function until it has run. */
 static VOID WINAPI lcn_on_fls_exit(PVOID fn) {
-  if (fn != NULL) lcn_call_exit_fn(fn);
+  if (fn == NULL) return;
+  FlsSetValue(lcn_exit_slot, NULL);
+  lcn_call_exit_fn(fn);
 }
+
+#if defined(__USING_MCFGTHREAD__)
+#include <mcfgthread/cxa.h>
+
+extern void *__dso_handle;
+
+/* GCC's thread-local storage belongs to mcfgthread there, which takes it down
+ * when Windows tells the libraries that the thread ends: after the slots'
+ * callbacks. A thread that mcfgthread started (`std::thread`) loses it earlier
+ * with 2.5.1 (not with 2.1.1), at the end of the thread's own function: the
+ * callback then read freed storage, and the process ended. And a slot set while
+ * the libraries are told, by a destructor of a C++ `thread_local`, is not called
+ * any more. mcfgthread's own list of exit functions runs before the storage goes
+ * in each case. The callback stays, and comes first on every other thread: it
+ * runs without the loader's lock, the list with it. */
+static void lcn_on_mcf_exit(void *unused) {
+  (void)unused;
+  lcn_on_fls_exit(FlsGetValue(lcn_exit_slot));
+}
+#endif
 
 static BOOL CALLBACK lcn_alloc_exit_slot(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
   (void)once;
@@ -41,7 +65,14 @@ static BOOL CALLBACK lcn_alloc_exit_slot(PINIT_ONCE once, PVOID arg, PVOID *ctx)
 
 int lcn_on_thread_exit(lcn_thread_exit_fn fn) {
   if (!InitOnceExecuteOnce(&lcn_exit_once, lcn_alloc_exit_slot, NULL, NULL)) return -1;
-  return FlsSetValue(lcn_exit_slot, (PVOID)fn) ? 0 : -1;
+  if (!FlsSetValue(lcn_exit_slot, (PVOID)fn)) return -1;
+#if defined(__USING_MCFGTHREAD__)
+  if (__MCF_cxa_thread_atexit(lcn_on_mcf_exit, NULL, &__dso_handle) != 0) {
+    FlsSetValue(lcn_exit_slot, NULL);
+    return -1;
+  }
+#endif
+  return 0;
 }
 
 /* Not determined on Windows: every caller is treated as the main thread. */

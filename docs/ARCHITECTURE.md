@@ -310,7 +310,7 @@ Most library modules push `{.raises: [].}`, many with `gcsafe`; the exceptions a
 
 ### Threading
 
-Foreign C threads must register before touching Nim memory (`enterForeignThread`, `{.lcnCallback.}`, `{.lcnModuleThread.}`), which `lint-callbacks` enforces. Immutable tables are per-thread copies, since a shared ORC `ref` or a refc heap cannot serve concurrent provider calls (INTERFACE §2.8); `base/thread_exit.c` releases them when a C thread ends (glibc/bionic `__cxa_thread_atexit_impl`, Apple `_tlv_atexit`, a Windows fiber-local slot, else a pthread key). Cross-thread pointer tracking (`ptrset.nim`) lives on the shared heap under a lock.
+Foreign C threads must register before touching Nim memory (`enterForeignThread`, `{.lcnCallback.}`, `{.lcnModuleThread.}`), which `lint-callbacks` enforces. Immutable tables are per-thread copies, since a shared ORC `ref` or a refc heap cannot serve concurrent provider calls (INTERFACE §2.8); `base/thread_exit.c` releases them when a C thread ends (glibc/bionic `__cxa_thread_atexit_impl`, Apple `_tlv_atexit`, a Windows fiber-local slot and, with mcfgthread, its list of exit functions, else a pthread key). Cross-thread pointer tracking (`ptrset.nim`) lives on the shared heap under a lock.
 
 ### FFI and Vendored C
 
