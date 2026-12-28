@@ -332,12 +332,12 @@
 +A system service provider and the orchestration module MUST NOT be members of a host group,
 +and a member MUST NOT be bound as either.
 +
-+A changed definition applies to Module Hosts created after the change.
-+Until its Module Host ends, a live group admits only what both definitions admit,
-+and Runtime MUST stop a member that the changed definition no longer admits (Section 10.2).
-+An authorization evaluated before the change MUST NOT authorize a start in a Module Host created after it.
-+A future revision will allow a changed definition to admit a module into a live Module Host,
-+after a fresh authorization of every present member.
++A change of a definition's controls applies only to Module Hosts created after the change.
++Any other change also applies to a live Module Host.
++Before Runtime places a module that only the changed definition admits in a live Module Host,
++it MUST obtain an authorization evaluated after the change for every present member, and MUST stop a member for which it obtains none (Section 10.2).
++Runtime MUST stop a member that the changed definition no longer admits (Section 10.2).
++An authorization evaluated before the change MUST NOT authorize a start in that group.
 +
 +Each member keeps its own state assignment.
 +Members can nevertheless reach each other's state directories,

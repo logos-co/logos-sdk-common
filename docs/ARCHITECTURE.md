@@ -2,7 +2,7 @@
 
 > **Audience:** authors of a Logos SDK in any language, contributors to this repository, and maintainers of the packages that depend on it (`logos-sdk-nim`, `logos-core-nim`, `logosd-nim`, `logos-sdk-rust`, `logos-sdk-cpp`).
 >
-> **Specification baseline:** logos-lips `draft/logos-core-module-specs` at `513c8faa` (`SpecRevision` in `logos_sdk_common/pins.nim`) **plus** provisional overlay `spec/overlay/shared-module-host.patch` (`SpecOverlayName` / `SpecOverlayDigest`, `D32`; proposed amendment `logos-lips` `98328ef0` rebased onto `513c8faa`). Until the spec owner accepts the amendment, `v0.2.0-rc` builds from `master` do **not** conform to the published `513c8faa` Module Loader, Capability Authority, or Runtime Control contracts.
+> **Specification baseline:** logos-lips `draft/logos-core-module-specs` at `513c8faa` (`SpecRevision` in `logos_sdk_common/pins.nim`) **plus** provisional overlay `spec/overlay/shared-module-host.patch` (`SpecOverlayName` / `SpecOverlayDigest`, `D32`; proposed amendment `logos-lips` `98328ef0` rebased onto `513c8faa`, with its Appendix E on admission into a running host). Until the spec owner accepts the amendment, `v0.2.0-rc` builds from `master` do **not** conform to the published `513c8faa` Module Loader, Capability Authority, or Runtime Control contracts.
 >
 > **Companion documents:** [ROUTE-LEASE.md](ROUTE-LEASE.md) (route-lease rules for every SDK) and the [README](../README.md).
 

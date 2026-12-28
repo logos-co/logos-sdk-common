@@ -7,7 +7,7 @@ const
   SpecRevision* = "513c8faaeac02b35eb091ba41b5ee12f9cb6262e"
   # spec/overlay/shared-module-host.patch (DECISIONS D32)
   SpecOverlayName* = "shared-module-host"
-  SpecOverlayDigest* = "ce36ea9f885597763215c5c13ba3d35fb8728b2c9041eebf6ff2820dbbe786fb"
+  SpecOverlayDigest* = "334b424e2c845c5b503b2652f022a1ffff2d029c8c9e25a9bf7cafd55d735475"
   # spec-module-hash-profile.md §2
   HashProfileId* = "logos.hash-profile.2026-08.choice-index"
   # spec-module-commitment-model.md §6
