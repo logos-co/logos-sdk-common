@@ -2,7 +2,7 @@
 
 > **Audience:** authors of a Logos SDK in any language, contributors to this repository, and maintainers of the packages that depend on it (`logos-sdk-nim`, `logos-core-nim`, `logosd-nim`, `logos-sdk-rust`, `logos-sdk-cpp`).
 >
-> **Specification baseline:** logos-lips `draft/logos-core-module-specs` at `91b1e4cd` (`SpecRevision` in `logos_sdk_common/pins.nim`) **plus** provisional overlay `spec/overlay/shared-module-host.patch` (`SpecOverlayName` / `SpecOverlayDigest`, `D32`; proposed amendment `logos-lips` `98328ef0` rebased onto `91b1e4cd`, with its Appendix E on admission into a running host). Until the spec owner accepts the amendment, `v0.2.0-rc` builds from `master` do **not** conform to the published `513c8faa` Module Loader, Capability Authority, or Runtime Control contracts.
+> **Specification baseline:** logos-lips `draft/logos-core-module-specs` at `91b1e4cd` (`SpecRevision` in `logos_sdk_common/pins.nim`) **plus** provisional overlay `spec/overlay/shared-module-host.patch` (`SpecOverlayName` / `SpecOverlayDigest`, `D32`; proposed amendment `logos-lips` `98328ef0` rebased onto `91b1e4cd`, with its Appendix E on admission into a running host). Until the spec owner accepts the amendment, `v0.2.0-rc` builds from `master` do **not** conform to the published `91b1e4cd` Module Loader, Capability Authority, or Runtime Control contracts.
 >
 > **Companion documents:** [ROUTE-LEASE.md](ROUTE-LEASE.md) (route-lease rules for every SDK) and the [README](../README.md).
 
@@ -292,7 +292,7 @@ sequenceDiagram
 
 ### The Route Lease
 
-[ROUTE-LEASE.md](ROUTE-LEASE.md) states, once for all three SDKs, how a consumer keeps a route alive (rules R1–R12, cited to RUNTIME §9.3.9–§9.3.16 by line, at `513c8faa`). This repository has no lease implementation: it has the rules, what the stand-in does for them (expiry, renewal in place, remote sessions, Open Admission), and the `lcn-conform consumer` rows `--lease`, `--lease-confined` and `--lease-remote`. Each of the three SDKs has a lease under these rules (`RouteLease`). The reference behaviour is `logosd-nim`'s `logos_daemon/cli/routes.nim`.
+[ROUTE-LEASE.md](ROUTE-LEASE.md) states, once for all three SDKs, how a consumer keeps a route alive (rules R1–R12, cited to RUNTIME §9.3.9–§9.3.16 by line, at `91b1e4cd`). This repository has no lease implementation: it has the rules, what the stand-in does for them (expiry, renewal in place, remote sessions, Open Admission), and the `lcn-conform consumer` rows `--lease`, `--lease-confined` and `--lease-remote`. Each of the three SDKs has a lease under these rules (`RouteLease`). The reference behaviour is `logosd-nim`'s `logos_daemon/cli/routes.nim`.
 
 ---
 

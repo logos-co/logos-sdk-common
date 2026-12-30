@@ -91,7 +91,7 @@ type
     rkRevoked
 
   RenewSession* = enum
-    ## [ROUTE-LEASE R10; SPEC RUNTIME l.3625-3632] What a remote route's
+    ## [ROUTE-LEASE R10; SPEC RUNTIME l.3636-3643] What a remote route's
     ## renewal does to its session. The route itself is renewed in every case.
     rsContinued
       ## the live session goes on with a new end: `continued`. With no live
@@ -160,7 +160,7 @@ type
     request*: Buf ## the request's encoding
     replay*: Buf
       ## the result as a replay answers it: without `invocation`, and a remote
-      ## renewal's session `unconfirmed` (RUNTIME l.3632)
+      ## renewal's session `unconfirmed` (RUNTIME l.3643)
 
   SessionRec* = object
     ## [ROUTE-LEASE R10; SPEC RUNTIME l.740-745] a remote route's provider
@@ -171,11 +171,12 @@ type
     revision*: uint64 ## its installed authorization's; a continuation adds one
 
   AdmissionRec* = object
-    ## [ROUTE-LEASE R10; SPEC RUNTIME l.2982-3001] an Open Admission a
+    ## [ROUTE-LEASE R10; SPEC RUNTIME l.2991-3011] an Open Admission a
     ## `connect_remote` made: its bindings and routes share it
     used*, ended*: bool
     consumer*: int
-    endsAt*: int64 ## its deadline, Unix ms: a renewal never moves it
+    endsAt*: int64 ## its current decision's end, Unix ms
+    refreshes*: int ## the fresh decisions that replaced one in time
 
   RemoteRec* = object ## [ROUTE-LEASE R10] a binding `connect_remote` gave
     used*, released*: bool
@@ -183,7 +184,7 @@ type
     ops*: int ## operations in flight on it
     buffers*: int ## response buffers it gave and that were not released
 
-  RouteList* = object ## [SPEC RUNTIME l.3133-3148] one access list of a route
+  RouteList* = object ## [SPEC RUNTIME l.3143-3158] one access list of a route
     listed*: bool ## false: there is none, so everything its contract declares
     names*: Buf ## what it holds, by the name a call or an event uses: one on a line
 
@@ -217,7 +218,7 @@ type
     endCode*: CErrorCode ## 0 while live: the first terminal code
     session*: int
       ## [ROUTE-LEASE R10] the session it is on, for a remote route; -1: it
-      ## ends with its route, and so a renewal moves its end (RUNTIME l.3588)
+      ## ends with its route, and so a renewal moves its end (RUNTIME l.3598)
     endState*: EndState
     endHandler*: LogosRouteEndHandler
     endUser*: pointer
@@ -349,7 +350,7 @@ type
     renewSession*: RenewSession ## what a remote route's renewal does to its session
     renewFail*: CErrorCode
       ## [ROUTE-LEASE R10] nonzero: `renew_route` fails with it, and nothing
-      ## has ended: an authority that cannot be asked (RUNTIME l.2840)
+      ## has ended: an authority that cannot be asked (RUNTIME l.2850)
     renewLosesEvent*: Name
       ## [ROUTE-LEASE R10; SPEC RUNTIME l.961] the authorization a renewal applies
       ## no longer allows this event: its subscriptions end NOT_AUTHORISED, and a
@@ -363,8 +364,12 @@ type
       ## (`holdMaterialize`), until the test lets it go or its consumer's stop
       ## begins
     admissionValidityMs*: int64
-      ## [ROUTE-LEASE R10] nonzero: `connect_remote` is served, and an admission
-      ## ends this far past the stage clock
+      ## [ROUTE-LEASE R10] nonzero: `connect_remote` is served, and each decision
+      ## on an admission lasts this long. The stand-in refreshes it in time, as
+      ## the target Runtime does by itself (SPEC CAPABILITY AUTHORITY l.1026)
+    refreshFails*: bool
+      ## [ROUTE-LEASE R10] a refresh brings no decision: an admission ends with
+      ## the one it has (SPEC CAPABILITY AUTHORITY l.1032)
     windowData*: Buf ## that delivery's payload
 
   Stage* = object

@@ -152,34 +152,34 @@ proc checkRemote*(i: int, release: bool) =
   ## Under the lock: [ROUTE-LEASE R10] an operation through acquired binding
   ## `i`. Released once, by the module, with nothing running on it and no
   ## response buffer of it held, and never from its own callbacks
-  ## (INTERFACE l.3955-3959).
+  ## (INTERFACE l.3951-3955).
   let r = addr stage.remotes[i]
   if r.released:
     if release:
-      finding("a second release of an acquired Runtime Control binding", "l.3955")
+      finding("a second release of an acquired Runtime Control binding", "l.3951")
     finding(
-      "a Runtime Control operation after its acquired binding's release", "l.3960"
+      "a Runtime Control operation after its acquired binding's release", "l.3956"
     )
   if stage.consumers[r.consumer].destroyed:
     finding(
       "an acquired Runtime Control binding used after _MODULE_destroy returned",
-      "l.3955",
+      "l.3951",
     )
   if release:
     if r.ops > 0:
       finding(
         "an acquired Runtime Control binding released while an operation runs on it",
-        "l.3957",
+        "l.3953",
       )
     if r.buffers > 0:
       finding(
-        "a response buffer still held when its acquired binding is released", "l.3957"
+        "a response buffer still held when its acquired binding is released", "l.3953"
       )
     for i2 in 0 ..< min(nFrames, frames.len):
       if frames[i2].kind == fkCompletion and stage.calls[frames[i2].id].via == i:
         finding(
           "an acquired Runtime Control binding released from its own completion",
-          "l.3958",
+          "l.3954",
         )
 
 proc checkCall*(k: int, op: CallOp) =
@@ -235,7 +235,7 @@ proc checkDestroyed*(c: int) =
     if x.consumer == c and not x.released:
       finding(
         "an acquired Runtime Control binding not released when _MODULE_destroy returned",
-        "l.3955",
+        "l.3951",
       )
   for b in 0 ..< stage.nBufs:
     let x = addr stage.bufs[b]

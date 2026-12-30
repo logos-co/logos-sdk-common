@@ -313,7 +313,7 @@ proc fanOut(
 ) =
   ## Every active subscription to `name` on a live handle to provider `p` (or
   ## on `onlyHandle` alone), each checked against its route's contract and its
-  ## `publish_events` [SPEC RUNTIME l.3133].
+  ## `publish_events` [SPEC RUNTIME l.3143].
   var targets: seq[int]
   let event = toName(name)
   locked:

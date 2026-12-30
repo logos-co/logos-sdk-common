@@ -335,7 +335,7 @@ when defined(posix):
   # The cases --------------------------------------------------------------------------------
 
   standinCase "same_runtime":
-    # [SPEC RUNTIME l.3588] The renewal is applied to the live handle.
+    # [SPEC RUNTIME l.3598] The renewal is applied to the live handle.
     let x = newCase(order)
     let t0 = x.s.clock
     let (code, rec) = x.establish()
@@ -452,7 +452,7 @@ when defined(posix):
     x.s.stop()
 
   standinCase "replay":
-    # [SPEC RUNTIME l.3317, l.3632] A replay leaves the descriptor out, says
+    # [SPEC RUNTIME l.3327, l.3643] A replay leaves the descriptor out, says
     # `unconfirmed`, and changes nothing.
     let x = newCase(order)
     x.s.script.remoteRoutes = true
@@ -651,8 +651,9 @@ when defined(posix):
     (r.code, o)
 
   standinCase "admission":
-    # [SPEC RUNTIME §9.3.9.2] Routes under an admission end with it, no renewal
-    # moves its deadline, and a live one is shared.
+    # [SPEC RUNTIME §9.3.9.2] Routes under an admission end with it, and a live
+    # one is shared. Its own decisions are no end of theirs: the Runtime
+    # refreshes them by itself, and they bound no `expires_at`.
     let x = newCase(order)
     x.s.script.admissionValidityMs = 100_000
     let t0 = x.s.clock
@@ -668,10 +669,13 @@ when defined(posix):
       ecNotAuthorised, "materialize through the other binding"
     let (m1, h1) = x.materialize(rec.route, 1, b1)
     needCode m1, ecOk, "materialize"
-    x.s.advanceClock(V - 1_000)
-    let (r1, resp) = renew(rec.route, "renew-1", b1)
-    needCode r1, ecOk, "renew"
-    need resp.route.expires_at.get == uint64(t0 + 100_000), "past the deadline"
+    proc renewed(at: int64, key: string, b: ptr LogosRuntimeControlBinding) =
+      x.s.setClock(t0 + at)
+      let (code, resp) = renew(rec.route, key, b)
+      needCode code, ecOk, key
+      need resp.route.expires_at.get == uint64(t0 + at + V), key & ": its end"
+
+    renewed(59_000, "renew-1", b1)
     # A second binding shares the admission, also once the first is released: the
     # route holds it.
     b1.vtable.release(b1)
@@ -680,21 +684,36 @@ when defined(posix):
     need x.s.admissionsMade(x.c) == 1, "a live admission was not shared"
     need x.s.bindingsHeld(x.c) == 1
     needCode read(h1), ecOk, "the release ended the route"
-    # Its end: the route is revoked, the handle ends, requests are refused.
-    x.s.setClock(t0 + 100_000)
-    need x.s.routeKind(rec.route) == rkRevoked
+    # Two refreshes, which only the count shows.
+    renewed(118_000, "renew-2", b2)
+    renewed(177_000, "renew-3", b2)
+    renewed(236_000, "renew-4", b2)
+    renewed(290_000, "renew-5", b2)
+    let refreshes = x.s.admissionRefreshes(x.c)
+    need refreshes == 2, $refreshes & " refreshes"
+    need x.s.admissionsMade(x.c) == 1, "a refresh is a new admission"
+    needCode read(h1), ecOk, "a refresh ended the handle"
+    # The next one fails, and the admission ends with the decision it has: the
+    # route is revoked, the handle ends, requests are refused.
+    x.s.script.refreshFails = true
+    x.s.setClock(t0 + 299_999)
+    needCode read(h1), ecOk, "before the decision's end"
+    x.s.setClock(t0 + 300_000)
+    need x.s.routeKind(rec.route) == rkRevoked, "the route goes on"
     need x.s.handleEnds(rec.route) == @[ecNotAuthorised]
-    needCode renew(rec.route, "renew-2", b2)[0], ecNotAuthorised, "renew after the end"
+    needCode renew(rec.route, "renew-6", b2)[0], ecNotAuthorised, "renew after the end"
     needCode x.establish("open-2", b2)[0], ecNotAuthorised, "establish after the end"
+    need x.s.admissionRefreshes(x.c) == 2, "a failed refresh was counted"
     # A new one once nothing holds the old.
     release(h1)
     b2.vtable.release(b2)
+    x.s.script.refreshFails = false
     let (c3, b3) = x.connect()
     needCode c3, ecOk, "connect once more"
     need x.s.admissionsMade(x.c) == 2, "an ended admission was given again"
     let (_, rec3) = x.establish("open-3", b3)
     x.s.endAdmissions(x.c)
-    need x.s.routeKind(rec3.route) == rkRevoked, "an early end"
+    need x.s.routeKind(rec3.route) == rkRevoked, "an end by policy"
     b3.vtable.release(b3)
     x.s.stop()
 
@@ -779,7 +798,7 @@ when defined(posix):
       everyOrder "slow_materialize"
       everyOrder "slow_materialize_stop"
 
-    test "connect_remote: an admission, its deadline, its sharing and its end":
+    test "connect_remote: an admission, its refreshes, its sharing and its end":
       everyOrder "admission"
       everyOrder "admission_closed"
 

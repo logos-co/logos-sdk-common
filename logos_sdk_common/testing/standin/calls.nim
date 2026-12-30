@@ -89,7 +89,7 @@ proc admit*(h: int, bare: string, params: openArray[byte]): Opt[InvocationFailur
   if not v.knowsMethod(bare):
     return Opt.some(failure(ecMethodNotFound, "unknown method " & bare))
   if not allowsMethod(h, bare):
-    # [SPEC RUNTIME l.3148; INTERFACE l.3248]
+    # [SPEC RUNTIME l.3158; INTERFACE l.3248]
     return
       Opt.some(failure(ecNotAuthorised, "the method is outside the route's access"))
   if revokedNow:

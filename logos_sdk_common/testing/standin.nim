@@ -55,8 +55,8 @@
 ##   events pass as in direct mode.
 ## - **Open Admission, on request** (`Script.admissionValidityMs`; ROUTE-LEASE
 ##   R10): a small `connect_remote`, whose binding makes, renews, closes and
-##   materializes routes. They end with their admission, at its deadline or
-##   before (`endAdmissions`).
+##   materializes routes. They end with their admission: by `endAdmissions`, or
+##   with its decision when no refresh replaces that (`Script.refreshFails`).
 ## - **Request keys** (RUNTIME l.3074-3082): a reused `request_key` replays its
 ##   retained result, without `invocation`, and makes no route.
 ## - **A handle's own end** (`endHandles`): a route's handles end while the
@@ -180,7 +180,8 @@ proc clock*(s: ptr Stage): int64 =
 proc setClock*(s: ptr Stage, ms: int64) =
   ## [ROUTE-LEASE R10] The stage clock moves to `ms`, never back, and what it
   ## reaches ends now: a route at its `expires_at`, a remote route's session at
-  ## its own end, an admission at its deadline (`expireDueLocked`).
+  ## its own end, an admission whose decision nothing replaced
+  ## (`expireDueLocked`).
   locked:
     if ms < stage.clockMs:
       fault("the stage clock does not go back")
@@ -617,10 +618,18 @@ proc admissionsMade*(s: ptr Stage, c: ConsumerId): int =
       if stage.admissions[a].consumer == int(c):
         inc result
 
+proc admissionRefreshes*(s: ptr Stage, c: ConsumerId): int =
+  ## [ROUTE-LEASE R10] How many fresh decisions kept consumer `c`'s admissions
+  ## alive, those of ended admissions too.
+  locked:
+    for a in 0 ..< stage.nAdmissions:
+      if stage.admissions[a].consumer == int(c):
+        result += stage.admissions[a].refreshes
+
 proc endAdmissions*(s: ptr Stage, c: ConsumerId) =
-  ## [ROUTE-LEASE R10] Consumer `c`'s live admissions end now, before their
-  ## deadline, as at the loss of their Control association: their routes are
-  ## revoked, and each handle ends NOT_AUTHORISED.
+  ## [ROUTE-LEASE R10] Consumer `c`'s live admissions end now, as when policy
+  ## denies them or their Control association is lost: their routes are revoked,
+  ## and each handle ends NOT_AUTHORISED.
   locked:
     for a in 0 ..< stage.nAdmissions:
       if stage.admissions[a].consumer == int(c):
@@ -630,7 +639,7 @@ proc endHandles*(s: ptr Stage, route: string, reason: ErrorCode) =
   ## [ROUTE-LEASE R4] Route `route`'s handles that have not ended end now with
   ## `reason`, and the route stays as it is: the loss of their invocation path
   ## (INTERFACE l.1443, l.1456), which alone need not end the route (RUNTIME
-  ## l.3335). A remote route's session ends with it.
+  ## l.3345). A remote route's session ends with it.
   locked:
     let r = routeIndex(route)
     if r < 0:
@@ -761,7 +770,7 @@ proc stopConsumer*(s: ptr Stage, c: ConsumerId) =
       if stage.routes[r].consumer == i and stage.routes[r].endCode == CErrorCode(0):
         endRouteLocked(r, CErrorCode(ord(ecNotReady)))
     for a in 0 ..< stage.nAdmissions:
-      # [SPEC RUNTIME l.2989] An admission ends with its consumer's initialization.
+      # [SPEC RUNTIME l.2998] An admission ends with its consumer's initialization.
       if stage.admissions[a].consumer == i:
         stage.admissions[a].ended = true
     changed() # a held `materialize_route` answers NOT_READY

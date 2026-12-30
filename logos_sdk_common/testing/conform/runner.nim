@@ -89,7 +89,7 @@ when defined(posix):
       ## [docs/ROUTE-LEASE.md R8, R10] `consumer --lease-confined`'s cases, for
       ## a consumer whose probe runs on its confined module thread
     LeaseRemoteRows* =
-      ["admission_end", "admission_refused", "admission_quiet", "admission_release"]
+      ["admission_end", "admission_refused", "admission_refreshed", "admission_release"]
       ## [docs/ROUTE-LEASE.md R10] `consumer --lease-remote`'s cases: a lease
       ## over a binding `connect_remote` gave
     RemoteSessionRows = [
@@ -97,7 +97,8 @@ when defined(posix):
       "confined_renew_now",
     ] ## the cases whose route is remote from its open
     LeaseValidityMs = 60_000'i64 ## the stand-in's route validity in those cases
-    LeaseAdmissionMs = 3 * LeaseValidityMs ## its admissions' in `LeaseRemoteRows`
+    LeaseAdmissionMs = 3 * LeaseValidityMs
+      ## how long a decision on an admission lasts in `LeaseRemoteRows`
     MaxOldHandles = 4
       ## [docs/ROUTE-LEASE.md R5] replaced handles a lease keeps that have not ended
 
@@ -1628,7 +1629,7 @@ when defined(posix):
 
   proc rowRenew(x: LeaseCase, due: int64) =
     # R2: renewed ahead of expiry, in place. The one handle lives past its first
-    # end [SPEC RUNTIME l.3588].
+    # end [SPEC RUNTIME l.3598].
     x.reads(4, "the first read")
     x.saw("before it is due", handles = 1, renewals = 0)
     x.st.setClock(due)
@@ -1649,7 +1650,7 @@ when defined(posix):
 
   proc rowSubscription(x: LeaseCase, due: int64) =
     # R6: a renewal that keeps the handle leaves its subscription alone
-    # [SPEC RUNTIME l.3589].
+    # [SPEC RUNTIME l.3599].
     x.subscribes(1)
     x.st.setClock(due)
     let r = watchProbe(x.st, x.c, 42, value = uint64(due))
@@ -1721,7 +1722,7 @@ when defined(posix):
 
   proc rowUnconfirmed(x: LeaseCase, due: int64) =
     # The route was renewed and the session was not: no sign of the route's end
-    # [SPEC RUNTIME l.3600]. The handle stays, and the next renewal waits for a
+    # [SPEC RUNTIME l.3610]. The handle stays, and the next renewal waits for a
     # quarter of what is left, at least 100 ms.
     let theEnd = x.t0 + V
     withStage:
@@ -1772,7 +1773,7 @@ when defined(posix):
 
   proc rowRefusedAlive(x: LeaseCase, due: int64) =
     # R4: "A temporary evaluation failure does not by itself withdraw authority"
-    # [SPEC RUNTIME l.2840]. While the handle lives, a refused renewal is a failed
+    # [SPEC RUNTIME l.2850]. While the handle lives, a refused renewal is a failed
     # one; the lease re-opens when it is refused and the handle has ended.
     x.subscribes(1)
     withStage:
@@ -2341,55 +2342,57 @@ when defined(posix):
     x.ok(x.st.rcCalls(x.c) == calls, what & ": a later use asked the Runtime")
     x.ok(x.leaseEnd().runs == 1, what & ": the end was reported again")
 
-  proc toTheDeadline(x: LeaseCase): int =
-    ## Renews until the lease's end has reached its admission's deadline: the
-    ## number of renewals.
-    while x.st.clock + V < x.t0 + LeaseAdmissionMs:
-      x.st.advanceClock(V - V div 10 + 1)
-      x.reads(4, "renewal " & $(result + 1))
-      inc result
-      x.saw("under the admission", handles = 1, renewals = result)
-
   proc rowAdmissionEnd(x: LeaseCase) =
     # A lease over Open Admission ends with it, and gets no new one: a fresh
-    # admission restores nothing [SPEC RUNTIME l.3001].
-    let deadline = x.t0 + LeaseAdmissionMs
+    # admission restores nothing [SPEC RUNTIME l.3011]. Its route's renewals do
+    # not keep the admission alive [SPEC RUNTIME l.3004].
+    withStage:
+      x.st.script.refreshFails = true
     x.subscribes(1)
-    let renewals = x.toTheDeadline()
-    # A renewal gains nothing now.
-    x.st.setClock(deadline - 1_000)
-    x.reads(4, "a second before the deadline")
-    x.saw("a second before the deadline", handles = 1, renewals = renewals)
-    x.hears(2, "a second before the deadline")
+    let theEnd = x.t0 + LeaseAdmissionMs
+    var renewals = 0
+    while x.st.clock + V <= theEnd:
+      x.st.advanceClock(V - V div 10 + 1)
+      x.reads(4, "renewal " & $(renewals + 1))
+      inc renewals
+      x.saw("under the admission", handles = 1, renewals = renewals)
+    x.st.setClock(theEnd - 1)
+    x.reads(4, "before the end")
+    x.saw("before the end", handles = 1, renewals = renewals)
+    x.hears(2, "before the end")
     x.ok(x.leaseEnd().code == 255, "the lease ended before its admission")
-    x.st.setClock(deadline)
+    x.st.setClock(theEnd)
     x.ok(x.st.handleEnds(x.rid) == @[ecNotAuthorised], "the handle's end")
     waitReported(x.st, x.rid, x.row)
-    let r = watchProbe(x.st, x.c, 41, channel = 4, value = uint64(deadline))
-    x.ok(r.code == NotAuthorised, "a use at the deadline answered " & $r.code)
-    x.needEnd("at the deadline")
+    let r = watchProbe(x.st, x.c, 41, channel = 4, value = uint64(theEnd))
+    x.ok(r.code == NotAuthorised, "a use after the end answered " & $r.code)
+    x.needEnd("after the end")
     x.ok(x.st.routeIds(x.c).len == 1, "a route was opened after the end")
 
-  proc rowAdmissionQuiet(x: LeaseCase) =
-    # A provider may end an admission that was quiet. Once the lease's end has
-    # reached the deadline no renewal is due, and one on demand is still made.
-    let deadline = x.t0 + LeaseAdmissionMs
+  proc rowAdmissionRefreshed(x: LeaseCase) =
+    # The Runtime refreshes its decision on the admission by itself, and the
+    # consumer does nothing for it [SPEC INTERFACE l.3947]: the lease lives past
+    # each decision's end on its one handle, with its one subscription.
     x.subscribes(1)
-    let renewals = x.toTheDeadline()
-    x.st.setClock(deadline - 2_000)
-    x.reads(4, "never due")
-    x.saw("never due", handles = 1, renewals = renewals)
-    x.renewsNow(deadline, "on demand")
+    var renewals = 0
+    while x.st.clock < x.t0 + 2 * LeaseAdmissionMs:
+      x.st.advanceClock(V - V div 10 + 1)
+      inc renewals
+      x.reads(4, "renewal " & $renewals)
+      x.saw("renewal " & $renewals, handles = 1, renewals = renewals)
+      x.hears(uint64(renewals + 1), "renewal " & $renewals)
+    let refreshes = x.st.admissionRefreshes(x.c)
+    x.ok(refreshes == 2, "the admission was refreshed " & $refreshes & " times")
+    # For a provider that ends an admission that was quiet (R2).
+    x.st.advanceClock(1_000)
+    x.renewsNow(x.st.clock + V, "on demand")
     x.saw("on demand", handles = 1, renewals = renewals + 1)
-    x.reads(4, "after it")
-    x.saw("after it", handles = 1, renewals = renewals + 1)
-    x.hears(2, "after it")
-    x.ok(x.leaseEnd().code == 255, "the lease ended before its admission")
+    x.ok(x.leaseEnd().code == 255, "the lease ended while its admission lives")
 
   proc rowAdmissionRelease(x: LeaseCase) =
     # A release on purpose is an end the consumer hears: one that only listens has
     # no other sign. The route is closed by name first, which only this binding can
-    # do, or it would keep the admission alive [SPEC RUNTIME l.2988].
+    # do, or it would keep the admission alive [SPEC RUNTIME l.2997].
     x.subscribes(1)
     x.ok(x.st.bindingsHeld(x.c) == 1, "the binding")
     x.ok(watchProbe(x.st, x.c, 49, route = 3).code == 0, "the release was refused")
@@ -2401,7 +2404,7 @@ when defined(posix):
   proc rowAdmissionRefused(x: LeaseCase, due: int64) =
     # Two refusals prove nothing while the handle lives: an authority may be away
     # for a moment, and an admission that ends takes its handles with it
-    # [SPEC RUNTIME l.2840, l.2998-2999].
+    # [SPEC RUNTIME l.2850, l.3008-3009].
     x.subscribes(1)
     let refused = CErrorCode(ord(ecNotAuthorised))
     withStage:
@@ -2524,8 +2527,8 @@ when defined(posix):
       x.rowConfinedBlocking(due)
     of "admission_end":
       x.rowAdmissionEnd()
-    of "admission_quiet":
-      x.rowAdmissionQuiet()
+    of "admission_refreshed":
+      x.rowAdmissionRefreshed()
     of "admission_release":
       x.rowAdmissionRelease()
     of "admission_refused":

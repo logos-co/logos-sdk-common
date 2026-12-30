@@ -451,7 +451,7 @@ when InChild:
         )
         h.vtable.release(h)
 
-  # The lists of a route's access, applied (RUNTIME l.3133-3148) ---------------------------
+  # The lists of a route's access, applied (RUNTIME l.3143-3158) ---------------------------
 
   let
     own = siren.primary.get
@@ -545,7 +545,7 @@ when InChild:
 
   sirenCase "listed renewal":
     # A renewal keeps the lists; what it may take away is an event's authority
-    # (RUNTIME l.3327-3331, l.960), which the list goes on to hold.
+    # (RUNTIME l.3337-3341, l.960), which the list goes on to hold.
     let a = access(
       methods = Opt.some(@[rootOf(own, "siren.test")]),
       subscribe = Opt.some(@[rootOf(own, SirenEvents[0])]),
@@ -787,12 +787,12 @@ when InChild:
         "a renewal keeps the lists, also when it takes a listed event away; a call reads them on a new thread without the Runtime Control schema",
       ),
     ]:
-      test "[SPEC RUNTIME l.3133-3148] " & what:
+      test "[SPEC RUNTIME l.3143-3158] " & what:
         let (_, c) = runOrders(id, {Order.runtime})[0]
         checkpoint c.describe
         check c.passed
 
-    test "[SPEC RUNTIME l.1877, l.3149-3153] [SPEC TRANSPORT l.1315-1319] [DECISIONS G1354] a route between Runtimes that lets a method with a marked payload through is INVALID_PARAMS, and none is made":
+    test "[SPEC RUNTIME l.1877, l.3159-3163] [SPEC TRANSPORT l.1315-1319] [DECISIONS G1354] a route between Runtimes that lets a method with a marked payload through is INVALID_PARAMS, and none is made":
       let (_, c) = runOrders("marked remote", {Order.runtime})[0]
       checkpoint c.describe
       check c.passed

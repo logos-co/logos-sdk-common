@@ -65,7 +65,7 @@ proc declared(
 proc accessRefusal*(
     b: ModuleBinding, root: ContractRoot, a: LogosNSRuntimeControlRouteAccess
 ): Opt[InvocationFailure] =
-  ## [SPEC RUNTIME l.3139-3141; DECISIONS G1425] INVALID_PARAMS for an access list
+  ## [SPEC RUNTIME l.3149-3151; DECISIONS G1425] INVALID_PARAMS for an access list
   ## that names what the contract `root` of the provider `b` does not declare, an
   ## interface's method or event among them, with the Runtime's messages (core
   ## `routes.checkAccessRoots`). A method list may also hold the root of a
@@ -123,7 +123,7 @@ proc routeLists*(
 proc markedRefusal*(
     p: int, root: ContractRoot, a: LogosNSRuntimeControlRouteAccess
 ): Opt[InvocationFailure] =
-  ## Under the lock: [SPEC RUNTIME l.1877, l.3149-3153; TRANSPORT l.1315-1319]
+  ## Under the lock: [SPEC RUNTIME l.1877, l.3159-3163; TRANSPORT l.1315-1319]
   ## INVALID_PARAMS for a route between two Runtimes to provider `p` whose access
   ## lets through a method of the contract `root` with a payload that `_sensitive`
   ## marks, with the Runtime's message (core `remotemarked.refusesMarked`): no
@@ -226,18 +226,18 @@ proc holds(list: RouteList, name: string): bool =
   not list.listed or name in list.names.text.splitLines
 
 proc allowsMethod*(h: int, bare: string): bool =
-  ## [SPEC RUNTIME l.3133-3148; INTERFACE l.3248] Whether handle `h`'s route may
+  ## [SPEC RUNTIME l.3143-3158; INTERFACE l.3248] Whether handle `h`'s route may
   ## call `bare`, a method it knows: `logos.schema` too needs its root in a list.
   locked:
     result = stage.routes[stage.handles[h].route].lists.methods.holds(bare)
 
 proc allowsPublish*(h: int, name: string): bool =
-  ## [SPEC RUNTIME l.3133] Whether the provider may deliver the event on it.
+  ## [SPEC RUNTIME l.3143] Whether the provider may deliver the event on it.
   locked:
     result = stage.routes[stage.handles[h].route].lists.publish.holds(name)
 
 proc allowsSubscribe*(h: int, name: string): bool =
-  ## [SPEC RUNTIME l.3134] Whether its consumer may subscribe to the event.
+  ## [SPEC RUNTIME l.3144] Whether its consumer may subscribe to the event.
   locked:
     result = stage.routes[stage.handles[h].route].lists.subscribe.holds(name)
 

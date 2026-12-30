@@ -17,7 +17,7 @@
 ##   lcn-conform's route-refusing binding (Fable's conform-route-refusal
 ##   decision, B7 and S1). An access list that names what the provider's
 ##   contract does not declare, a method of one of its interfaces too, is
-##   INVALID_PARAMS (`contracts.routeLists`; RUNTIME l.3139-3141). The route
+##   INVALID_PARAMS (`contracts.routeLists`; RUNTIME l.3149-3151). The route
 ##   keeps the lists: a call, a subscription and a delivery outside them are
 ##   refused as the Runtime refuses them (`calls`, `route`, `events`). A provider
 ##   is found by its own contract and by each interface it implements, and the
@@ -25,7 +25,7 @@
 ##   contract that the module's surface keeps (`extends`) is not offered: a request
 ##   for one is NOT_READY here, while the Runtime makes the route. A remote route
 ##   that lets a method with a marked payload through is INVALID_PARAMS
-##   (`contracts.markedRefusal`; RUNTIME l.3149-3153).
+##   (`contracts.markedRefusal`; RUNTIME l.3159-3163).
 ## - `materialize_route` checks, in the Runtime's order: the shape and the
 ##   construction input (INVALID_PARAMS), ownership (NOT_AUTHORISED), a revoked
 ##   route, readiness, the route's end code, then the roots (VERSION_MISMATCH)
@@ -38,9 +38,9 @@
 ## - [ROUTE-LEASE R10] With `Script.routeValidityMs`, `establish_route` and
 ##   `renew_route` give a route an `expires_at` that far past the stage clock.
 ##   A renewal of a route of the same Runtime is applied in place: its live
-##   handles go on to the new end [SPEC RUNTIME l.3588]. A renewal of a route
+##   handles go on to the new end [SPEC RUNTIME l.3598]. A renewal of a route
 ##   that has ended is refused: NOT_AUTHORISED once it is revoked, as an
-##   expired route is, NOT_READY once closed or failed (RUNTIME l.3094,
+##   expired route is, NOT_READY once closed or failed (RUNTIME l.3104,
 ##   l.3342-3344; core `engine.renew`).
 ## - [ROUTE-LEASE R10] A remote route (`Script.remoteRoutes`, and every route
 ##   made through a `connect_remote` binding) has at most one live session, on
@@ -49,11 +49,12 @@
 ##   either it is NOT_READY. A renewal answers `session` as
 ##   `Script.renewSession` says; only `continued` moves the session's end.
 ## - [ROUTE-LEASE R10] With `Script.admissionValidityMs`, `connect_remote`
-##   gives a binding under an Open Admission with a deadline
-##   [SPEC RUNTIME §9.3.9.2]. It serves `establish_route`, `renew_route`,
-##   `close_route`, `materialize_route` and its release, and nothing else. The
-##   admission caps each `expires_at` under it, a live one is shared (l.2985),
-##   and once it ended every request under it is NOT_AUTHORISED.
+##   gives a binding under an Open Admission [SPEC RUNTIME §9.3.9.2], whose
+##   decisions the stand-in refreshes by itself until `Script.refreshFails`. It
+##   serves `establish_route`, `renew_route`, `close_route`,
+##   `materialize_route` and its release, and nothing else. A live admission is
+##   shared (l.2994), and once it ended every request under it is
+##   NOT_AUTHORISED.
 ## - [ROUTE-LEASE R10] With `Script.authorityUntilMs`, no `expires_at` passes
 ##   the authority's end, so a renewal close to it does not extend, and at it
 ##   both operations are refused NOT_AUTHORISED.
@@ -62,14 +63,14 @@
 ##   key reused with the same request answers that result again, and makes,
 ##   renews or revives nothing; with another request it is INVALID_PARAMS. A
 ##   replayed record leaves `invocation` out, and a remote renewal's replayed
-##   session is `unconfirmed` (l.3317, l.3632 at `513c8faa`). [IMPL] A retained
+##   session is `unconfirmed` (l.3327, l.3643 at `91b1e4cd`). [IMPL] A retained
 ##   result is found by consumer and key alone. A Runtime scopes a key by its
-##   own instance and by the admission too (l.3308-3309 at `513c8faa`), so a key
+##   own instance and by the admission too (l.3318-3319 at `91b1e4cd`), so a key
 ##   used on the module's own binding and again on an acquired one is a reuse
 ##   here only.
 ##
 ## Line numbers in the ROUTE-LEASE R10 notes here and in the other parts of the
-## stand-in are those of `513c8faa`.
+## stand-in are those of `91b1e4cd`.
 
 {.push raises: [], gcsafe.}
 
@@ -287,13 +288,13 @@ template keyed(
     else:
       Result[seq[byte], InvocationFailure].err(answer.error)
 
-proc expiryLocked(admission: int): Result[int64, InvocationFailure] =
+proc expiryLocked(): Result[int64, InvocationFailure] =
   ## Under the lock: [ROUTE-LEASE R10] the `expires_at` a route gets now (0:
   ## none): the script's validity past the clock, never past the authority's
-  ## end (core `engine.setValidity`), nor past the deadline of the admission
-  ## it is under. At or past the authority's end the decision is not used (core
-  ## `engine.evaluated`, CAP-0260), and the operation is refused
-  ## NOT_AUTHORISED [IMPL].
+  ## end (core `engine.setValidity`). At or past the authority's end the
+  ## decision is not used (core `engine.evaluated`, CAP-0260), and the operation
+  ## is refused NOT_AUTHORISED [IMPL]. An admission's decision bounds no
+  ## `expires_at` (SPEC RUNTIME l.3115).
   let sc = addr stage.script
   if sc.authorityUntilMs > 0 and stage.clockMs >= sc.authorityUntilMs:
     return err(failure(ecNotAuthorised, "the authority's decision has expired"))
@@ -302,10 +303,6 @@ proc expiryLocked(admission: int): Result[int64, InvocationFailure] =
     at = stage.clockMs + sc.routeValidityMs
   if sc.authorityUntilMs > 0 and (at == 0 or at > sc.authorityUntilMs):
     at = sc.authorityUntilMs
-  if admission >= 0:
-    let until = stage.admissions[admission].endsAt
-    if at == 0 or at > until:
-      at = until
   ok(at)
 
 proc sessionEndLocked(r: int): int64 =
@@ -321,7 +318,7 @@ proc sessionEndLocked(r: int): int64 =
     at
 
 proc replayOf(rec: LogosNSRuntimeControlRouteRecord): LogosNSRuntimeControlRouteRecord =
-  ## [SPEC RUNTIME l.3317] "a replayed route record omits `invocation`".
+  ## [SPEC RUNTIME l.3327] "a replayed route record omits `invocation`".
   result = rec
   result.invocation = Opt.none(LogosNSRuntimeControlInvocationDescriptor)
 
@@ -348,7 +345,7 @@ proc establish(
       return err(
         failure(ErrorCode(sc.establishFail), "establish_route failed as the test set")
       )
-    let expiry = ?expiryLocked(admission)
+    let expiry = ?expiryLocked()
     var matches: seq[int]
     for p in 0 ..< stage.nProviders:
       let x = addr stage.providers[p]
@@ -467,7 +464,7 @@ proc applyEventsLocked(r: int) =
 proc renewSessionLocked(
     r: int, rec: var LogosNSRuntimeControlRouteRecord
 ): LogosNSRuntimeControlRenewalSessionOutcome =
-  ## Under the lock: [ROUTE-LEASE R10; SPEC RUNTIME l.3601-3632] what renewed
+  ## Under the lock: [ROUTE-LEASE R10; SPEC RUNTIME l.3611-3643] what renewed
   ## remote route `r`'s answer says of its session, and `rec`'s descriptor.
   let x = addr stage.routes[r]
   let s = liveSession(r)
@@ -512,7 +509,7 @@ proc renew(
       )
     # A new decision: its `valid_until`, which need not be later (R10). A route
     # of the same Runtime takes its live handles along (`HandleRec.session`).
-    x.expiresAt = ?expiryLocked(x.admission)
+    x.expiresAt = ?expiryLocked()
     resp.route = recordOf(r)
     replayed.route = resp.route
     if x.remote:
@@ -541,7 +538,7 @@ proc serve(
     inc stage.consumers[c].rcCalls
     admission = admissionOf(via)
     if admission >= 0 and stage.admissions[admission].ended:
-      # [SPEC RUNTIME l.2997] Nothing is admitted under it any more.
+      # [SPEC RUNTIME l.3007] Nothing is admitted under it any more.
       return err(failure(ecNotAuthorised, "the admission has ended"))
   case bare
   of "get_self":
@@ -819,7 +816,7 @@ proc rcMaterializeOp(
   LogosResult()
 
 proc admissionNeeded(a: int): bool =
-  ## Under the lock: [SPEC RUNTIME l.2988] a binding or a live route holds
+  ## Under the lock: [SPEC RUNTIME l.2997] a binding or a live route holds
   ## admission `a`.
   for i in 0 ..< stage.nRemotes:
     if stage.remotes[i].admission == a and not stage.remotes[i].released:
@@ -837,15 +834,15 @@ proc rcConnectRemoteOp(
     expectedRoot: ptr ContractRoot,
     outBinding: ptr LogosRuntimeControlBinding,
 ): LogosResult {.cdecl, gcsafe, raises: [].} =
-  ## [ROUTE-LEASE R10; SPEC INTERFACE l.3914-3950] A binding under an Open
-  ## Admission, when the script gives one a validity: the live admission this
-  ## consumer already has, with its first deadline, else a new one.
+  ## [ROUTE-LEASE R10; SPEC INTERFACE l.3915-3947] A binding under an Open
+  ## Admission, when the script gives its decisions a validity: the live
+  ## admission this consumer already has, else a new one.
   bindingEnter()
   let e = enterRc(binding)
   defer:
     leaveRc(e)
   if e.remote >= 0:
-    # [SPEC INTERFACE l.3918]
+    # [SPEC INTERFACE l.3917]
     return status(ecInvalidParams, "connect_remote through an acquired binding")
   var served: bool
   locked:
@@ -871,7 +868,7 @@ proc rcConnectRemoteOp(
         if admissionNeeded(i):
           a = i
         else:
-          # [SPEC RUNTIME l.2989] Its last binding and route went.
+          # [SPEC RUNTIME l.2998] Its last binding and route went.
           stage.admissions[i].ended = true
     if a < 0:
       if stage.nAdmissions >= MaxAdmissions:
@@ -897,7 +894,7 @@ proc rcReleaseOp(
 ) {.cdecl, gcsafe, raises: [].} =
   ## [SPEC INTERFACE §5.2 l.3864] The init input's binding is borrowed; its
   ## release is ignored, after the witness's W2. An acquired binding's release
-  ## closes no route (ROUTE-LEASE R10; SPEC INTERFACE l.3961).
+  ## closes no route (ROUTE-LEASE R10; SPEC INTERFACE l.3957).
   bindingEnter()
   let e = enterRc(binding, release = true)
   if e.remote >= 0:

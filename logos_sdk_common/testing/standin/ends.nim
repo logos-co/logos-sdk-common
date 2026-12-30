@@ -9,10 +9,10 @@
 ##   CANCELLED its own cancellation caused becomes TRANSPORT_ERROR (RUNTIME
 ##   l.1271, `invoke.endedByRoute`).
 ## - [ROUTE-LEASE R10] The stage clock ends a route at its `expires_at`, a
-##   remote route's session at its own end, and an admission at its deadline
-##   (`expireDueLocked`). A handle ends with its route, or with its session: it
+##   remote route's session at its own end, and an admission whose decision no
+##   refresh replaced (`expireDueLocked`). A handle ends with its route, or with its session: it
 ##   has no end of its own, so a renewal applied to it moves its end
-##   [SPEC RUNTIME l.3588].
+##   [SPEC RUNTIME l.3598].
 ## - The `observe_end` report goes to the registration installed when the end
 ##   happens, scheduled by the stage's `Order`:
 ##   - `runtime` and `inline`: a lifecycle worker, in decision order;
@@ -113,7 +113,7 @@ proc endRouteLocked*(route: int, code: CErrorCode) =
   changed()
 
 proc endAdmissionLocked*(admission: int) =
-  ## Under the lock: [SPEC RUNTIME l.2992-3001] an admission ends, and with it
+  ## Under the lock: [SPEC RUNTIME l.3002-3011] an admission ends, and with it
   ## the routes made under it, revoked with their handles.
   let a = addr stage.admissions[admission]
   if a.ended:
@@ -130,12 +130,21 @@ proc expireDueLocked*() =
   ## with NOT_AUTHORISED, and each of its handles with it (RUNTIME l.2966,
   ## l.1261; core `engine.expireRoutes`). A session at its own end, which a
   ## renewal of its route that did not continue it left where it was
-  ## (l.3590), ends its handles NOT_AUTHORISED while the route stays ready
-  ## (core `engine.sessionExpired`). An admission ends at its deadline.
+  ## (l.3600), ends its handles NOT_AUTHORISED while the route stays ready
+  ## (core `engine.sessionExpired`). An admission's decision is replaced before
+  ## its end, or ends the admission (`Script.refreshFails`).
   let now = stage.clockMs
-  for a in 0 ..< stage.nAdmissions:
-    if now >= stage.admissions[a].endsAt:
-      endAdmissionLocked(a)
+  for i in 0 ..< stage.nAdmissions:
+    let a = addr stage.admissions[i]
+    if a.ended or now < a.endsAt:
+      continue
+    if stage.script.refreshFails:
+      endAdmissionLocked(i)
+    else:
+      # [IMPL] Each fresh decision lasts from the end of the one it replaces.
+      while now >= a.endsAt:
+        a.endsAt += stage.script.admissionValidityMs
+        inc a.refreshes
   for r in 0 ..< stage.nRoutes:
     let x = addr stage.routes[r]
     if x.endCode == CErrorCode(0) and x.expiresAt > 0 and now >= x.expiresAt:
