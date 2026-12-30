@@ -260,13 +260,13 @@ suite "ifc.abi-types: the §5.2 structs in Nim (INTERFACE §5.2)":
   test "each version's minimum struct_size is its last field's end":
     check InitInputV3Extent == sizeof(LogosModuleInitInput)
     check RouteVtableV3Extent == sizeof(LogosRouteVtable)
-    check RuntimeControlVtableV5Extent == sizeof(LogosRuntimeControlVtable)
+    check RuntimeControlVtableV6Extent == sizeof(LogosRuntimeControlVtable)
     check InvocationContextVtableV2Extent == sizeof(LogosInvocationContextVtable)
     # A bool before a uint64 leaves padding, but the last field ends the struct.
     check AsyncOptionsV1Extent == sizeof(LogosAsyncOptions)
     check RouteVtableV3Extent - sizeof(pointer) ==
       offsetOf(LogosRouteVtable, observeSubscriptionEnd)
-    check RuntimeControlVtableV5Extent - sizeof(pointer) ==
+    check RuntimeControlVtableV6Extent - sizeof(pointer) ==
       offsetOf(LogosRuntimeControlVtable, observeSubscriptionEnd)
 
 proc hostLayoutFacts(): seq[(string, string)] =
@@ -336,11 +336,11 @@ suite "ifc.abi-bindings: Runtime Control, route and call bindings (INTERFACE §5
   test "[IFC-0486] [IFC-0936] [IFC-0482] [IFC-0487] [IFC-0981] [IFC-0986] [IFC-0987] [IFC-0988] [TXT-0060] an unsupported version, short extent, or wrong schema_root is VERSION_MISMATCH, decided before any operation is read":
     var vt = rcVtable()
     var b = LogosRuntimeControlBinding(vtable: addr vt, state: somewhere)
-    for v in [0'u32, 1, 2, 3, 4, 6]:
+    for v in [0'u32, 1, 2, 3, 4, 5, 7]:
       vt.abiVersion = v
       check checkRuntimeControl(addr b).code == ecVersionMismatch
     vt.abiVersion = RuntimeControlVtableAbiVersion
-    vt.structSize = csize_t(RuntimeControlVtableV5Extent - 1)
+    vt.structSize = csize_t(RuntimeControlVtableV6Extent - 1)
     check checkRuntimeControl(addr b).code == ecVersionMismatch
     # The shorter extent ending before observe_subscription_end.
     vt.structSize = csize_t(offsetOf(LogosRuntimeControlVtable, observeSubscriptionEnd))
@@ -820,22 +820,15 @@ suite "ifc.abi-inputs: materialize_route and connect_remote input shapes (INTERF
     check checkMaterializeInput("r1", addr root, dataOf(one), 8_388_609).code ==
       ecInvalidParams
 
-  test "[IFC-0998] connect_remote needs endpoint bytes, a root, and zero-initialized out_admission_valid_until":
+  test "connect_remote needs endpoint bytes and a root, and gives a whole binding or none (§5.2)":
     var root: ContractRoot
-    var validUntil = 0'u64
     let one = @[0xA0'u8]
-    check checkConnectRemoteInput(dataOf(one), 1, addr root, addr validUntil).isOk
-    check checkConnectRemoteInput(nil, 0, addr root, addr validUntil).code ==
-      ecInvalidParams
-    check checkConnectRemoteInput(dataOf(one), 1, nil, addr validUntil).code ==
-      ecInvalidParams
-    check checkConnectRemoteInput(dataOf(one), 1, addr root, nil).code == ecInvalidParams
-    validUntil = 1'u64
-    check checkConnectRemoteInput(dataOf(one), 1, addr root, addr validUntil).code ==
-      ecInvalidParams
-    check connectRemoteShape(somewhere, somewhere, 0'u64, openAdmission = false).success
-    check not connectRemoteShape(somewhere, somewhere, 123'u64, openAdmission = false).success
-    check connectRemoteShape(somewhere, somewhere, 123'u64, openAdmission = true).success
-    check not connectRemoteShape(somewhere, somewhere, 0'u64, openAdmission = true).success
-    check connectRemoteShape(nil, nil, 0'u64).failure
-    check not connectRemoteShape(nil, nil, 123'u64).failure
+    check checkConnectRemoteInput(dataOf(one), 1, addr root).isOk
+    check checkConnectRemoteInput(nil, 0, addr root).code == ecInvalidParams
+    check checkConnectRemoteInput(dataOf(one), 0, addr root).code == ecInvalidParams
+    check checkConnectRemoteInput(dataOf(one), 1, nil).code == ecInvalidParams
+    check connectRemoteShape(somewhere, somewhere).success
+    check connectRemoteShape(nil, nil).failure
+    for (vtable, state) in [(somewhere, pointer(nil)), (pointer(nil), somewhere)]:
+      check not connectRemoteShape(vtable, state).success
+      check not connectRemoteShape(vtable, state).failure

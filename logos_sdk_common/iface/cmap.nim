@@ -37,7 +37,7 @@ import ../pins
 import ../commitment
 import ./names
 
-const CMappingRevision* = 7
+const CMappingRevision* = 8
   ## [SPEC INTERFACE §2] `LOGOS_C_MAPPING_REVISION` of this mapping (tests
   ## compare it with the §2 and §5.2 mirrors)
 

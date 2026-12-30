@@ -630,12 +630,10 @@ when InChild:
     let
       endpoint = remoteEndpoint()
       acquired = createShared(LogosRuntimeControlBinding)
-    var
-      rcRoot = rc.vtable.schemaRoot
-      until: uint64
+    var rcRoot = rc.vtable.schemaRoot
     need(
       rc.vtable.connectRemote(
-        rc, raw(endpoint), csize_t(endpoint.len), addr rcRoot, acquired, addr until
+        rc, raw(endpoint), csize_t(endpoint.len), addr rcRoot, acquired
       ).code == Fine,
       "connected",
     )

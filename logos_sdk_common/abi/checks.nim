@@ -104,7 +104,7 @@ func checkRuntimeControl*(
   let v = b.vtable
   ?versioned(
     what, v.abiVersion, v.structSize, RuntimeControlVtableAbiVersion,
-    RuntimeControlVtableV5Extent,
+    RuntimeControlVtableV6Extent,
   )
   if expectedSchemaRoot.isSome and v.schemaRoot != expectedSchemaRoot.get:
     return reject(ecVersionMismatch, what & ": schema_root mismatch")
@@ -538,37 +538,19 @@ func checkConnectRemoteInput*(
     endpoint: ptr UncheckedArray[uint8],
     endpointLen: csize_t,
     expectedRoot: ptr ContractRoot,
-    outAdmissionValidUntil: ptr uint64,
 ): AbiCheck =
   ## [SPEC INTERFACE §5.2] The shape of `connect_remote`'s input before the
-  ## endpoint is decoded: endpoint bytes, a 32-byte root, and a non-null
-  ## `out_admission_valid_until` initialized to zero, else INVALID_PARAMS
-  ## without detail [I66].
+  ## endpoint is decoded: endpoint bytes and a 32-byte root, else
+  ## INVALID_PARAMS without detail [I66].
   if endpoint == nil or endpointLen == 0:
     return reject(ecInvalidParams, "connect_remote: no endpoint bytes")
   if expectedRoot == nil:
     return reject(ecInvalidParams, "connect_remote: null expected_contract_root")
-  if outAdmissionValidUntil == nil:
-    return reject(ecInvalidParams, "connect_remote: null out_admission_valid_until")
-  if outAdmissionValidUntil[] != 0'u64:
-    return reject(
-      ecInvalidParams, "connect_remote: out_admission_valid_until not initialized to 0"
-    )
   ok()
 
-func connectRemoteShape*(
-    vtable, state: pointer, admissionValidUntil: uint64, openAdmission = false
-): OutputShape =
-  ## [SPEC INTERFACE §5.2] `connect_remote`'s outputs: on success both binding
-  ## pointers are non-null and `admissionValidUntil` is `> 0` for Open Admission
-  ## or `0` for Mutual Runtime Enrollment; on failure both pointers remain null
-  ## and `admissionValidUntil` remains `0`.
-  let validUntilOk =
-    if openAdmission:
-      admissionValidUntil > 0'u64
-    else:
-      admissionValidUntil == 0'u64
+func connectRemoteShape*(vtable, state: pointer): OutputShape =
+  ## [SPEC INTERFACE §5.2] `connect_remote`'s output: both binding pointers are
+  ## non-null on success, and both stay null on failure.
   OutputShape(
-    success: vtable != nil and state != nil and validUntilOk,
-    failure: vtable == nil and state == nil and admissionValidUntil == 0'u64,
+    success: vtable != nil and state != nil, failure: vtable == nil and state == nil
   )

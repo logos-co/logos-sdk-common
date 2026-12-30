@@ -1,5 +1,5 @@
 ## lcn_storage_fetch_root.nim: written by `nimble regen` from lcn_storage_fetch.cddl.
-## PROVISIONAL (spec 513c8faa). Do not edit.
+## PROVISIONAL (spec 91b1e4cd). Do not edit.
 
 #!fmt: off
 const LcnStorageFetchRoot*: array[32, byte] = [

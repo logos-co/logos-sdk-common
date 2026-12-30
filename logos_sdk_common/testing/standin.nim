@@ -609,6 +609,14 @@ proc bindingsHeld*(s: ptr Stage, c: ConsumerId): int =
       if stage.remotes[i].consumer == int(c) and not stage.remotes[i].released:
         inc result
 
+proc admissionsMade*(s: ptr Stage, c: ConsumerId): int =
+  ## [ROUTE-LEASE R10] How many admissions `connect_remote` has made for
+  ## consumer `c`, ended ones too: one that is shared counts once.
+  locked:
+    for a in 0 ..< stage.nAdmissions:
+      if stage.admissions[a].consumer == int(c):
+        inc result
+
 proc endAdmissions*(s: ptr Stage, c: ConsumerId) =
   ## [ROUTE-LEASE R10] Consumer `c`'s live admissions end now, before their
   ## deadline, as at the loss of their Control association: their routes are

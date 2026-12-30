@@ -1,4 +1,4 @@
 #include "logos_types.h"
-#if !defined(LOGOS_C_MAPPING_REVISION) || LOGOS_C_MAPPING_REVISION != 7u
+#if !defined(LOGOS_C_MAPPING_REVISION) || LOGOS_C_MAPPING_REVISION != 8u
 #error "Incompatible Logos C mapping"
 #endif

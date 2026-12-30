@@ -4,7 +4,7 @@
 #!fmt: off
 const
   # conformance/requirements/*.jsonl: the spec revision
-  SpecRevision* = "513c8faaeac02b35eb091ba41b5ee12f9cb6262e"
+  SpecRevision* = "91b1e4cda0e6050e0a07e646ce2b123385c7827d"
   # spec/overlay/shared-module-host.patch (DECISIONS D32)
   SpecOverlayName* = "shared-module-host"
   SpecOverlayDigest* = "334b424e2c845c5b503b2652f022a1ffff2d029c8c9e25a9bf7cafd55d735475"
@@ -89,7 +89,7 @@ logos.schema_response = {
 #include <stdbool.h>
 #include <stddef.h>
 
-#define LOGOS_C_MAPPING_REVISION 7u
+#define LOGOS_C_MAPPING_REVISION 8u
 
 #define LOGOS_C_CONTEXT_MODEL_6c6f676f732e636f6d6d69746d656e742d6d6f64656c2e323032362d3130 1
 #define LOGOS_C_CONTEXT_PROFILE_6c6f676f732e686173682d70726f66696c652e323032362d30382e63686f6963652d696e646578 1
@@ -380,7 +380,7 @@ typedef struct {
 
 /* -- Runtime Control binding and route handle -- */
 
-#define LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION 5u
+#define LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION 6u
 #define LOGOS_ROUTE_VTABLE_ABI_VERSION 3u
 
 typedef uint64_t logos_subscription_id_t;
@@ -460,8 +460,7 @@ struct logos_runtime_control_vtable {
         const uint8_t*                         endpoint_cbor,
         size_t                                 endpoint_cbor_len,
         const uint8_t                          expected_contract_root[32],
-        logos_runtime_control_binding_t*       out_binding,
-        uint64_t*                              out_admission_valid_until
+        logos_runtime_control_binding_t*       out_binding
     );
 
     void (*release)(

@@ -641,16 +641,14 @@ when defined(posix):
 
   proc connect(
       x: Case, b = rc, wrongRoot = false, endpoint = remoteEndpoint()
-  ): (CErrorCode, ptr LogosRuntimeControlBinding, uint64) =
+  ): (CErrorCode, ptr LogosRuntimeControlBinding) =
     let o = createShared(LogosRuntimeControlBinding)
-    var until = 0'u64
     var root = rc.vtable.schemaRoot
     if wrongRoot:
       root[0] = root[0] xor 1
-    let r = rc.vtable.connectRemote(
-      b, ptrTo(endpoint), csize_t(endpoint.len), addr root, o, addr until
-    )
-    (r.code, o, until)
+    let r =
+      rc.vtable.connectRemote(b, ptrTo(endpoint), csize_t(endpoint.len), addr root, o)
+    (r.code, o)
 
   standinCase "admission":
     # [SPEC RUNTIME §9.3.9.2] Routes under an admission end with it, no renewal
@@ -658,9 +656,8 @@ when defined(posix):
     let x = newCase(order)
     x.s.script.admissionValidityMs = 100_000
     let t0 = x.s.clock
-    let (c1, b1, until) = x.connect()
+    let (c1, b1) = x.connect()
     needCode c1, ecOk, "connect_remote"
-    need until == uint64(t0 + 100_000), "the deadline"
     needCode x.connect(b = b1)[0], ecInvalidParams, "through an acquired binding"
     needCode x.connect(wrongRoot = true)[0], ecVersionMismatch, "another contract"
     needCode x.connect(endpoint = @[0xA0'u8])[0], ecInvalidParams, "another endpoint"
@@ -678,9 +675,9 @@ when defined(posix):
     # A second binding shares the admission, also once the first is released: the
     # route holds it.
     b1.vtable.release(b1)
-    let (c2, b2, until2) = x.connect()
+    let (c2, b2) = x.connect()
     needCode c2, ecOk, "connect again"
-    need until2 == until, "a live admission was not shared"
+    need x.s.admissionsMade(x.c) == 1, "a live admission was not shared"
     need x.s.bindingsHeld(x.c) == 1
     needCode read(h1), ecOk, "the release ended the route"
     # Its end: the route is revoked, the handle ends, requests are refused.
@@ -692,9 +689,9 @@ when defined(posix):
     # A new one once nothing holds the old.
     release(h1)
     b2.vtable.release(b2)
-    let (c3, b3, until3) = x.connect()
-    needCode c3, ecOk, "a new admission"
-    need until3 == uint64(t0 + 200_000), "its deadline"
+    let (c3, b3) = x.connect()
+    needCode c3, ecOk, "connect once more"
+    need x.s.admissionsMade(x.c) == 2, "an ended admission was given again"
     let (_, rec3) = x.establish("open-3", b3)
     x.s.endAdmissions(x.c)
     need x.s.routeKind(rec3.route) == rkRevoked, "an early end"
@@ -705,14 +702,14 @@ when defined(posix):
     # The route closed by name before the release: nothing holds the admission.
     let x = newCase(order)
     x.s.script.admissionValidityMs = 100_000
-    let (_, b1, until) = x.connect()
+    let (_, b1) = x.connect()
     let (_, rec) = x.establish("open", b1)
     x.s.advanceClock(5_000)
     needCode closeRoute(rec.route, b1), ecOk, "close"
     need x.s.closes(rec.route) == 1
     b1.vtable.release(b1)
-    let (_, b2, until2) = x.connect()
-    need until2 == until + 5_000, "the closed route kept the old admission"
+    let (_, b2) = x.connect()
+    need x.s.admissionsMade(x.c) == 2, "the closed route kept the old admission"
     b2.vtable.release(b2)
     x.s.stop()
 
@@ -727,7 +724,7 @@ when defined(posix):
   standinCase "witness_released_twice":
     let x = newCase(order)
     x.s.script.admissionValidityMs = 100_000
-    let (_, b1, _) = x.connect()
+    let (_, b1) = x.connect()
     let again = b1[]
     b1.vtable.release(b1)
     again.vtable.release(unsafeAddr again)
@@ -735,7 +732,7 @@ when defined(posix):
   standinCase "witness_used_after":
     let x = newCase(order)
     x.s.script.admissionValidityMs = 100_000
-    let (_, b1, _) = x.connect()
+    let (_, b1) = x.connect()
     let again = b1[]
     b1.vtable.release(b1)
     discard x.establish("open", unsafeAddr again)

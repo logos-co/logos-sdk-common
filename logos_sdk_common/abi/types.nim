@@ -15,7 +15,7 @@
 
 const
   ModuleInitAbiVersion* = 3'u32 ## `LOGOS_MODULE_INIT_ABI_VERSION`
-  RuntimeControlVtableAbiVersion* = 5'u32 ## `LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION`
+  RuntimeControlVtableAbiVersion* = 6'u32 ## `LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION`
   RouteVtableAbiVersion* = 3'u32 ## `LOGOS_ROUTE_VTABLE_ABI_VERSION`
   AsyncCallAbiVersion* = 1'u32 ## `LOGOS_ASYNC_CALL_ABI_VERSION`
   AsyncProviderAbiVersion* = 1'u32 ## `LOGOS_ASYNC_PROVIDER_ABI_VERSION`
@@ -238,7 +238,6 @@ type
       endpointCborLen: csize_t,
       expectedContractRoot: ptr ContractRoot,
       outBinding: ptr LogosRuntimeControlBinding,
-      outAdmissionValidUntil: ptr uint64,
     ): LogosResult {.cdecl, gcsafe, raises: [].}
     release*:
       proc(binding: ptr LogosRuntimeControlBinding) {.cdecl, gcsafe, raises: [].}
@@ -344,9 +343,9 @@ template extentOf*(T: typedesc, last: untyped): int =
 const
   InitInputV3Extent* = extentOf(LogosModuleInitInput, invocationAccess)
     ## [SPEC INTERFACE §5.2] the least `struct_size` of an ABI version 3 input
-  RuntimeControlVtableV5Extent* =
+  RuntimeControlVtableV6Extent* =
     extentOf(LogosRuntimeControlVtable, observeSubscriptionEnd)
-    ## includes `schema_root`, 6-arg `connect_remote`, and `observe_subscription_end` (§5.2)
+    ## includes `schema_root`, 5-argument `connect_remote`, and `observe_subscription_end` (§5.2)
   RouteVtableV3Extent* = extentOf(LogosRouteVtable, observeSubscriptionEnd)
     ## includes the required `observe_end` and `observe_subscription_end`
     ## (§5.2 l.3841)

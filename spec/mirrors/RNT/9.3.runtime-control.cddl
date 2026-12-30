@@ -48,7 +48,6 @@ logos.runtime_control.runtime_endpoint = {
 logos.runtime_control.open_admission_result = {
     admission: logos.runtime.admission_reference,
     export: logos.runtime.export_reference,
-    valid_until: uint64,
     share_control_connection: bool,
 }
 

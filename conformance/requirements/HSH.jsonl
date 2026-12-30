@@ -1,4 +1,4 @@
-{"spec": "spec-module-hash-profile.md", "rev": "513c8faaeac02b35eb091ba41b5ee12f9cb6262e", "next": 212}
+{"spec": "spec-module-hash-profile.md", "rev": "91b1e4cda0e6050e0a07e646ce2b123385c7827d", "next": 212}
 {"id": "HSH-0001", "kind": "heading", "section": "LOGOS-MODULE-HASH-PROFILE", "heading": "LOGOS-MODULE-HASH-PROFILE", "line": 1, "fingerprint": "eebba00d1ccf1bd3d839cf1b0dc66f73", "text": "LOGOS-MODULE-HASH-PROFILE"}
 {"id": "HSH-0002", "kind": "heading", "section": "Abstract", "heading": "Abstract", "line": 12, "fingerprint": "bdb8d0f24449b057b6f7f4ba3768217c", "text": "Abstract"}
 {"id": "HSH-0003", "kind": "heading", "section": "§1", "heading": "1. Introduction", "line": 26, "fingerprint": "6937fb206c0d13c2a9eeebcf1edcb469", "text": "1. Introduction"}

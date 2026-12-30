@@ -359,7 +359,7 @@ default = "claimed"
 "IFC-0506" = "out-of-scope:sdk"
 "IFC-0507" = "out-of-scope:sdk"
 "IFC-0508" = "out-of-scope:core"
-# 513c8faa §5.2 connect_remote Runtime validation, source-auth, and Open Admission lifetime:
+# §5.2 connect_remote: Runtime validation and source authorization:
 "IFC-0989" = "out-of-scope:core"
 "IFC-0990" = "out-of-scope:core"
 "IFC-0991" = "out-of-scope:core"
@@ -369,8 +369,6 @@ default = "claimed"
 "IFC-0995" = "out-of-scope:core"
 "IFC-0996" = "out-of-scope:core"
 "IFC-0997" = "out-of-scope:core"
-"IFC-0999" = "out-of-scope:core"
-"IFC-1000" = "out-of-scope:core"
 # §5.2: the borrowed Runtime Control binding is never released by the module.
 "IFC-0509" = "out-of-scope:a requirement on modules"
 

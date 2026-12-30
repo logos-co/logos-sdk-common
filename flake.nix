@@ -7,7 +7,7 @@
     nixpkgs-nph.url = "github:NixOS/nixpkgs/f4a03c008967841f2a0b3cb7c436fc6fc31671f6";
     # The specs under implementation.
     logos-lips = {
-      url = "git+https://github.com/logos-co/logos-lips?ref=draft/logos-core-module-specs&rev=513c8faaeac02b35eb091ba41b5ee12f9cb6262e";
+      url = "git+https://github.com/logos-co/logos-lips?ref=draft/logos-core-module-specs&rev=91b1e4cda0e6050e0a07e646ce2b123385c7827d";
       flake = false;
     };
   };

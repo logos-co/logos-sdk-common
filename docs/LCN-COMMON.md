@@ -2,7 +2,7 @@
 
 `lcn-common` (`lcn_common.nim`) is the command-line tool shipped by `logos-sdk-common`. It is the single, language-neutral implementation of the Logos Core schema acceptance rules, BLAKE3 commitment derivation, forward and reverse C ABI mappings, binding-description emission (`.lcnbd`), canonical linker export lists, `direct_static` symbol registration tables, host-app bridge files, and Nim C-callback thread-safety linting.
 
-Spec references in this document refer to `logos-lips` at the pinned baseline in `logos_sdk_common/pins.nim` (`6cac8335`, `LOGOS_C_MAPPING_REVISION 4u`, `LOGOS_RUNTIME_HOST_ABI_VERSION 1u`):
+Spec references in this document refer to `logos-lips` at the pinned baseline in `logos_sdk_common/pins.nim` (`91b1e4cd`, `LOGOS_C_MAPPING_REVISION 8u`, `LOGOS_RUNTIME_HOST_ABI_VERSION 1u`):
 - `INTERFACE` — `spec-module-interface.md`
 - `COMMITMENT` — `spec-module-commitment-model.md`
 - `CONFIG` — `spec-module-configuration.md`
@@ -81,7 +81,7 @@ lcn-common logos-types [--out:DIR]
 Writes `logos_types.h` from the pinned `INTERFACE §5.2` mirror (`LogosTypesFixed` in `logos_sdk_common/pins.nim`).
 
 **Contents of `logos_types.h`:**
-- `LOGOS_C_MAPPING_REVISION` (`4u`) and commitment/hash-profile context macros.
+- `LOGOS_C_MAPPING_REVISION` (`8u`) and commitment/hash-profile context macros.
 - `logos_error_code_t` (`LOGOS_OK` .. `LOGOS_ERR_CANCELLED`), `logos_result_t`, and common error-detail types (`logos_invalid_params_detail_t`, `logos_schema_commitment_t`).
 - `logos_response_owner_t` and `logos_response_owner_clear()`.
 - Lifecycle and invocation types: `logos_module_context_t`, `logos_module_init_input_t`, `logos_invocation_context_t`, `logos_async_call_t`, `logos_provider_invocation_t`, `logos_async_provider_api_t`.

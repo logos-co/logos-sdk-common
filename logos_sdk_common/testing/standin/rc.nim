@@ -836,7 +836,6 @@ proc rcConnectRemoteOp(
     endpointLen: csize_t,
     expectedRoot: ptr ContractRoot,
     outBinding: ptr LogosRuntimeControlBinding,
-    outAdmissionValidUntil: ptr uint64,
 ): LogosResult {.cdecl, gcsafe, raises: [].} =
   ## [ROUTE-LEASE R10; SPEC INTERFACE l.3914-3950] A binding under an Open
   ## Admission, when the script gives one a validity: the live admission this
@@ -853,12 +852,10 @@ proc rcConnectRemoteOp(
     served = stage.script.admissionValidityMs > 0
   if not served:
     refused("connect_remote")
-  if outBinding.isNil or outAdmissionValidUntil.isNil or endpoint.isNil or
-      expectedRoot.isNil:
+  if outBinding.isNil or endpoint.isNil or expectedRoot.isNil:
     return status(ecInvalidParams, "a null endpoint, root or output")
-  if not outBinding.vtable.isNil or not outBinding.state.isNil or
-      outAdmissionValidUntil[] != 0:
-    finding("connect_remote's outputs are not cleared by the caller", "l.3942, l.3947")
+  if not outBinding.vtable.isNil or not outBinding.state.isNil:
+    finding("connect_remote's output is not cleared by the caller", "l.3941")
   if not ready(e.consumer):
     return status(ecNotReady, "the module is stopping")
   if view(endpoint, endpointLen) != remoteEndpoint():
@@ -893,7 +890,6 @@ proc rcConnectRemoteOp(
     stage.remotes[i] = RemoteRec(used: true, consumer: c, admission: a)
     outBinding.vtable = addr stageRcVtable
     outBinding.state = addr stage.remotes[i]
-    outAdmissionValidUntil[] = uint64(stage.admissions[a].endsAt)
   LogosResult()
 
 proc rcReleaseOp(

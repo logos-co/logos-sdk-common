@@ -1,4 +1,4 @@
-{"spec": "spec-module-commitment-model.md", "rev": "513c8faaeac02b35eb091ba41b5ee12f9cb6262e", "next": 244}
+{"spec": "spec-module-commitment-model.md", "rev": "91b1e4cda0e6050e0a07e646ce2b123385c7827d", "next": 244}
 {"id": "CMT-0001", "kind": "heading", "section": "LOGOS-MODULE-COMMITMENT-MODEL", "heading": "LOGOS-MODULE-COMMITMENT-MODEL", "line": 1, "fingerprint": "55f59926af0b8163e2d43a4fbf223f98", "text": "LOGOS-MODULE-COMMITMENT-MODEL"}
 {"id": "CMT-0002", "kind": "heading", "section": "Abstract", "heading": "Abstract", "line": 12, "fingerprint": "bdb8d0f24449b057b6f7f4ba3768217c", "text": "Abstract"}
 {"id": "CMT-0003", "kind": "heading", "section": "§1", "heading": "1. Introduction", "line": 40, "fingerprint": "6937fb206c0d13c2a9eeebcf1edcb469", "text": "1. Introduction"}
