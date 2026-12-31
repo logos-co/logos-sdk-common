@@ -138,13 +138,14 @@ proc expireDueLocked*() =
     let a = addr stage.admissions[i]
     if a.ended or now < a.endsAt:
       continue
-    if stage.script.refreshFails:
+    let validity = stage.script.admissionValidityMs
+    if stage.script.refreshFails or validity <= 0:
       endAdmissionLocked(i)
     else:
       # [IMPL] Each fresh decision lasts from the end of the one it replaces.
-      while now >= a.endsAt:
-        a.endsAt += stage.script.admissionValidityMs
-        inc a.refreshes
+      let n = (now - a.endsAt) div validity + 1
+      a.endsAt += n * validity
+      a.refreshes += int(n)
   for r in 0 ..< stage.nRoutes:
     let x = addr stage.routes[r]
     if x.endCode == CErrorCode(0) and x.expiresAt > 0 and now >= x.expiresAt:

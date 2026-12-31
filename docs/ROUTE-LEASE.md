@@ -392,11 +392,12 @@ other, R4 included: a provider that restarts is opened again on the same binding
 - **Under Open Admission or not** a lease knows from the endpoint that its consumer gave to `connect_remote`: its
   `admission` is absent for Mutual Runtime Enrollment and present for Open Admission [SPEC RUNTIME l.2818]. The
   Runtime's answer does not say it [IMPL].
-- **What it cannot tell apart.** The consumer's own Runtime ends the sessions too, when its authority for the remote use
-  ends without a replacement [SPEC RUNTIME l.2851], and refuses both requests meanwhile. A lease under Open Admission
-  ends then as well, although the admission may live on. Its consumer connects again, and shares that admission if it
-  does [SPEC RUNTIME l.2994]. Under Mutual Runtime Enrollment the same moment is a failed renewal, and a later use opens
-  the route again [IMPL].
+- **What it cannot tell apart.** The consumer's own Runtime needs an authority for the remote use too, and refuses both
+  requests while it has none. The handle can end meanwhile in two ways: that Runtime ends the sessions, because the
+  authority ended without a replacement [SPEC RUNTIME l.2851]; or the route runs out while the authority waits for a
+  fresh decision [SPEC RUNTIME l.2849]. A lease under Open Admission ends then as well, although the admission may live
+  on. Its consumer connects again, and shares that admission if it does [SPEC RUNTIME l.2994]. Under Mutual Runtime
+  Enrollment the same moment is a failed renewal, and a later use opens the route again [IMPL].
 - **Then, in this order:** each carried subscription gets its end callback, with `NOT_AUTHORISED` (`NOT_READY` for a
   released binding); the lease's own end callback runs, once; and every later use answers that code without a Runtime
   Control call. A lease that its consumer closed calls nothing.

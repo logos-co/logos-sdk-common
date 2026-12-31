@@ -1,5 +1,5 @@
 ## INTERFACE §2, §2.1-§2.6, §3.2, §5.2: the canonical C mapping of an accepted
-## schema set or module binding, C mapping revision 7.
+## schema set or module binding, C mapping revision 8.
 ##
 ## Derived here: semantic stems and their families (`_MAP`, `_BSTR`, `_LIST`,
 ## `_TUPLE`, `_CHOICE`, `_EVENT`, `_KIND_t`), choice arm labels in symbolic or

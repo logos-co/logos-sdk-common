@@ -732,6 +732,22 @@ when defined(posix):
     b2.vtable.release(b2)
     x.s.stop()
 
+  standinCase "admission_long_away":
+    # A clock that jumps a year, over decisions of one millisecond; then a script
+    # that gives them no validity any more.
+    let x = newCase(order)
+    x.s.script.admissionValidityMs = 1
+    let (_, b1) = x.connect()
+    x.s.advanceClock(365 * 86_400_000'i64)
+    let refreshed = x.s.admissionRefreshes(x.c)
+    need refreshed == 365 * 86_400_000, "refreshed " & $refreshed & " times"
+    let (_, rec) = x.establish("open", b1)
+    x.s.script.admissionValidityMs = 0
+    x.s.advanceClock(1)
+    need x.s.routeKind(rec.route) == rkRevoked, "no validity, and the admission lives"
+    b1.vtable.release(b1)
+    x.s.stop()
+
   # What the witness catches: each of these children must fail with its line.
 
   standinCase "witness_unreleased":
@@ -801,6 +817,7 @@ when defined(posix):
     test "connect_remote: an admission, its refreshes, its sharing and its end":
       everyOrder "admission"
       everyOrder "admission_closed"
+      everyOrder "admission_long_away"
 
     test "the witness on an acquired binding; connect_remote only when asked":
       failsWith "witness_unreleased",

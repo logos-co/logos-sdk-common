@@ -5,7 +5,7 @@
 ## binding consumer or producer applies are in `checks.nim`.
 ##
 ## Version-delimited structs: the module initialization input, the Runtime
-## Control (ABI version 5) and route (ABI version 3) vtables, the async call,
+## Control (ABI version 6) and route (ABI version 3) vtables, the async call,
 ## option and callback structs (`LOGOS_ASYNC_CALL_ABI_VERSION`), the provider
 ## descriptor and provider invocation (`LOGOS_ASYNC_PROVIDER_ABI_VERSION`) and
 ## the invocation-context vtable (`LOGOS_INVOCATION_CONTEXT_ABI_VERSION`, ABI
